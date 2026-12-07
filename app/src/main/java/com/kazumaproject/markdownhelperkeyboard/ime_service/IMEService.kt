@@ -8759,6 +8759,39 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         }
     }
 
+    /**
+     * 2 段バー以外の経路（並べ替えなし）の選び分け: 古典の 1 位 [first] を土台に、S9 の上位経路で迷った文節だけ替えた候補
+     * （替える文節が無い・S9 が [S9_TIMEOUT_MS] 以内に答えない・学習/ユーザー辞書が 1 位なら null）。
+     * 評価（/workspace/work/ov/norr6.py、ラティスの 1 位を土台、lenient）: in+reg+dia 274→293（+19/−0）、
+     * 端末 117→122（+5/−0）、AJIMEE 126→147（+22/−1）。
+     */
+    private suspend fun legacyListHybrid(
+        insertString: String,
+        first: Candidate?,
+        paths: Deferred<List<ScoredPath>?>,
+    ): Candidate? {
+        if (first == null || first.length.toInt() != insertString.length) return null
+        if (first.type == CANDIDATE_TYPE_LEARNED_DICTIONARY || first.type == CANDIDATE_TYPE_USER_DICTIONARY) return null
+        val p = withTimeoutOrNull(S9_TIMEOUT_MS) { paths.await() } ?: return null
+        // S9 の 1 位が古典の 1 位と同じなら替える文節は無い（プールを引かない）
+        if (p.firstOrNull()?.surface == first.string) return null
+        val session = kanaKanjiConversionSession ?: return null
+        val request = lastKanaKanjiQueryRequest?.copy(input = insertString) ?: return null
+        val pool = withContext(Dispatchers.Default) {
+            try {
+                session.queryRerankPool(request, SumireLmGate.POOL_SIZE)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.w(e, "s9-hybrid: pool failed")
+                null
+            }
+        } ?: return null
+        val merged = hybridChunkMerge(insertString, first, pool.candidates, pool.candidateSegmentsByString, p) ?: return null
+        lastS9Source = Triple(insertString, merged.string, "hy")
+        return merged
+    }
+
     /** 選び分けの段（S9 の文節ごとの選び分け）の対象か: 並べ替えと同じ入力の種類で、長さは S9 が受ける範囲（並べ替えの 32 字を超えてよい）。 */
     private fun isHybridEligible(insertString: String): Boolean =
         insertString.length >= 2 &&
@@ -13677,8 +13710,11 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         token: CandidateRequestToken,
     ) {
         beginRerankRequest()
-        // 選び分けモード（既定）では、こちらの経路（2 段バー以外）は古典の候補のまま（S9 の 1 位を先頭に置かない）。
-        val s9Deferred = if (s9HybridMode()) null else startS9(insertString)
+        // 選び分けモード（既定）では、こちらの経路（2 段バー以外、並べ替えなし）も古典の 1 位を土台に迷った文節だけ S9 で替える。
+        // 設定 necookey_s9_mode=top のときだけ従来どおり S9 の 1 位を先頭に置く。
+        val s9Hybrid = s9HybridMode()
+        val s9Deferred = if (s9Hybrid) null else startS9(insertString)
+        val s9PathsDeferred = if (s9Hybrid) startS9Paths(insertString) else null
         val candidates = getSuggestionListWithoutPrediction(insertString, token)
         val legacyFiltered = if (stringInTail.get().isNotEmpty()) {
             candidates.filter { it.length.toInt() == insertString.length }
@@ -13691,7 +13727,13 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             null
         }
         val legacyFirst = legacyFiltered.firstOrNull()
-        val s9Top = s9Result?.takeIf { r ->
+        val hybridTop = if (s9PathsDeferred != null && shouldApplyCandidateResult(insertString, token)) {
+            legacyListHybrid(insertString, legacyFirst, s9PathsDeferred)
+        } else {
+            s9PathsDeferred?.cancel()
+            null
+        }
+        val s9Top = hybridTop ?: s9Result?.takeIf { r ->
             r.candidates.first() != legacyFirst?.string &&
                 legacyFirst?.type != CANDIDATE_TYPE_LEARNED_DICTIONARY &&
                 legacyFirst?.type != CANDIDATE_TYPE_USER_DICTIONARY
