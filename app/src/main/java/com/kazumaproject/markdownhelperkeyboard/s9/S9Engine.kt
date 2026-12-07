@@ -4,6 +4,8 @@ import android.content.Context
 import android.os.Process
 import androidx.preference.PreferenceManager
 import com.kazumaproject.markdownhelperkeyboard.converter.candidate.CandidateConversionSegment
+import com.kazumaproject.markdownhelperkeyboard.converter.hybrid.PathScorer
+import com.kazumaproject.markdownhelperkeyboard.converter.hybrid.ScoredPath
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
@@ -28,6 +30,17 @@ object S9Native {
         maxOut: Int,
         segOut: IntArray?,
     ): Array<String>?
+
+    /**
+     * 上位 [pmax] 経路（2026-12-08、選び分けの段）。1 行目 = 1 位と 2 位の差、以降 1 行 1 経路:
+     * `cost \t end:表記 \u001f end:表記 ...`（end = 読みの終わりの位置）。古い libs9.so には無い（UnsatisfiedLinkError）。
+     */
+    @JvmStatic external fun nativeConvertPaths(
+        handle: Long,
+        leftContext: String,
+        reading: String,
+        pmax: Int,
+    ): String?
 }
 
 /**
@@ -36,10 +49,18 @@ object S9Native {
  */
 object S9Engine {
     const val PREF_ENABLED = "necookey_s9_enabled"
+    /** S9 の使い方（2026-12-08）: hybrid = 古典の 1 位を既定に迷った文節だけ S9（既定）、top = S9 の 1 位を先頭（従来）。 */
+    const val PREF_MODE = "necookey_s9_mode"
+    const val MODE_HYBRID = "hybrid"
+    const val MODE_TOP = "top"
     private const val ASSET_DIR = "s9"
     private val MODEL_FILES = listOf("kkc_lex.bin", "kkc_model.bin")
     private const val MAX_READING = 60
     private const val SEG_HALF = 64
+    /** S9 の経路コストで「古典の表記をはっきり嫌う」とみなす差（サンドボックスの評価で決めた、2026-12-08）。 */
+    const val STRONG_PREFERENCE = 2000.0
+    const val PATHS_K = 10
+
 
     private enum class State { IDLE, LOADING, READY, FAILED }
 
@@ -197,6 +218,89 @@ object S9Engine {
         val result = Result(reading, cands, segmentsOf(reading, cands[0], seg), ms)
         synchronized(cacheLock) { cache[k] = result }
         return result
+    }
+
+    /** 上位経路の問い合わせが使えるか（古い libs9.so には nativeConvertPaths が無い）。 */
+    @Volatile private var pathsSupported = true
+    @Volatile private var pathsGeneration = 0L
+
+    private val pathCache = object : LinkedHashMap<String, List<ScoredPath>>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<ScoredPath>>?): Boolean = size > 32
+    }
+
+    /**
+     * 上位 [k] 経路（コストと語ごとの読みの終わり）。[timeoutMs] 以内に出なければ null（裏で続き、次はキャッシュから返る）。
+     * 選び分けの段（[com.kazumaproject.markdownhelperkeyboard.converter.hybrid.HybridChunkSelector]）が使う。
+     */
+    suspend fun pathsWithin(leftContext: String, reading: String, k: Int, timeoutMs: Long): List<ScoredPath>? {
+        if (state != State.READY || !pathsSupported || !acceptsReading(reading)) return null
+        val ctx = leftContext.takeLast(80)
+        val key = "$k\u0001" + key(ctx, reading)
+        synchronized(cacheLock) { pathCache[key]?.let { return it } }
+        // 打ち進めると古い読みの問い合わせは要らない: 専用スレッドに積まれたまま古くなったものは走らせない
+        val gen = ++pathsGeneration
+        val future: Future<List<ScoredPath>?> = executor.submit<List<ScoredPath>?> {
+            if (gen != pathsGeneration) null else pathsNow(ctx, reading, k, key)
+        }
+        return withContext(Dispatchers.IO) {
+            try {
+                runInterruptible { future.get(timeoutMs, TimeUnit.MILLISECONDS) }
+            } catch (e: TimeoutException) {
+                Timber.d("S9: paths timeout (${timeoutMs}ms) for $reading")
+                null
+            } catch (e: ExecutionException) {
+                Timber.w(e.cause, "S9: paths failed")
+                null
+            }
+        }
+    }
+
+    private fun pathsNow(ctx: String, reading: String, k: Int, key: String): List<ScoredPath>? {
+        synchronized(cacheLock) { pathCache[key]?.let { return it } }
+        val h = handle
+        if (h == 0L) return null
+        val raw = try {
+            S9Native.nativeConvertPaths(h, ctx, reading, k)
+        } catch (e: UnsatisfiedLinkError) {
+            Timber.w(e, "S9: libs9.so has no nativeConvertPaths (rebuild native/s9)")
+            pathsSupported = false
+            null
+        } ?: return null
+        val paths = parsePaths(raw, reading.length) ?: return null
+        synchronized(cacheLock) { pathCache[key] = paths }
+        return paths
+    }
+
+    /** nativeConvertPaths の文字列を読む。読み全体を覆わない経路は捨てる。1 つも無ければ null。 */
+    internal fun parsePaths(raw: String, readingLength: Int): List<ScoredPath>? {
+        val lines = raw.split('\n')
+        if (lines.size < 2) return null
+        val out = ArrayList<ScoredPath>(lines.size - 1)
+        for (line in lines.drop(1)) {
+            val tab = line.indexOf('\t')
+            if (tab <= 0) continue
+            val cost = line.substring(0, tab).toDoubleOrNull() ?: continue
+            val segs = ArrayList<ScoredPath.Seg>()
+            var ok = true
+            for (w in line.substring(tab + 1).split('\u001f')) {
+                val c = w.indexOf(':')
+                val end = if (c > 0) w.substring(0, c).toIntOrNull() else null
+                if (end == null) { ok = false; break }
+                segs += ScoredPath.Seg(end, w.substring(c + 1))
+            }
+            if (!ok || segs.isEmpty() || segs.last().readingEnd != readingLength) continue
+            out += ScoredPath(cost, segs)
+        }
+        return out.ifEmpty { null }
+    }
+
+    /** 選び分けの段に渡す S9 の口（モデル非依存の [PathScorer]）。 */
+    val pathScorer: PathScorer = object : PathScorer {
+        override val name: String = "s9"
+        override val strongPreference: Double = STRONG_PREFERENCE
+        override fun accepts(reading: String): Boolean = acceptsReading(reading)
+        override suspend fun paths(leftContext: String, reading: String, k: Int, timeoutMs: Long): List<ScoredPath>? =
+            pathsWithin(leftContext, reading, k, timeoutMs)
     }
 
     private fun segmentsOf(reading: String, top: String, seg: IntArray): List<CandidateConversionSegment> {
