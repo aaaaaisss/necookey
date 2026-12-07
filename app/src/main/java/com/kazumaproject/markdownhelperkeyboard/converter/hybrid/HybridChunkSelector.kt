@@ -143,6 +143,14 @@ object HybridChunkSelector {
         return false
     }
 
+    /** カタカナをひらがなにするだけの差（チムドンドン→チムどんどん・ウノ→うの、2026-12-08、並べ替えの無い経路の評価で出た）。 */
+    internal fun katakanaToHiraganaOnly(cp: String, sp: String): Boolean =
+        sp.count(::isKatakana) < cp.count(::isKatakana) && foldKana(cp) == foldKana(sp)
+
+    private fun foldKana(s: String): String = buildString(s.length) {
+        for (c in s) append(if (c in '\u30A1'..'\u30F6') (c - 0x60) else c)
+    }
+
     /** 並べ替えの差し戻しに要る、別の変換器の迷いの差（1 位と表記の違う最初の経路のコスト差、S9 の単位）。 */
     const val DEFAULT_VETO_MARGIN = 2000.0
 
@@ -212,7 +220,7 @@ object HybridChunkSelector {
             if (crosses(ct, st, a, b)) continue
             if (numberFormatOnly(cp, sp)) continue
             if (isHiraganaOnly(cp) && !isHiraganaOnly(sp)) continue
-            if (styleOnly(cp, sp)) continue
+            if (styleOnly(cp, sp) || katakanaToHiraganaOnly(cp, sp)) continue
             // 画面文脈の語など、呼び出し側が守る語を含む古典の文節は替えない
             if (protect != null && tokensIn(ct, a, b).any(protect)) continue
             val pcS = bestWith(poolToks, a, b, sp) { it.toDouble() } ?: continue

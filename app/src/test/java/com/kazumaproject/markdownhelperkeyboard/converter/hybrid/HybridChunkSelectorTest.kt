@@ -57,6 +57,9 @@ class HybridChunkSelectorTest {
         assertTrue(HybridChunkSelector.styleOnly("何", "なに"))
         assertTrue(HybridChunkSelector.styleOnly("かった", "カッタ"))
         assertFalse(HybridChunkSelector.styleOnly("機械", "機会"))
+        assertTrue(HybridChunkSelector.katakanaToHiraganaOnly("ドンドン", "どんどん"))
+        assertFalse(HybridChunkSelector.katakanaToHiraganaOnly("カウカ", "買うか"))
+        assertFalse(HybridChunkSelector.katakanaToHiraganaOnly("どんどん", "ドンドン"))
         assertTrue(HybridChunkSelector.numberFormatOnly("八月", "8月"))
         assertFalse(HybridChunkSelector.numberFormatOnly("誤字", "5時"))
     }
