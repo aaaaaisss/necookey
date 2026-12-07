@@ -137,6 +137,10 @@ object LearningScorePolicy {
         return count to shifted.coerceAtLeast(1L)
     }
 
+    /** 変換に出る（消えていない）学習行か。lastUsedAt が 0 の行は常に生きている。 */
+    fun isLive(storedScore: Int, usageCount: Int, lastUsedAt: Long, now: Long): Boolean =
+        conversionCost(storedScore, usageCount, lastUsedAt, 1, now) != null
+
     /** これより前に使われた時間つきの行は、回数が上限でも消えている。 */
     fun expiryCutoff(now: Long): Long {
         val maxLifeDays = HALF_LIFE_DAYS * ln(MAX_COUNT / EXPIRE_STRENGTH) / ln(2.0)

@@ -53,6 +53,35 @@ class HybridChunkSelectorTest {
     }
 
     @Test
+    fun learnedSpansStay() {
+        // 利用者が 堅調 を選び直して覚えさせた（学習辞書の けんちょう→堅調）なら、S9 が強く嫌っても替えない
+        assertNull(
+            HybridChunkSelector.select(rd, classical, pool, s9, 2000.0, protectSpan = { s, e, w -> s == 0 && e == 5 && w == "堅調" }),
+        )
+        // 学習が別の区間の語なら替える
+        assertEquals(
+            "県庁に行った",
+            HybridChunkSelector.select(rd, classical, pool, s9, 2000.0, protectSpan = { s, _, w -> s == 6 && w == "行っ" })!!.string,
+        )
+    }
+
+    @Test
+    fun vetoRestoresKanjiTurnedIntoHiragana() {
+        val sure = listOf(
+            ScoredPath(-9000.0, listOf(ScoredPath.Seg(4, "会議"), ScoredPath.Seg(8, "始まる"))),
+            ScoredPath(-6000.0, listOf(ScoredPath.Seg(4, "会議"), ScoredPath.Seg(8, "はじまる"))),
+        )
+        // 並べ替えが 始まる → はじまる: S9 がラティスをはっきり選ぶので戻す
+        assertTrue(HybridChunkSelector.agreesWithLattice("会議始まる", sure, rerankTop = "会議はじまる"))
+        // カタカナ → ひらがな（ソラン→そらん）は並べ替えの歯止めなので戻さない
+        val kata = listOf(ScoredPath(-9000.0, listOf(ScoredPath.Seg(3, "ソラン"))), ScoredPath(-6000.0, listOf(ScoredPath.Seg(3, "そらん"))))
+        assertFalse(HybridChunkSelector.agreesWithLattice("ソラン", kata, rerankTop = "そらん"))
+        // S9 が迷っていれば戻さない
+        val unsure = listOf(sure[0], ScoredPath(-8500.0, sure[1].segments))
+        assertFalse(HybridChunkSelector.agreesWithLattice("会議始まる", unsure, rerankTop = "会議はじまる"))
+    }
+
+    @Test
     fun styleOnlyDifferencesAreIgnored() {
         assertTrue(HybridChunkSelector.styleOnly("何", "なに"))
         assertTrue(HybridChunkSelector.styleOnly("かった", "カッタ"))

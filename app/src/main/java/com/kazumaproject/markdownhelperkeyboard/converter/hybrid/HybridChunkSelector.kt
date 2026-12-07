@@ -108,6 +108,16 @@ object HybridChunkSelector {
         return out
     }
 
+    private fun spansIn(t: List<Tok>, a: Int, b: Int): List<Triple<Int, Int, String>> {
+        val out = ArrayList<Triple<Int, Int, String>>()
+        var st = 0
+        for (tok in t) {
+            if (st >= a && tok.end <= b) out += Triple(st, tok.end, tok.surface)
+            st = tok.end
+        }
+        return out
+    }
+
     private fun <T> bestWith(cands: List<Pair<T, List<Tok>>>, a: Int, b: Int, p: String, cost: (T) -> Double): Double? {
         var best: Double? = null
         for ((c, t) in cands) {
@@ -177,7 +187,10 @@ object HybridChunkSelector {
             ) q++
             val cp = rerankTop.substring(p, rerankTop.length - q)
             val sp = latticeTop.substring(p, latticeTop.length - q)
-            if (numberFormatOnly(cp, sp) || styleOnly(cp, sp) || (isHiraganaOnly(cp) && !isHiraganaOnly(sp))) return false
+            // ただし ラティスの漢字の語 → ひらがなだけ（始まる→はじまる・映画→えいが、カタカナを含まない）は好みではなく
+            // 並べ替えの崩しとして扱い、S9 がラティスの 1 位をはっきり選んでいれば戻す（2026-12-08、veto7.py: exact +4・壊れ 0、lenient 不変）
+            val kanjiToHiragana = isHiraganaOnly(cp) && sp.any(::isKanji) && sp.none(::isKatakana)
+            if (!kanjiToHiragana && (numberFormatOnly(cp, sp) || styleOnly(cp, sp) || (isHiraganaOnly(cp) && !isHiraganaOnly(sp)))) return false
         }
         val top = paths.firstOrNull() ?: return false
         val s = top.surface
@@ -200,6 +213,11 @@ object HybridChunkSelector {
         strongPreference: Double,
         config: Config = Config(),
         protect: ((String) -> Boolean)? = null,
+        /**
+         * 読みの区間 [start, end) とその表記の古典の語を守るか（学習辞書にある語、2026-12-08）。利用者が選び直して覚えさせた
+         * 語を S9 が次の変換で戻すと、直しても直しても戻る（学習が効かない）。区間の中に守る語があれば区間ごと替えない。
+         */
+        protectSpan: ((start: Int, end: Int, surface: String) -> Boolean)? = null,
     ): Result? {
         val ct = toksOfSegments(reading, classicalSegments) ?: return null
         val top = paths.firstOrNull() ?: return null
@@ -223,6 +241,7 @@ object HybridChunkSelector {
             if (styleOnly(cp, sp) || katakanaToHiraganaOnly(cp, sp)) continue
             // 画面文脈の語など、呼び出し側が守る語を含む古典の文節は替えない
             if (protect != null && tokensIn(ct, a, b).any(protect)) continue
+            if (protectSpan != null && spansIn(ct, a, b).any { (s0, e0, w) -> protectSpan(s0, e0, w) }) continue
             val pcS = bestWith(poolToks, a, b, sp) { it.toDouble() } ?: continue
             val pcC = bestWith(poolToks, a, b, cp) { it.toDouble() } ?: p0
             if (pcS - pcC > config.classicalSlack) continue
