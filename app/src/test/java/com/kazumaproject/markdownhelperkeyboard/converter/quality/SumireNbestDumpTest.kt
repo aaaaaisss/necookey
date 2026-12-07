@@ -8,7 +8,9 @@ import com.kazumaproject.markdownhelperkeyboard.converter.candidate.Candidate
 import com.kazumaproject.markdownhelperkeyboard.converter.candidate.CandidateConversionSegment
 import com.kazumaproject.markdownhelperkeyboard.converter.candidate.ExactInputCandidatePromotionPolicy
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.NecookeyCandidateBarConfig
+import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.ScreenContextStore
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.SumireLmGate
+import com.kazumaproject.markdownhelperkeyboard.converter.graph.ContextLexicon
 import com.kazumaproject.markdownhelperkeyboard.converter.engine.KanaKanjiEngine
 import com.kazumaproject.markdownhelperkeyboard.converter.ngram.EmptySystemNgramDictionary
 import com.kazumaproject.markdownhelperkeyboard.converter.ngram.SystemNgramDictionary
@@ -133,6 +135,7 @@ class SumireNbestDumpTest {
                 }
             }.toMap()
         }.orEmpty()
+        val screenOn = System.getenv("NK_SCREEN") == "1"
         val outHy = if (reranker != null && System.getenv("NK_S9_PATHS") != null) File("$outPath.hybrid").bufferedWriter() else null
         var n = 0
         val t0 = System.nanoTime()
@@ -171,6 +174,21 @@ class SumireNbestDumpTest {
             val leftContext = c[2].takeLast(NecookeyCandidateBarConfig.DEFAULT.maxLeftContextChars)
             File("$outPath.progress").writeText("$id\t$reading\n")
             dc.useNgram = ngramOn
+            // NK_SCREEN=1: 列 6（c[5]）の文を画面の文（ユーザー補助が読んだもの）として、実機と同じ ScreenContextStore → ContextLexicon で
+            // ラティスに入れ、並べ替えの守り（isContextWord）と選び分けの守り（protect）にも渡す（2026-12-08、eval/sets/screen1208.tsv）。
+            var ctxWord: ((String) -> Boolean)? = null
+            if (screenOn) {
+                ScreenContextStore.clear()
+                val sc = c.getOrNull(5).orEmpty()
+                val now = System.currentTimeMillis()
+                val lex = if (sc.isNotEmpty()) {
+                    ScreenContextStore.onKeyboardShown("eval")
+                    ScreenContextStore.recordScreen("eval", listOf(sc), now)
+                    ScreenContextStore.lexicon("eval", now)
+                } else null
+                ContextLexicon.provider = { lex }
+                ctxWord = lex?.let { l -> { t: String -> l.wordBonus(t) > 0 } }
+            }
 
             // 1) 実機上段（CONVERSION, n=8）
             val segDev = LinkedHashMap<String, List<CandidateConversionSegment>>()
@@ -186,7 +204,7 @@ class SumireNbestDumpTest {
             poolRes?.let { write(outPool, id, reading, it.candidates, segPool, SumireLmGate.POOL_SIZE) }
             // 3) リランカー（表があれば。実機の適用条件: 2〜32 文字・ひらがな(+記号)のみ）
             if (reranker != null && poolRes != null && reading.length in 2..NecookeyCandidateBarConfig.DEFAULT.maxRerankInputLength) {
-                val d = SumireLmGate.rerank(reranker, reading, leftContext, poolRes.candidates, { cand -> segPool[cand.string].orEmpty() })
+                val d = SumireLmGate.rerank(reranker, reading, leftContext, poolRes.candidates, { cand -> segPool[cand.string].orEmpty() }, isContextWord = ctxWord)
                 if (d != null) write(outRr!!, id, reading, d.ranked, segPool, SumireLmGate.POOL_SIZE) { r -> "%.4f".format(d.scores.getOrElse(r) { Double.NaN }) }
                 else write(outRr!!, id, reading, poolRes.candidates, segPool, SumireLmGate.POOL_SIZE)
                 // 選び分けの段（実機と同じく、並べ替えが走り学習/ユーザー辞書で守られていないときだけ）
@@ -203,7 +221,7 @@ class SumireNbestDumpTest {
                             .take(SumireLmGate.POOL_SIZE)
                             .mapNotNull { c -> segPool[c.string].orEmpty().ifEmpty { c.conversionSegments }.takeIf { it.isNotEmpty() }?.let { HybridChunkSelector.PoolEntry(c.score, it) } }
                             .toList()
-                        HybridChunkSelector.select(reading, segPool[top.string].orEmpty().ifEmpty { segDev[top.string].orEmpty() }.ifEmpty { top.conversionSegments }, poolEntries, paths, 2000.0)
+                        HybridChunkSelector.select(reading, segPool[top.string].orEmpty().ifEmpty { segDev[top.string].orEmpty() }.ifEmpty { top.conversionSegments }, poolEntries, paths, 2000.0, protect = ctxWord)
                     } else null
                     val fin = merged?.string ?: top?.string ?: poolRes.candidates.firstOrNull { it.length.toInt() == reading.length }?.string.orEmpty()
                     outHy.write(listOf(id, fin, merged?.replaced?.joinToString(" ") { "${it.classical}/${it.other}" }.orEmpty()).joinToString("\t")); outHy.newLine()
@@ -223,7 +241,7 @@ class SumireNbestDumpTest {
                         .take(SumireLmGate.POOL_SIZE)
                         .mapNotNull { c -> segPool[c.string].orEmpty().ifEmpty { c.conversionSegments }.takeIf { it.isNotEmpty() }?.let { HybridChunkSelector.PoolEntry(c.score, it) } }
                         .toList()
-                    HybridChunkSelector.select(reading, segPool[lat.string].orEmpty().ifEmpty { segDev[lat.string].orEmpty() }.ifEmpty { lat.conversionSegments }, poolEntries, paths, 2000.0)
+                    HybridChunkSelector.select(reading, segPool[lat.string].orEmpty().ifEmpty { segDev[lat.string].orEmpty() }.ifEmpty { lat.conversionSegments }, poolEntries, paths, 2000.0, protect = ctxWord)
                 } else null
                 val fin = merged?.string ?: lat?.string.orEmpty()
                 outHy.write(listOf(id, fin, merged?.replaced?.joinToString(" ") { "${it.classical}/${it.other}" }.orEmpty()).joinToString("\t")); outHy.newLine()
@@ -251,6 +269,7 @@ class SumireNbestDumpTest {
         }
         listOfNotNull(outDev, outPool, outLegacy, outRr, outHy).forEach { it.close() }
         LatticeLmCost.table = null
+        if (screenOn) { ContextLexicon.provider = null; ScreenContextStore.clear() }
         println("dumped $n total in ${(System.nanoTime() - t0) / 1_000_000_000}s")
     }
 }
