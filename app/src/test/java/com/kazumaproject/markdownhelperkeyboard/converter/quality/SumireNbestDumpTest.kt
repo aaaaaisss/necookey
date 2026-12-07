@@ -1,5 +1,7 @@
 package com.kazumaproject.markdownhelperkeyboard.converter.quality
 
+import com.kazumaproject.markdownhelperkeyboard.converter.hybrid.HybridChunkSelector
+import com.kazumaproject.markdownhelperkeyboard.converter.hybrid.ScoredPath
 import com.kazumaproject.markdownhelperkeyboard.converter.TestEngineFactory
 import com.kazumaproject.markdownhelperkeyboard.converter.candidate.BunsetsuCandidateResult
 import com.kazumaproject.markdownhelperkeyboard.converter.candidate.Candidate
@@ -58,6 +60,12 @@ class SumireNbestDumpTest {
         if (sets != null) {
             val dir = System.getenv("NK_DUMP_DIR")
             assumeTrue(!dir.isNullOrBlank())
+            // NK_KNOBS=k=v,k=v でセットごとのダンプにも ConversionKnobs を効かせる（2026-12-08）
+            // （reset は呼ばない: 既定値と違う値に戻す項目がある。指定した項目だけ変える）
+            System.getenv("NK_KNOBS")?.split(',')?.filter { '=' in it }?.forEach { kv ->
+                ConversionKnobs.set(kv.substringBefore('='), kv.substringAfter('='))
+                println("knob ${kv}")
+            }
             for (s in sets.split(';').filter { '=' in it }) {
                 val out = File(dir, s.substringBefore('=')).apply { mkdirs() }
                 dumpOne(File(out, "cands.tsv").path, s.substringAfter('='))
@@ -110,6 +118,22 @@ class SumireNbestDumpTest {
         val outPool = File("$outPath.pool").bufferedWriter()
         val outLegacy = if (legacyOn) File("$outPath.legacy").bufferedWriter() else null
         val outRr = reranker?.let { File("$outPath.rerank").bufferedWriter() }
+        // 選び分けの段（HybridChunkSelector）: NK_S9_PATHS = S9 の上位経路の表（/workspace/work/ov/s9p_2.tsv の形:
+        // セット名 \t id \t 差 \t 上位の表記 \t cost|end:表記\u001fend:表記 ...）。セット名は出力先のディレクトリ名。
+        val setName = File(outPath).parentFile?.name.orEmpty()
+        val s9Paths: Map<String, List<ScoredPath>> = System.getenv("NK_S9_PATHS")?.takeIf { it.isNotBlank() }?.let { p ->
+            File(p).readLines().mapNotNull { l ->
+                val f = l.split('\t')
+                if (f.size < 5 || f[0] != setName) return@mapNotNull null
+                f[1] to f.drop(4).mapNotNull { col ->
+                    val cost = col.substringBefore('|').toDoubleOrNull() ?: return@mapNotNull null
+                    ScoredPath(cost, col.substringAfter('|').split('\u001F').map { w ->
+                        ScoredPath.Seg(w.substringBefore(':').toInt(), w.substringAfter(':'))
+                    })
+                }
+            }.toMap()
+        }.orEmpty()
+        val outHy = if (reranker != null && System.getenv("NK_S9_PATHS") != null) File("$outPath.hybrid").bufferedWriter() else null
         var n = 0
         val t0 = System.nanoTime()
 
@@ -150,8 +174,10 @@ class SumireNbestDumpTest {
 
             // 1) 実機上段（CONVERSION, n=8）
             val segDev = LinkedHashMap<String, List<CandidateConversionSegment>>()
+            var devTop: Candidate? = null
             call(id, reading) { e -> dc.conversion(e, reading, deviceN, segDev) }?.let { res ->
                 val promoted = ExactInputCandidatePromotionPolicy.promote(input = reading, candidates = res.candidates)
+                devTop = promoted.firstOrNull { it.length.toInt() == reading.length }
                 write(outDev, id, reading, promoted, segDev, deviceN)
             }
             // 2) リランカープール（n=50）
@@ -163,6 +189,44 @@ class SumireNbestDumpTest {
                 val d = SumireLmGate.rerank(reranker, reading, leftContext, poolRes.candidates, { cand -> segPool[cand.string].orEmpty() })
                 if (d != null) write(outRr!!, id, reading, d.ranked, segPool, SumireLmGate.POOL_SIZE) { r -> "%.4f".format(d.scores.getOrElse(r) { Double.NaN }) }
                 else write(outRr!!, id, reading, poolRes.candidates, segPool, SumireLmGate.POOL_SIZE)
+                // 選び分けの段（実機と同じく、並べ替えが走り学習/ユーザー辞書で守られていないときだけ）
+                if (outHy != null) {
+                    val paths = s9Paths[id]
+                    val lat = devTop
+                    val top = if (d != null && paths != null && lat != null && d.top.string != lat.string &&
+                        S9AcceptsReading(reading) && HybridChunkSelector.agreesWithLattice(lat.string, paths, rerankTop = d.top.string)
+                    ) lat else d?.top
+                    val merged = if (top != null && paths != null && S9AcceptsReading(reading)) {
+                        val seen = HashSet<String>()
+                        val poolEntries = poolRes.candidates.asSequence()
+                            .filter { it.length.toInt() == reading.length && seen.add(it.string) }
+                            .take(SumireLmGate.POOL_SIZE)
+                            .mapNotNull { c -> segPool[c.string].orEmpty().ifEmpty { c.conversionSegments }.takeIf { it.isNotEmpty() }?.let { HybridChunkSelector.PoolEntry(c.score, it) } }
+                            .toList()
+                        HybridChunkSelector.select(reading, segPool[top.string].orEmpty().ifEmpty { segDev[top.string].orEmpty() }.ifEmpty { top.conversionSegments }, poolEntries, paths, 2000.0)
+                    } else null
+                    val fin = merged?.string ?: top?.string ?: poolRes.candidates.firstOrNull { it.length.toInt() == reading.length }?.string.orEmpty()
+                    outHy.write(listOf(id, fin, merged?.replaced?.joinToString(" ") { "${it.classical}/${it.other}" }.orEmpty()).joinToString("\t")); outHy.newLine()
+                }
+            }
+            // 3b) 並べ替えをしない長い読み（33 字以上）: 古典の 1 位（実機上段の先頭）のまま文節ごとの選び分けだけ（実機と同じ）
+            if (outHy != null && poolRes != null && reading.length > NecookeyCandidateBarConfig.DEFAULT.maxRerankInputLength) {
+                val lat = devTop
+                val paths = s9Paths[id]
+                val first = poolRes.candidates.firstOrNull { it.length.toInt() == reading.length }
+                val protectedTop = first == null || first.type == com.kazumaproject.markdownhelperkeyboard.converter.candidate.CANDIDATE_TYPE_USER_DICTIONARY ||
+                    first.type == com.kazumaproject.markdownhelperkeyboard.converter.candidate.CANDIDATE_TYPE_LEARNED_DICTIONARY
+                val merged = if (lat != null && paths != null && !protectedTop && S9AcceptsReading(reading)) {
+                    val seen = HashSet<String>()
+                    val poolEntries = poolRes.candidates.asSequence()
+                        .filter { it.length.toInt() == reading.length && seen.add(it.string) }
+                        .take(SumireLmGate.POOL_SIZE)
+                        .mapNotNull { c -> segPool[c.string].orEmpty().ifEmpty { c.conversionSegments }.takeIf { it.isNotEmpty() }?.let { HybridChunkSelector.PoolEntry(c.score, it) } }
+                        .toList()
+                    HybridChunkSelector.select(reading, segPool[lat.string].orEmpty().ifEmpty { segDev[lat.string].orEmpty() }.ifEmpty { lat.conversionSegments }, poolEntries, paths, 2000.0)
+                } else null
+                val fin = merged?.string ?: lat?.string.orEmpty()
+                outHy.write(listOf(id, fin, merged?.replaced?.joinToString(" ") { "${it.classical}/${it.other}" }.orEmpty()).joinToString("\t")); outHy.newLine()
             }
             // 4) 旧ハーネス相当
             if (outLegacy != null) {
@@ -181,12 +245,26 @@ class SumireNbestDumpTest {
             }
             n++
             if (n % 20 == 0) {
-                listOfNotNull(outDev, outPool, outLegacy, outRr).forEach { it.flush() }
+                listOfNotNull(outDev, outPool, outLegacy, outRr, outHy).forEach { it.flush() }
                 println("dumped $n in ${(System.nanoTime() - t0) / 1_000_000_000}s")
             }
         }
-        listOfNotNull(outDev, outPool, outLegacy, outRr).forEach { it.close() }
+        listOfNotNull(outDev, outPool, outLegacy, outRr, outHy).forEach { it.close() }
         LatticeLmCost.table = null
         println("dumped $n total in ${(System.nanoTime() - t0) / 1_000_000_000}s")
     }
+}
+
+/** S9Engine.acceptsReading と同じ（かなと 、。！？「」・ だけ、60 字以下）。テストは Android の S9Engine を読み込まない。 */
+internal fun S9AcceptsReading(reading: String): Boolean {
+    if (reading.isEmpty() || reading.length > 60) return false
+    var kana = 0
+    for (c in reading) {
+        when {
+            c in '\u3041'..'\u3096' || c in '\u30A1'..'\u30FA' || c == 'ー' || c == 'ゝ' || c == 'ゞ' -> kana++
+            c == '、' || c == '。' || c == '！' || c == '？' || c == '「' || c == '」' || c == '・' -> Unit
+            else -> return false
+        }
+    }
+    return kana > 0
 }
