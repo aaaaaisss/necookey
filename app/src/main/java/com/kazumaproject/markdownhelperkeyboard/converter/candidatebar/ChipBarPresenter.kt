@@ -228,6 +228,8 @@ object ChipBarPresenter {
         conversion: List<Candidate>,
         segmentsByString: Map<String, List<CandidateConversionSegment>>,
         splitPatternByCandidateString: Map<String, List<Int>>,
+        /** 選び分けで替える前の 1 位（[TwoRowCandidateBar.fallback]）。 */
+        fallback: Candidate? = null,
     ): ChipConversion {
         val ordered = listOfNotNull(primary?.takeIf { it.length.toInt() == reading.length }) + conversion
         val head = ordered.firstOrNull { it.length.toInt() == reading.length && it.string.isNotEmpty() }
@@ -236,13 +238,31 @@ object ChipBarPresenter {
                 c.conversionSegments.ifEmpty { segmentsByString[c.string].orEmpty() },
             )
         }.orEmpty()
-        return ChipConversion.fromEngine(
+        val conv = ChipConversion.fromEngine(
             reading = reading,
             candidates = ordered,
             segmentsByString = segmentsByString,
             splitPatternByCandidateString = splitPatternByCandidateString,
             primarySplits = primarySplits,
         )
+        val classical = fallback?.takeIf { it.length.toInt() == reading.length && it.string.isNotEmpty() }
+            ?.let { classicalPath(reading, it, segmentsByString) }
+            ?.takeIf { it.output != conv.primary?.output }
+        return if (classical == null) conv else conv.copy(classical = classical)
+    }
+
+    /** 替える前の 1 位の語分割（読み全体を隙間なく覆い、表記と合うときだけ。合わなければ null）。 */
+    private fun classicalPath(
+        reading: String,
+        c: Candidate,
+        segmentsByString: Map<String, List<CandidateConversionSegment>>,
+    ): ChipPath? {
+        val segs = c.conversionSegments.ifEmpty { segmentsByString[c.string].orEmpty() }
+        val ok = segs.isNotEmpty() && segs.first().inputStart == 0 && segs.last().inputEnd == reading.length &&
+            segs.zipWithNext().all { (a, b) -> a.inputEnd == b.inputStart && a.inputStart < a.inputEnd } &&
+            segs.joinToString("") { it.output } == c.string
+        if (!ok) return null
+        return ChipPath(c.string, segs.map { ChipWord(it.inputStart, it.inputEnd, it.output) }, emptyList())
     }
 
     /** 語分割を自立語の頭でまとめたときの区切り（文節区切りの代わり）。 */

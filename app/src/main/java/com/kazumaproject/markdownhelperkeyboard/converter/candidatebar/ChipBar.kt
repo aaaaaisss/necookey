@@ -30,6 +30,11 @@ data class ChipConversion(
     val reading: String,
     val paths: List<ChipPath>,
     val partials: List<ChipWord> = emptyList(),
+    /**
+     * 選び分け（S9）で替える前の 1 位の経路（替えていなければ null）。替えた文節のチップでは、この経路の同じ範囲の
+     * 表記を候補の 2 番目に必ず置く（古典の表記に 1 タップで戻せる。2026-12-08）。
+     */
+    val classical: ChipPath? = null,
 ) {
     val primary: ChipPath? get() = paths.firstOrNull()
 
@@ -199,12 +204,27 @@ class ChipBarModel(
         val chip = state.chips[i]
         val chipReading = state.reading.substring(chip.start, chip.end)
         val conv = converter.convert(chipReading, leftContext(state.reading, state.chips, i))
-        val candidates = (listOf(chip.output) + conv.paths.map { it.output }).distinct().take(config.maxCandidates + 1)
+        val classical = classicalSurface(state, chip)
+        val candidates = (listOf(chip.output) + listOfNotNull(classical) + conv.paths.map { it.output })
+            .distinct().take(config.maxCandidates + 1)
         val kana = listOf(chipReading, toKatakana(chipReading)).distinct().filter { it !in candidates }
         // 文全体の N-best 経路で、このチップと同じ範囲になった表記（区切りは変えない）
         val context = ArrayList<String>()
         for (path in state.whole.paths) addContext(context, chip, contextSurface(path, 0, chip))
         return LowerRow.ChipCandidates(i, candidates, kana, context)
+    }
+
+    /**
+     * 選び分けが替えた文節のチップ（今の表記 = 1 位経路の同じ範囲の表記で、替える前の経路の同じ範囲の表記と違う）なら、
+     * 替える前の表記。それ以外（替えていない・利用者が選んだ・区切りが合わない）は null。
+     */
+    internal fun classicalSurface(state: ChipBarState, chip: Chip): String? {
+        val classical = state.whole.classical ?: return null
+        val primary = state.whole.primary ?: return null
+        val before = contextSurface(classical, 0, chip) ?: return null
+        if (before.isEmpty() || before == chip.output) return null
+        if (contextSurface(primary, 0, chip) != chip.output) return null
+        return before
     }
 
     private fun addContext(out: MutableList<String>, chip: Chip, surface: String?) {

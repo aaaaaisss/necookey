@@ -10,6 +10,11 @@ data class TwoRowCandidateBar(
     val firstBunsetsuAlternatives: List<Candidate>,
     /** Bottom row: prediction candidates not already shown in the top row. */
     val predictions: List<Candidate>,
+    /**
+     * The pre-chunk-selection primary when it was shown right after the override (the S9 chunk selection changed the
+     * primary). The chip bar keeps its spelling as the 2nd candidate of the chips the selection changed (2026-12-08).
+     */
+    val fallback: Candidate? = null,
 ) {
     val topRow: List<Candidate> get() = listOfNotNull(primary) + firstBunsetsuAlternatives
 
@@ -66,11 +71,13 @@ object TwoRowCandidateBarPlanner {
         val shownTop = LinkedHashSet<String>()
         primary?.let { shownTop += it.string }
         val alternatives = ArrayList<Candidate>()
+        var usedFallback: Candidate? = null
         // The pre-chunk-selection primary comes first: undoing only the last stage is the likeliest correction.
         if (primary != null && primary === primaryOverride && primaryFallback != null &&
             primaryFallback.length.toInt() == input.length && shownTop.add(primaryFallback.string)
         ) {
             alternatives += primaryFallback
+            usedFallback = primaryFallback
         }
         // The engine primary stays reachable (right next to the leftmost slot) when zenz replaced it.
         if (primary != null && sumirePrimary != null && primary !== sumirePrimary &&
@@ -136,6 +143,7 @@ object TwoRowCandidateBarPlanner {
             primary = primary,
             firstBunsetsuAlternatives = topAlternatives,
             predictions = predictions,
+            fallback = usedFallback,
         )
     }
 }

@@ -14458,6 +14458,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 conversion = source?.conversion ?: bar.topRow,
                 segmentsByString = source?.segmentsByString.orEmpty(),
                 splitPatternByCandidateString = source?.splitPatternByCandidateString.orEmpty(),
+                fallback = bar.fallback,
             )
             chipBarEditorLeftContext = source?.editorLeftContext.orEmpty()
             val engine = ChipConverter { reading, context -> chipEngineConvert(reading, context) }
