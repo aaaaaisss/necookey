@@ -48,6 +48,7 @@ extern "C" __attribute__((visibility("default"))) void* s9_open(const char* lex,
     h->e = kkc_open(h->lex.p, h->lex.n, h->model.p, h->model.n);
     if (!h->e) { unmap(h->lex); unmap(h->model); delete h; return nullptr; }
     kkc_set_threads(h->e, threads > 0 ? threads : 2);
+    kkc_set_typo(h->e, 0, 0.0f);   // 打ち間違いの直しは切る（necookey では入力をそのまま変換。kkc_open は既定でオン）
     kkc_set_suggest(h->e, 1);   // typo fixes / dates / addresses go to kkc_last_suggest, not into the candidates
     return h;
 }
