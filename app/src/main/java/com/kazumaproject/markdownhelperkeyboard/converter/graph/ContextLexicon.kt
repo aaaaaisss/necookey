@@ -22,6 +22,8 @@ class ContextLexicon private constructor(
     private val stems: HashMap<String, Int>,
     /** カタカナ語（読みの先頭の字ごと）。 */
     private val katakanaByFirst: HashMap<Char, MutableList<KanaWord>>,
+    /** 独立した漢字 1 字（前が数字なら数字ごと: 版・極・41文）。[pairToken] だけが使う（ラティスの加点には使わない）。 */
+    private val singles: Set<String> = emptySet(),
 ) {
     /** 画面のカタカナ語 [surface]（読み [reading]、層のビット [layers]）。 */
     class KanaWord(val reading: String, val surface: String, val layers: Int)
@@ -42,6 +44,19 @@ class ContextLexicon private constructor(
 
     /** 表記 [tango] そのものが文脈の語（漢字・カタカナの連続の部分文字列）にあるときの加点（活用語の漢字部の半分の加点は含まない）。 */
     fun wordBonus(tango: String): Int = if (tango.length >= 2) words[tango]?.let { bonusOf(it) } ?: 0 else 0
+
+    /**
+     * 画面の「同音の対」（ScreenPairSelector）で使う、語 [token] が文脈にあるか。2 字以上は [wordBonus] と同じ語の集合、
+     * 1 字の漢字（数字つき可）は文脈の文で独立して出てきたもの。[prev] が数字だけなら 数字＋[token]（41 + 文）でも引く。
+     */
+    fun pairToken(token: String, prev: String = ""): Boolean {
+        if (token.isEmpty()) return false
+        if (token.length >= 2 && words.containsKey(token)) return true
+        if (singles.isEmpty()) return false
+        if (isSingleForm(token) && token in singles) return true
+        if (prev.isNotEmpty() && prev.all(::isDigit) && isKanji(token.last()) && token.length == 1) return (prev + token) in singles
+        return false
+    }
 
     /** 層ごとの語の数（部分文字列の集合のうち、その層のビットを持つもの。設定の状態表示用）。 */
     fun layerCounts(): Map<Int, Int> {
@@ -127,7 +142,16 @@ class ContextLexicon private constructor(
          * 層ごとの文字列から作る。[texts] = 層のビット → 文字列（改行区切りでよい）。[screenStems] は画面の層の漢字部
          * （画面の層は語だけを残しているので、元の文字列から取った漢字部を別に渡す）。
          */
-        fun build(revision: Long, expiresAt: Long, texts: Map<Int, String>, screenStems: Collection<String> = emptyList()): ContextLexicon {
+        fun build(
+            revision: Long,
+            expiresAt: Long,
+            texts: Map<Int, String>,
+            screenStems: Collection<String> = emptyList(),
+            screenSingles: Collection<String> = emptyList(),
+        ): ContextLexicon {
+            val singles = HashSet<String>()
+            for ((_, text) in texts) singles.addAll(isolatedSinglesOf(text))
+            singles.addAll(screenSingles.filter { it.isNotEmpty() })
             val words = HashMap<String, Int>()
             val stems = HashMap<String, Int>()
             val kata = LinkedHashMap<String, Int>()
@@ -158,10 +182,37 @@ class ContextLexicon private constructor(
                 val reading = toHiragana(surface) ?: continue
                 byFirst.getOrPut(reading[0]) { ArrayList() }.add(KanaWord(reading, surface, layers))
             }
-            return ContextLexicon(revision, expiresAt, words, stems, byFirst)
+            return ContextLexicon(revision, expiresAt, words, stems, byFirst, singles)
         }
 
         internal fun isKanji(c: Char): Boolean = c in '\u4E00'..'\u9FFF' || c == '々'
+        internal fun isDigit(c: Char): Boolean = c in '0'..'9' || c in '０'..'９'
+
+        /** 数字（0 字以上）＋漢字 1 字。 */
+        internal fun isSingleForm(s: String): Boolean =
+            s.isNotEmpty() && isKanji(s.last()) && (0 until s.length - 1).all { isDigit(s[it]) }
+
+        /**
+         * 文 [text] の中の独立した漢字 1 字（前後が漢字・カタカナでなく、後ろがひらがなら助詞）。前が数字なら数字ごと（41文・3時）にして、数字なしの
+         * 形では入れない（3時 の 時 を 字/時 の対に効かせない）。
+         */
+        private const val SINGLE_FOLLOWERS = "のとがはをでにもやへかよねって"
+
+        fun isolatedSinglesOf(text: String): Set<String> {
+            val out = LinkedHashSet<String>()
+            for (i in text.indices) {
+                val c = text[i]
+                if (!isKanji(c)) continue
+                if (i > 0 && (isKanji(text[i - 1]) || isKatakana(text[i - 1]))) continue
+                if (i + 1 < text.length && (isKanji(text[i + 1]) || isKatakana(text[i + 1]))) continue
+                // 後ろがひらがなのときは助詞だけ（版と・極が）。送り仮名（新しい・見た）の漢字は 1 字の語として数えない
+                if (i + 1 < text.length && isHiragana(text[i + 1]) && text[i + 1] !in SINGLE_FOLLOWERS) continue
+                var j = i
+                while (j > 0 && isDigit(text[j - 1])) j--
+                out.add(text.substring(j, i + 1))
+            }
+            return out
+        }
         internal fun isKatakana(c: Char): Boolean = c in 'ァ'..'ヺ' || c == 'ー'
         private fun isHiragana(c: Char): Boolean = c in 'ぁ'..'ゖ'
 

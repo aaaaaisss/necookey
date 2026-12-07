@@ -90,7 +90,7 @@ object ScreenContextStore {
             if (chars >= MAX_SCREEN_CHARS) break
             for (w in extractWords(t)) if (words.add(w)) chars += w.length + 1
         }
-        lastCapture = CaptureNote(now, pkg, "ok", words.count { !it.endsWith(STEM_MARK) })
+        lastCapture = CaptureNote(now, pkg, "ok", words.count { !it.endsWith(STEM_MARK) && !it.endsWith(SINGLE_MARK) })
         synchronized(lock) {
             val joined = words.joinToString("\n")
             val prev = screens.remove(pkg)
@@ -182,7 +182,7 @@ object ScreenContextStore {
     )
 
     fun stats(now: Long): Stats = synchronized(lock) {
-        val sc = screens.values.filter { now - it.time <= SCREEN_TTL_MS }.sumOf { e -> e.text.split('\n').count { it.isNotEmpty() && !it.endsWith(STEM_MARK) } }
+        val sc = screens.values.filter { now - it.time <= SCREEN_TTL_MS }.sumOf { e -> e.text.split('\n').count { it.isNotEmpty() && !it.endsWith(STEM_MARK) && !it.endsWith(SINGLE_MARK) } }
         val ed = editor?.takeIf { now - it.time <= EDITOR_TTL_MS }?.let { extractWords(it.text).size } ?: 0
         val cm = commits.values.sumOf { q -> q.count { now - it.time <= COMMIT_TTL_MS } }
         Stats(serviceConnected, keyboardVisible, sc, ed, cm, recent.size, recentApplied)
@@ -207,8 +207,13 @@ object ScreenContextStore {
         // 活用する語の漢字の部分（溜める → 溜、聞いてる → 聞）。語だけで、送り仮名は残さない（2026-11-07: 画面に 溜める が
         // あっても ためる/たまんない が 溜 にならなかった。漢字 2 字以上の並びしか残しておらず、動詞・形容詞が一つも効いていなかった）。
         for (k in stemsOf(text)) out.add(k + STEM_MARK)
+        // 独立した漢字 1 字（前の版と・N極と・41文を。前が数字なら数字ごと）。画面の「同音の対」（ScreenPairSelector）だけが使う
+        for (k in ContextLexicon.isolatedSinglesOf(text)) out.add(k + SINGLE_MARK)
         return out
     }
+
+    /** 独立した漢字 1 字の印（[ContextLexicon.isolatedSinglesOf]、2026-12-08）。 */
+    const val SINGLE_MARK = '\uE000'
 
     /** 語の漢字の部分の印（画面の語の中で、漢字のあとにひらがなが続いた並び）。 */
     const val STEM_MARK = '〜'
@@ -286,13 +291,15 @@ object ScreenContextStore {
             expires = minOf(expires, other.minOf { it.time } + COMMIT_TTL_MS)
         }
         var screenStems: List<String> = emptyList()
+        var screenSingles: List<String> = emptyList()
         scEntry?.takeIf { now - it.time <= SCREEN_TTL_MS }?.let { e ->
             val lines = e.text.split('\n')
-            texts[ContextLexicon.LAYER_SCREEN] = lines.filter { !it.endsWith(STEM_MARK) }.joinToString("\n")
+            texts[ContextLexicon.LAYER_SCREEN] = lines.filter { !it.endsWith(STEM_MARK) && !it.endsWith(SINGLE_MARK) }.joinToString("\n")
             screenStems = lines.filter { it.endsWith(STEM_MARK) }.map { it.dropLast(1) }
+            screenSingles = lines.filter { it.endsWith(SINGLE_MARK) }.map { it.dropLast(1) }
             expires = minOf(expires, e.time + SCREEN_TTL_MS)
         }
-        val built = ContextLexicon.build(revision, expires, texts, screenStems)
+        val built = ContextLexicon.build(revision, expires, texts, screenStems, screenSingles)
         lexiconCache = built
         lexiconPkg = pkg
         built.takeIf { !it.isEmpty }

@@ -81,7 +81,7 @@ class ScreenContextTest {
         assertNull(ScreenContextStore.snapshot("a", 0L)) // キーボードが出ていない
         ScreenContextStore.onKeyboardShown("a")
         ScreenContextStore.recordScreen("a", listOf("今日は県庁前のバス停で、パスワード1234を見た"), 0L)
-        assertEquals(listOf("県庁前", "バス停", "パスワード"), ScreenContextStore.extractWords("今日は県庁前のバス停で、パスワード1234を見た").filter { !it.endsWith(ScreenContextStore.STEM_MARK) }.drop(1))
+        assertEquals(listOf("県庁前", "バス停", "パスワード"), ScreenContextStore.extractWords("今日は県庁前のバス停で、パスワード1234を見た").filter { !it.endsWith(ScreenContextStore.STEM_MARK) && !it.endsWith(ScreenContextStore.SINGLE_MARK) }.drop(1))
         assertEquals(4, ScreenContextStore.stats(0L).screenWords) // 今日・県庁前・バス停・パスワード
         val snap = ScreenContextStore.snapshot("a", 0L)!!
         assertEquals(ScreenContextBonus.W_SCREEN, snap.tokenBonus("見た"), 1e-9) // 活用する語は漢字の部分で（見た・見る）
