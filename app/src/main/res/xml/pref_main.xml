@@ -127,6 +127,24 @@
                 android:title="@string/st_screen_context_accessibility" />
         </PreferenceCategory>
         <PreferenceCategory
+            android:key="group_s9"
+            android:title="@string/st_section_s9">
+            <SwitchPreferenceCompat
+                android:defaultValue="true"
+                android:key="necookey_s9_enabled"
+                android:summary="@string/st_s9_enabled_summary"
+                android:title="@string/st_s9_enabled" />
+            <ListPreference
+                android:defaultValue="hybrid"
+                android:dependency="necookey_s9_enabled"
+                android:dialogTitle="@string/st_s9_mode"
+                android:entries="@array/s9_mode_entries"
+                android:entryValues="@array/s9_mode_values"
+                android:key="necookey_s9_mode"
+                android:title="@string/st_s9_mode"
+                app:useSimpleSummaryProvider="true" />
+        </PreferenceCategory>
+        <PreferenceCategory
             android:key="group_correction_log"
             android:title="@string/st_section_correction_log">
             <SwitchPreferenceCompat

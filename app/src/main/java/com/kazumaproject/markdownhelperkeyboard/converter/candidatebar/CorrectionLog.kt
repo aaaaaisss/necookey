@@ -31,20 +31,26 @@ object CorrectionLog {
          * 文脈の文字列は残さない。古い行は空。
          */
         val ctxLayers: String = "",
+        /**
+         * 最初の表記を作った段（2026-12-08）: "" = 古典（Sumire＋並べ替え）、"hy" = S9 で文節を替えた、"veto" = S9 で並べ替えを
+         * 差し戻した、"hy+veto" = 両方、"s9" = S9 の 1 位（従来モード）。S9 の効き目を端末で見るため。古い行は空。
+         */
+        val src: String = "",
     ) {
-        fun toLine(): String = listOf(time.toString(), clean(reading), clean(shown), clean(chosen), kind, if (ctx) "1" else "0", ctxLayers)
+        fun toLine(): String = listOf(time.toString(), clean(reading), clean(shown), clean(chosen), kind, if (ctx) "1" else "0", ctxLayers, src)
             .joinToString("\t")
 
         /** コピー用の 1 行: 読み TAB 最初の表記 TAB 確定 TAB 直し方 TAB ctx=0/1（TAB ctxl=ECS の 0/1、ある行だけ）。 */
         fun toCopyLine(): String = "${clean(reading)}\t${clean(shown)}\t${clean(chosen)}\t$kind\tctx=${if (ctx) 1 else 0}" +
-            (if (ctxLayers.isNotEmpty()) "\tctxl=$ctxLayers" else "")
+            (if (ctxLayers.isNotEmpty()) "\tctxl=$ctxLayers" else "") +
+            (if (src.isNotEmpty()) "\tsrc=$src" else "")
 
         companion object {
             fun parse(line: String): Entry? {
                 val c = line.split('\t')
                 if (c.size < 5) return null
                 val t = c[0].toLongOrNull() ?: return null
-                return Entry(t, c[1], c[2], c[3], c[4], c.getOrNull(5) == "1", c.getOrNull(6).orEmpty())
+                return Entry(t, c[1], c[2], c[3], c[4], c.getOrNull(5) == "1", c.getOrNull(6).orEmpty(), c.getOrNull(7).orEmpty())
             }
         }
     }

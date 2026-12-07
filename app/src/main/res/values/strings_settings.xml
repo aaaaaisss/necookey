@@ -160,4 +160,8 @@
     <string name="st_sumire_lm_table_delete">変換の表を削除</string>
     <string name="st_sumire_lm_table_delete_confirm">変換の表（リランカー）を削除しますか？ 変換は表なしで続けて使えます。</string>
     <string name="st_sumire_lm_table_deleted">変換の表を削除しました</string>
+    <string name="st_section_s9">S9（Transformer の変換、試験）</string>
+    <string name="st_s9_enabled">S9 を使う</string>
+    <string name="st_s9_enabled_summary">モデルが入っている端末だけ。オフで従来の変換だけ</string>
+    <string name="st_s9_mode">S9 の使い方</string>
 </resources>
