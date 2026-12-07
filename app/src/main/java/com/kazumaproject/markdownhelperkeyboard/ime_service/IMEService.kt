@@ -342,6 +342,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
 import com.kazumaproject.markdownhelperkeyboard.s9.S9Engine
+import com.kazumaproject.markdownhelperkeyboard.converter.hybrid.HybridChunkSelector
+import com.kazumaproject.markdownhelperkeyboard.converter.hybrid.ScoredPath
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -1473,6 +1475,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         private const val NECOOKEY_PREDICTION_ROW_HEIGHT_DP = 44
         /** S9 の結果を待つ上限（これを過ぎたら従来の候補のまま）。 */
         private const val S9_TIMEOUT_MS = 300L
+        /** 選び分けの段で S9 の上位経路を待つ上限（並べ替えの後、裏で待つ。過ぎたら古典のまま）。 */
+        private const val S9_PATHS_TIMEOUT_MS = 600L
         /** チップの再変換でエンジンに頼む候補数（リランカーの並べ替え元にもなる）。 */
         private const val CHIP_RECONVERT_N_BEST = 20
         /** スペースを押したときにチップ状態ができるのを待つ上限（間に合わなければ従来のスペース変換）。 */
@@ -8616,6 +8620,9 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         context: ConversionContext,
         sumireCandidates: List<Candidate>,
         onProvisional: suspend (Candidate) -> Unit,
+        s9Paths: Deferred<List<ScoredPath>?>? = null,
+        /** false = 並べ替えをせず（33 字以上など）、S9 の文節ごとの選び分けだけ。 */
+        rerank: Boolean = true,
     ): RerankOutcome? {
         val session = kanaKanjiConversionSession ?: return null
         val request = lastKanaKanjiQueryRequest?.copy(input = insertString) ?: return null
@@ -8628,8 +8635,11 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         if (recheck) {
             // 入力が止まった後の追加判定: 直前のリランカー 1 位を基準にする（zenz の続き）。
             sumireLmLastTop?.takeIf { it.first == topKey }?.let { top = it.second }
-        } else if (reranker != null) {
+        } else if (reranker != null || s9Paths != null) {
             var poolSegments: Map<String, List<CandidateConversionSegment>> = emptyMap()
+            var poolCandidates: List<Candidate> = emptyList()
+            var protectedTop = false
+            var skippedRerank = false
             val decision = withContext(Dispatchers.Default) {
                 val pool = try {
                     session.queryRerankPool(request, SumireLmGate.POOL_SIZE)
@@ -8642,6 +8652,15 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 val candidates = pool?.candidates?.ifEmpty { null } ?: sumireCandidates
                 val segments = pool?.candidateSegmentsByString.orEmpty()
                 poolSegments = segments
+                poolCandidates = candidates
+                if (!rerank || reranker == null) {
+                    // 並べ替えなし: 学習・ユーザー辞書が先頭なら選び分けもしない（SumireLmGate.rerank と同じ守り）
+                    val first = candidates.firstOrNull { it.length.toInt() == insertString.length }
+                    protectedTop = first == null || first.type == CANDIDATE_TYPE_USER_DICTIONARY ||
+                        first.type == CANDIDATE_TYPE_LEARNED_DICTIONARY
+                    skippedRerank = true
+                    return@withContext null
+                }
                 SumireLmGate.rerank(
                     reranker = reranker,
                     input = insertString,
@@ -8662,6 +8681,38 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 top = if (picked.string == sumireTop.string) sumireTop else picked.copy(
                     conversionSegments = picked.conversionSegments.ifEmpty { poolSegments[picked.string].orEmpty() },
                 )
+                // 選び分けの段（2026-12-08）: 古典の 1 位を既定に、S9 が古典の表記をはっきり嫌い、古典のプールにも
+                // 近いコストである文節だけ S9 の表記に替える（HybridChunkSelector）。学習・ユーザー辞書が先頭なら
+                // decision が null なのでここに来ない。
+                if (s9Paths != null) {
+                    val paths = withTimeoutOrNull(S9_PATHS_TIMEOUT_MS) { s9Paths.await() }
+                    if (paths != null) {
+                        var src = ""
+                        // S9 がラティスの 1 位と同じ文をはっきり選んでいれば、並べ替えをやめる（並べ替えの壊しを止める）
+                        if (top.string != sumireTop.string && HybridChunkSelector.agreesWithLattice(sumireTop.string, paths, rerankTop = top.string)) {
+                            top = if (sumireTop.conversionSegments.isNotEmpty()) sumireTop else sumireTop.copy(
+                                conversionSegments = poolSegments[sumireTop.string].orEmpty(),
+                            )
+                            src = "veto"
+                        }
+                        hybridChunkMerge(insertString, top, poolCandidates, poolSegments, paths)?.let {
+                            top = it
+                            src = if (src.isEmpty()) "hy" else "hy+veto"
+                        }
+                        lastS9Source = if (src.isNotEmpty()) Triple(insertString, top.string, src) else null
+                    }
+                }
+            } else if (skippedRerank && s9Paths != null && !protectedTop && poolCandidates.isNotEmpty()) {
+                // 並べ替えをしない読み（33 字以上・表なし）: 古典の 1 位のまま、文節ごとの選び分けだけ
+                val paths = withTimeoutOrNull(S9_PATHS_TIMEOUT_MS) { s9Paths.await() }
+                if (paths != null) {
+                    val base = if (top.conversionSegments.isNotEmpty()) top else top.copy(
+                        conversionSegments = poolSegments[top.string].orEmpty(),
+                    )
+                    val merged = hybridChunkMerge(insertString, base, poolCandidates, poolSegments, paths)
+                    if (merged != null) top = merged
+                    lastS9Source = merged?.let { Triple(insertString, it.string, "hy") }
+                }
             }
         }
         sumireLmLastTop = topKey to top
@@ -8671,6 +8722,48 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         )
         return RerankOutcome(top = top, changed = top.string != sumireTop.string, inferred = false)
     }
+
+    /**
+     * 古典の最終候補 [classicalTop] と S9 の上位経路から、文節ごとの選び分けをした候補を作る（替える文節が無ければ null）。
+     */
+    private suspend fun hybridChunkMerge(
+        insertString: String,
+        classicalTop: Candidate,
+        poolCandidates: List<Candidate>,
+        poolSegments: Map<String, List<CandidateConversionSegment>>,
+        paths: List<ScoredPath>,
+    ): Candidate? {
+        if (classicalTop.type == CANDIDATE_TYPE_LEARNED_DICTIONARY || classicalTop.type == CANDIDATE_TYPE_USER_DICTIONARY) return null
+        val topSegments = classicalTop.conversionSegments.ifEmpty { poolSegments[classicalTop.string].orEmpty() }
+        if (topSegments.isEmpty()) return null
+        return withContext(Dispatchers.Default) {
+            val seen = HashSet<String>()
+            val pool = poolCandidates.asSequence()
+                .filter { it.length.toInt() == insertString.length && seen.add(it.string) }
+                .take(SumireLmGate.POOL_SIZE)
+                .mapNotNull { c ->
+                    poolSegments[c.string].orEmpty().ifEmpty { c.conversionSegments }.takeIf { it.isNotEmpty() }
+                        ?.let { HybridChunkSelector.PoolEntry(c.score, it) }
+                }
+                .toList()
+            val r = HybridChunkSelector.select(
+                reading = insertString,
+                classicalSegments = topSegments,
+                pool = pool,
+                paths = paths,
+                strongPreference = S9Engine.pathScorer.strongPreference,
+                protect = contextWordPredicate(),
+            ) ?: return@withContext null
+            Timber.d("s9-hybrid: input=[%s] classical=[%s] merged=[%s] chunks=%s", insertString, classicalTop.string, r.string, r.replaced)
+            classicalTop.copy(string = r.string, commitText = r.string, conversionSegments = r.segments)
+        }
+    }
+
+    /** 選び分けの段（S9 の文節ごとの選び分け）の対象か: 並べ替えと同じ入力の種類で、長さは S9 が受ける範囲（並べ替えの 32 字を超えてよい）。 */
+    private fun isHybridEligible(insertString: String): Boolean =
+        insertString.length >= 2 &&
+            insertString.isAllHiraganaWithSymbols() &&
+            currentInputType !in passwordTypes
 
     /** リランカーを回す対象か。 */
     private fun isRerankEligible(insertString: String): Boolean =
@@ -13584,7 +13677,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         token: CandidateRequestToken,
     ) {
         beginRerankRequest()
-        val s9Deferred = startS9(insertString)
+        // 選び分けモード（既定）では、こちらの経路（2 段バー以外）は古典の候補のまま（S9 の 1 位を先頭に置かない）。
+        val s9Deferred = if (s9HybridMode()) null else startS9(insertString)
         val candidates = getSuggestionListWithoutPrediction(insertString, token)
         val legacyFiltered = if (stringInTail.get().isNotEmpty()) {
             candidates.filter { it.length.toInt() == insertString.length }
@@ -13747,6 +13841,34 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         }
     }
 
+    /** 直近に S9 が変えた 1 位（読み, 表記, 段）。変換ミスの記録の src 列に使う（メモリだけ）。 */
+    @Volatile private var lastS9Source: Triple<String, String, String>? = null
+
+    private fun s9SourceFor(reading: String, shown: String): String =
+        lastS9Source?.takeIf { it.first == reading && it.second == shown }?.third.orEmpty()
+
+    /** S9 の使い方: 既定は選び分け（hybrid）。設定 necookey_s9_mode=top で従来の「S9 の 1 位を先頭」。 */
+    private fun s9HybridMode(): Boolean =
+        runCatching {
+            PreferenceManager.getDefaultSharedPreferences(applicationContext).getString(S9Engine.PREF_MODE, S9Engine.MODE_HYBRID)
+        }.getOrNull() != S9Engine.MODE_TOP
+
+    /** 選び分けの段のために、従来の変換と並行して S9 の上位経路を求め始める（使えなければ null）。 */
+    private fun startS9Paths(insertString: String): Deferred<List<ScoredPath>?>? {
+        if (!s9Active(insertString) || !isHybridEligible(insertString)) return null
+        return scope.async(Dispatchers.IO) {
+            try {
+                val ctx = withTimeoutOrNull(S9_TIMEOUT_MS) { s9LeftContext(insertString) } ?: ""
+                S9Engine.pathScorer.paths(ctx, insertString, S9Engine.PATHS_K, S9_PATHS_TIMEOUT_MS)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.w(e, "S9: paths request failed")
+                null
+            }
+        }
+    }
+
     private suspend fun awaitS9(deferred: Deferred<S9Engine.Result?>?, insertString: String): S9Engine.Result? {
         if (deferred == null) return null
         val r = withTimeoutOrNull(S9_TIMEOUT_MS) { deferred.await() }
@@ -13780,7 +13902,11 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             necookeyRerankJobInput = insertString
         }
         necookeyRerankLatestToken = token
-        val s9Deferred = startS9(insertString)
+        // S9: 既定は選び分けの段（古典の 1 位を出し、並べ替えの後に迷った文節だけ S9 で替える）。
+        // 設定 necookey_s9_mode=top のときだけ従来どおり S9 の 1 位を先頭に置く。
+        val s9Hybrid = s9HybridMode()
+        val s9Deferred = if (s9Hybrid) null else startS9(insertString)
+        val s9PathsDeferred = if (s9Hybrid) startS9Paths(insertString) else null
 
         // Prediction first: both lookups update the shared bunsetsu state, and the conversion
         // result must be the one left behind for space / henkan handling.
@@ -13803,9 +13929,11 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         necookeyLearningAnalysis = baseAnalysis
         necookeyLearningSegmentsByString = core?.candidateSegmentsByString.orEmpty()
         val rerankOn = baseAnalysis != null && isRerankEligible(insertString)
+        // 並べ替えの対象外（33 字以上）でも S9 の選び分けは回す（古典の 1 位のまま、迷った文節だけ）
+        val hybridOnly = !rerankOn && baseAnalysis != null && s9PathsDeferred != null
         // Capture editor context before publishing the initial bar, which may apply live
         // conversion and mutate the composing text.
-        val context = if (rerankOn) getConversionContext(insertString) else null
+        val context = if (rerankOn || hybridOnly) getConversionContext(insertString) else null
         if (!shouldApplyCandidateResult(insertString, token)) return
         val leftContext = when {
             isLearnDictionaryMode != true -> ""
@@ -13894,6 +14022,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         if (sumireTop != null && cacheKey != null && cached == null && context != null && !keepRunning) {
             necookeyRerankJobKey = cacheKey
             launchRerankForTwoRow(
+                s9Paths = s9PathsDeferred,
+                rerank = rerankOn,
                 insertString = insertString,
                 analysis = baseAnalysis,
                 sumireTop = if (sumireTop.conversionSegments.isNotEmpty()) sumireTop else sumireTop.copy(
@@ -13909,6 +14039,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
     }
 
     private fun launchRerankForTwoRow(
+        s9Paths: Deferred<List<ScoredPath>?>?,
+        rerank: Boolean,
         insertString: String,
         analysis: BunsetsuAnalysis,
         sumireTop: Candidate,
@@ -13952,7 +14084,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 }
             }
             val outcome = try {
-                runSumireLmStep(insertString, sumireTop, context, conversion, ::show)
+                runSumireLmStep(insertString, sumireTop, context, conversion, ::show, s9Paths, rerank)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -14520,6 +14652,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             kind = kind,
             ctx = ScreenContextStore.contextAppliedFor(state.reading),
             ctxLayers = ScreenContextStore.contextLayersFor(screenContextPackage(), initial.joinToString("") { it.output }, text, System.currentTimeMillis()),
+            src = s9SourceFor(state.reading, initial.joinToString("") { it.output }),
         )
         ioScope.launch {
             try {
@@ -14557,6 +14690,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             kind = CorrectionLog.KIND_LIST,
             ctx = ScreenContextStore.contextAppliedFor(insertString),
             ctxLayers = ScreenContextStore.contextLayersFor(screenContextPackage(), shown, candidate.string, System.currentTimeMillis()),
+            src = s9SourceFor(insertString, shown),
         )
         ioScope.launch {
             try {
