@@ -40,6 +40,11 @@ object TwoRowCandidateBarPlanner {
         predictionCandidates: List<Candidate>,
         config: NecookeyCandidateBarConfig = NecookeyCandidateBarConfig.DEFAULT,
         isActionCandidate: (Candidate) -> Boolean = { false },
+        /**
+         * The primary the override was built from, when a later stage (the S9 chunk selection) changed it. Shown right
+         * after the override so the user can undo that stage with one tap (2026-12-08).
+         */
+        primaryFallback: Candidate? = null,
     ): TwoRowCandidateBar {
         if (input.isEmpty()) return TwoRowCandidateBar.EMPTY
 
@@ -61,6 +66,12 @@ object TwoRowCandidateBarPlanner {
         val shownTop = LinkedHashSet<String>()
         primary?.let { shownTop += it.string }
         val alternatives = ArrayList<Candidate>()
+        // The pre-chunk-selection primary comes first: undoing only the last stage is the likeliest correction.
+        if (primary != null && primary === primaryOverride && primaryFallback != null &&
+            primaryFallback.length.toInt() == input.length && shownTop.add(primaryFallback.string)
+        ) {
+            alternatives += primaryFallback
+        }
         // The engine primary stays reachable (right next to the leftmost slot) when zenz replaced it.
         if (primary != null && sumirePrimary != null && primary !== sumirePrimary &&
             shownTop.add(sumirePrimary.string)

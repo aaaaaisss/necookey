@@ -150,6 +150,22 @@ class NecookeyCandidateBarTest {
     }
 
     @Test
+    fun fallbackSitsRightAfterOverride() {
+        val a = analysis()
+        val override = a.primaryWithOutputs(listOf("今日は", "腫れ"))
+        val before = a.primaryWithOutputs(listOf("京は", "晴れ"))
+        val bar = TwoRowCandidateBarPlanner.plan(input, conversionList, a, override, emptyList(), primaryFallback = before)
+        assertEquals("今日は腫れ", bar.primary!!.string)
+        assertEquals(listOf("京は晴れ", "今日は晴れ"), bar.firstBunsetsuAlternatives.take(2).map { it.string })
+        // fallback equal to the engine primary is not shown twice
+        val same = TwoRowCandidateBarPlanner.plan(input, conversionList, a, override, emptyList(), primaryFallback = a.primary)
+        assertEquals(1, same.firstBunsetsuAlternatives.count { it.string == "今日は晴れ" })
+        // no override -> fallback ignored
+        val none = TwoRowCandidateBarPlanner.plan(input, conversionList, a, null, emptyList(), primaryFallback = before)
+        assertTrue(none.firstBunsetsuAlternatives.none { it.string == "京は晴れ" })
+    }
+
+    @Test
     fun firstBunsetsuFollowsAcceptedPathSegments() {
         val a = analysis()
         val override = cand("今日歯晴れ", 0).copy(

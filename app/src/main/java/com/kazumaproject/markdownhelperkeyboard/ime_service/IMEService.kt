@@ -1689,7 +1689,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
     /** 打ち足し・後退の前にチップを変えていた状態（新しい読みへまだ引き継げていないとき。Main）。 */
     private var chipBarCarryFrom: ChipBarState? = null
     /** (文脈, 読み, sumire 最良) -> リランカーの結果（変更なしは override = null）。 */
-    private data class RerankCacheEntry(val override: Candidate?)
+    private data class RerankCacheEntry(val override: Candidate?, val fallback: Candidate? = null)
     private val necookeyRerankOverrideCache =
         object : LinkedHashMap<String, RerankCacheEntry>(16, 0.75f, true) {
             override fun removeEldestEntry(
@@ -8486,6 +8486,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         val top: Candidate,
         val changed: Boolean,
         val inferred: Boolean,
+        /** 選び分けの段が替える前の 1 位（替えなかったら null）。2 段バーで 1 位のすぐ右に出す。 */
+        val beforeHybrid: Candidate? = null,
     )
 
     @Volatile private var latticeLmLoadStarted = false
@@ -8632,6 +8634,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         val reranker = sumireLmRerankerOrNull()
         var top = sumireTop
         var margin: Double? = null
+        var beforeHybrid: Candidate? = null
         if (recheck) {
             // 入力が止まった後の追加判定: 直前のリランカー 1 位を基準にする（zenz の続き）。
             sumireLmLastTop?.takeIf { it.first == topKey }?.let { top = it.second }
@@ -8696,6 +8699,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                             src = "veto"
                         }
                         hybridChunkMerge(insertString, top, poolCandidates, poolSegments, paths)?.let {
+                            beforeHybrid = top
                             top = it
                             src = if (src.isEmpty()) "hy" else "hy+veto"
                         }
@@ -8710,7 +8714,10 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                         conversionSegments = poolSegments[top.string].orEmpty(),
                     )
                     val merged = hybridChunkMerge(insertString, base, poolCandidates, poolSegments, paths)
-                    if (merged != null) top = merged
+                    if (merged != null) {
+                        beforeHybrid = base
+                        top = merged
+                    }
                     lastS9Source = merged?.let { Triple(insertString, it.string, "hy") }
                 }
             }
@@ -8720,7 +8727,12 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             "sumire-lm: input=[%s] sumire=[%s] rerank=[%s] margin=%s",
             insertString, sumireTop.string, top.string, margin,
         )
-        return RerankOutcome(top = top, changed = top.string != sumireTop.string, inferred = false)
+        return RerankOutcome(
+            top = top,
+            changed = top.string != sumireTop.string,
+            inferred = false,
+            beforeHybrid = beforeHybrid?.takeIf { it.string != top.string },
+        )
     }
 
     /**
@@ -8736,6 +8748,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         if (classicalTop.type == CANDIDATE_TYPE_LEARNED_DICTIONARY || classicalTop.type == CANDIDATE_TYPE_USER_DICTIONARY) return null
         val topSegments = classicalTop.conversionSegments.ifEmpty { poolSegments[classicalTop.string].orEmpty() }
         if (topSegments.isEmpty()) return null
+        val learned = learnedSpans(insertString, topSegments)
         return withContext(Dispatchers.Default) {
             val seen = HashSet<String>()
             val pool = poolCandidates.asSequence()
@@ -8753,10 +8766,40 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 paths = paths,
                 strongPreference = S9Engine.pathScorer.strongPreference,
                 protect = contextWordPredicate(),
+                protectSpan = if (learned.isEmpty()) null else { st, en, _ -> (st to en) in learned },
             ) ?: return@withContext null
             Timber.d("s9-hybrid: input=[%s] classical=[%s] merged=[%s] chunks=%s", insertString, classicalTop.string, r.string, r.replaced)
             classicalTop.copy(string = r.string, commitText = r.string, conversionSegments = r.segments)
         }
+    }
+
+    /**
+     * 古典の 1 位の語のうち、学習辞書に生きている（強さが下限以上の）同じ読み・同じ表記の行がある語の区間。
+     * 選び分けで S9 に戻させない（利用者が選び直した語が次の変換で S9 に戻る、を防ぐ。2026-12-08）。
+     */
+    private suspend fun learnedSpans(
+        insertString: String,
+        segments: List<CandidateConversionSegment>,
+    ): Set<Pair<Int, Int>> {
+        val repo = learnedRepositoryForSuggestion() ?: return emptySet()
+        val now = LearningScorePolicy.clock()
+        val out = HashSet<Pair<Int, Int>>()
+        for (seg in segments) {
+            if (seg.inputStart < 0 || seg.inputEnd > insertString.length || seg.inputEnd <= seg.inputStart) continue
+            val reading = insertString.substring(seg.inputStart, seg.inputEnd)
+            val rows = try {
+                repo.findExactMatchesForConversion(reading)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.w(e, "s9-hybrid: learned lookup failed")
+                emptyList()
+            }
+            if (rows.any { it.out == seg.output && LearningScorePolicy.isLive(it.score, it.usageCount, it.lastUsedAt, now) }) {
+                out += seg.inputStart to seg.inputEnd
+            }
+        }
+        return out
     }
 
     /**
@@ -14044,6 +14087,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             predictionCandidates = barPredictions,
             config = necookeyCandidateBarConfig,
             isActionCandidate = ::isNecookeyActionCandidate,
+            primaryFallback = if (s9Result != null) null else cached?.fallback,
         )
         publishNecookeyTwoRowBar(insertString, bar, token, applyLiveConversion = true)
 
@@ -14094,6 +14138,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
     ) {
         necookeyRerankJob = scope.launch {
             var shown: Candidate? = null
+            var fallback: Candidate? = null
             fun stillCurrent(): Boolean =
                 necookeyRerankJobKey == cacheKey && shouldApplyCandidateResult(insertString)
             if (!stillCurrent()) return@launch
@@ -14112,6 +14157,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                     predictionCandidates = predictions,
                     config = necookeyCandidateBarConfig,
                     isActionCandidate = ::isNecookeyActionCandidate,
+                    primaryFallback = fallback,
                 )
                 shown = override
                 publishNecookeyTwoRowBar(insertString, bar, necookeyRerankLatestToken ?: token, applyLiveConversion = false)
@@ -14138,10 +14184,11 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             fun remember(result: RerankOutcome) {
                 synchronized(necookeyRerankOverrideCache) {
                     necookeyRerankOverrideCache[cacheKey] =
-                        RerankCacheEntry(result.top.takeIf { result.changed })
+                        RerankCacheEntry(result.top.takeIf { result.changed }, result.beforeHybrid)
                 }
             }
             remember(outcome)
+            fallback = outcome.beforeHybrid
             show(outcome.top)
         }
     }
