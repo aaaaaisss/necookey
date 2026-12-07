@@ -82,6 +82,30 @@ class HybridChunkSelectorTest {
     }
 
     @Test
+    fun restoresSureKanjiPiecesOfKanaRepair() {
+        val r = "のうちほんとうの"
+        val top = segs(r, "のうちほんとう" to "のうちほんとう", "の" to "の")
+        val lat = segs(r, "のうち" to "農地", "ほんとう" to "本当", "の" to "の")
+        val s9 = listOf(
+            path(-9000.0, r, "の" to "の", "うち" to "うち", "ほんとう" to "本当", "の" to "の"),
+            path(-8000.0, r, "のうち" to "農地", "ほんとう" to "本当", "の" to "の"),
+        )
+        // 本当 はどの経路にもある（確か）→ 戻す。農地 は S9 の 1 位に無い → かなのまま
+        assertEquals("のうち本当の", HybridChunkSelector.restoreKanaRepair(r, top, lat, s9)!!.string)
+        // 確かさが足りなければ戻さない
+        val unsure = listOf(s9[0], path(-8500.0, r, "のうち" to "のうち", "ほんとう" to "ほんとう", "の" to "の"))
+        assertNull(HybridChunkSelector.restoreKanaRepair(r, top, lat, unsure))
+        // かなの区間がラティスの 1 語だけ（会議はじまる）は修復ではないので触らない
+        val r2 = "かいぎはじまる"
+        assertNull(
+            HybridChunkSelector.restoreKanaRepair(
+                r2, segs(r2, "かいぎ" to "会議", "はじまる" to "はじまる"), segs(r2, "かいぎ" to "会議", "はじまる" to "始まる"),
+                listOf(path(-9000.0, r2, "かいぎ" to "会議", "はじまる" to "始まる")),
+            ),
+        )
+    }
+
+    @Test
     fun styleOnlyDifferencesAreIgnored() {
         assertTrue(HybridChunkSelector.styleOnly("何", "なに"))
         assertTrue(HybridChunkSelector.styleOnly("かった", "カッタ"))

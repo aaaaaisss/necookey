@@ -199,6 +199,70 @@ object HybridChunkSelector {
         return second.cost - top.cost >= minMargin
     }
 
+    /** ツギハギ修復の漢字片を戻すのに要る、別の変換器の確かさ（その語を持たない最良の経路とのコスト差）。 */
+    const val DEFAULT_RESTORE_MARGIN = 3000.0
+
+    /**
+     * ツギハギ修復（TsugihagiKanaRepair）がかなに戻した区間のうち、別の変換器の 1 位が同じ区間・同じ表記で持ち、
+     * それを持たない経路より [minMargin] 以上確かな古典の語（片）だけを漢字に戻す（2026-12-08）。
+     * のうちほんとうの → のうち本当の（農地 は戻さない）、めざめろごと → 目覚めろごと。カタカナだけの語（メカワイン）は戻さない。
+     * [topSegments] = 1 位（かなの区間を含む）、[latticeSegments] = ラティスの 1 位（修復前）の語分割。
+     * かなの区間 = 1 位のひらがなだけの文節で、読みそのものと同じ・ラティスの 2 語以上をちょうど覆うもの。
+     * 評価（/workspace/work/ov/tsgfix_struct.py、TH=3000）: 全セットで変化 3（dz28 lenient 直し・k02 exact 直し・a1776 中立）、壊れ 0。
+     */
+    fun restoreKanaRepair(
+        reading: String,
+        topSegments: List<CandidateConversionSegment>,
+        latticeSegments: List<CandidateConversionSegment>,
+        paths: List<ScoredPath>,
+        minMargin: Double = DEFAULT_RESTORE_MARGIN,
+    ): Result? {
+        val first = paths.firstOrNull() ?: return null
+        fun spansOf(p: ScoredPath): Set<Triple<Int, Int, String>> {
+            val out = HashSet<Triple<Int, Int, String>>()
+            var st = 0
+            for (s in p.segments) { out += Triple(st, s.readingEnd, s.surface); st = s.readingEnd }
+            return out
+        }
+        val pathSpans = paths.map { it.cost to spansOf(it) }
+        val firstSpans = spansOf(first)
+        fun sure(tok: Triple<Int, Int, String>): Boolean {
+            val with = pathSpans.filter { tok in it.second }.minOfOrNull { it.first } ?: return false
+            val without = pathSpans.filter { tok !in it.second }.minOfOrNull { it.first } ?: return true
+            return without - with >= minMargin
+        }
+        val out = ArrayList<CandidateConversionSegment>()
+        val replaced = ArrayList<Replaced>()
+        fun addKana(a: Int, b: Int) {
+            val last = out.lastOrNull()
+            if (last != null && last.inputEnd == a && isHiraganaOnly(last.output) && last.output == reading.substring(last.inputStart, last.inputEnd)) {
+                out[out.size - 1] = CandidateConversionSegment(last.inputStart, b, reading.substring(last.inputStart, b))
+            } else {
+                out += CandidateConversionSegment(a, b, reading.substring(a, b))
+            }
+        }
+        for (seg in topSegments) {
+            val a = seg.inputStart
+            val b = seg.inputEnd
+            val isKanaRun = a in 0..b && b <= reading.length && isHiraganaOnly(seg.output) && seg.output == reading.substring(a, b)
+            val inner = if (isKanaRun) latticeSegments.filter { it.inputStart >= a && it.inputEnd <= b } else emptyList()
+            val covers = inner.size >= 2 && inner.first().inputStart == a && inner.last().inputEnd == b &&
+                inner.zipWithNext().all { (x, y) -> x.inputEnd == y.inputStart } && inner.joinToString("") { it.output } != seg.output
+            if (!covers) { out += seg; continue }
+            for (t in inner) {
+                val tok = Triple(t.inputStart, t.inputEnd, t.output)
+                if (tok in firstSpans && !t.output.all { isKatakana(it) || it == 'ー' } && sure(tok)) {
+                    out += CandidateConversionSegment(t.inputStart, t.inputEnd, t.output)
+                    replaced += Replaced(t.inputStart, t.inputEnd, reading.substring(t.inputStart, t.inputEnd), t.output)
+                } else {
+                    addKana(t.inputStart, t.inputEnd)
+                }
+            }
+        }
+        if (replaced.isEmpty()) return null
+        return Result(out.joinToString("") { it.output }, out, replaced)
+    }
+
     private fun nfkc(s: String): String = java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFKC)
 
     /**
