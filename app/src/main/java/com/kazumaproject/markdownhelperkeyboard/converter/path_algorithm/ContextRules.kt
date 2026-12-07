@@ -7,7 +7,8 @@ import com.kazumaproject.graph.Node
  *
  * 1. 言う/行く: 「を」「と（引用）」の直後の 行く（いっ・いか・いけ…）に [iuPenalty] を足す。
  *    「〜を言った」「〜と言った」を「〜を行った」「〜と行った」にしない。「友達と行った」の と は 格助詞,一般（371）で対象外。
- * 2. 時刻: 数の後の助数詞「時」（読み じ）の直後が に/から/まで/ごろ/だ/ね（寝）… のとき [timeFollowBonus] を引く。
+ * 2. 時刻: 数の後の助数詞「時」（読み じ）の直後が に/から/まで/ごろ/だ/ね（寝）/まえ … のとき [timeFollowBonus] を引く。
+ *    （まえ は 2026-12-08 追加: 余裕でごじまえに が 誤字前 になっていた）
  *    「2時だから」「2時寝」が 虹だから・虹値 に負けていた（2/時 の経路は 140 点差）。
  * 3. 〜せん（しない）: サ変名詞の直後の 1 字の「せん」の名詞（線・戦・選…）に [senPenalty] を足す。
  *    「料理せん」「干渉せんから」が 料理線・鑑賞線 になっていた。辞書にある複合語（防衛線・決勝戦）は 1 語なので対象外。
@@ -37,7 +38,7 @@ internal object ContextRules {
     private fun iku(l: Int): Boolean = l in 728..735
 
     private const val TIME_COUNTER_ID = 2015
-    private val TIME_FOLLOW = arrayOf("に", "から", "まで", "ごろ", "くらい", "ぐらい", "すぎ", "だ", "です", "じゃ", "ね", "おき", "の", "や", "か", "はん")
+    private val TIME_FOLLOW = arrayOf("に", "から", "まで", "ごろ", "くらい", "ぐらい", "すぎ", "だ", "です", "じゃ", "ね", "おき", "の", "や", "か", "はん", "まえ")
 
     @JvmStatic
     fun cost(prev: Node, node: Node): Int = iuCost(prev, node) + tfbCost(prev, node) + senCost(prev, node)
