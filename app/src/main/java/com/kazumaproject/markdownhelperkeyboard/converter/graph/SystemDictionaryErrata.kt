@@ -21,11 +21,49 @@ internal object SystemDictionaryErrata {
 
     /**
      * 読みと表記が合っていない誤った語（読み → 表記）。ラティスに入れない（[isDropped]）。
+     * - そうし → 冊子: 冊子の読みは さっし（ユーザー依頼で削除）。
      * - ついた → 一: 一（ついたち）の読みが欠けた語。文末の「着いた・付いた」を「一」にしていた（2026-11-05 端末「もうついた？ → もう一？」）。
      */
     private val DROPS: Map<String, Set<String>> = mapOf(
         "ついた" to setOf("一"),
+        // そうし → 冊子: 冊子 は さっし。そうし は誤った読み（2026-12-06 ユーザー依頼で削除）
+        "そうし" to setOf("冊子"),
     )
+
+    /**
+     * 固有名詞（人名・地域）の読みで、同じ表記が一般語として別の読みを持つもの（毛＝まお、未来＝みくる 等）。
+     * 一般の変換では上に出さない（[oddPenalty] を足す）。画面に出た名前は画面文脈の加点で上がる。
+     * 表は assets の odd_reading.tsv（読み\t表記、辞書から機械的に作成）。
+     */
+    @Volatile
+    @JvmStatic
+    var oddPenalty: Int = 0
+    /** 変な読みの名前の代わりに置くかな書きの追加コスト（0 で置かない）。 */
+    @Volatile
+    @JvmStatic
+    var oddKana: Int = 0
+    @Volatile
+    private var oddPairs: Set<String> = emptySet()
+    /** 一般語の変な読み（同じ品詞にもっと安い別の読みがあり、普通の解析でもその読みにならない。打ち＝ぶち 等）の追加コスト。 */
+    @Volatile
+    @JvmStatic
+    var oddPenaltyB: Int = 0
+    @Volatile
+    private var oddPairsB: Set<String> = emptySet()
+    private fun readSet(input: java.io.InputStream): Set<String> {
+        val set = HashSet<String>()
+        input.bufferedReader(Charsets.UTF_8).forEachLine { line -> if (line.isNotEmpty()) set.add(line) }
+        return set
+    }
+    fun loadOdd(input: java.io.InputStream) { oddPairs = readSet(input) }
+    fun loadOddB(input: java.io.InputStream) { oddPairsB = readSet(input) }
+    fun oddCost(yomi: String, tango: String): Int {
+        if (tango.length > 6 || (oddPenalty == 0 && oddPenaltyB == 0)) return 0
+        val key = yomi + "\t" + tango
+        if (oddPenalty != 0 && oddPairs.contains(key)) return oddPenalty
+        if (oddPenaltyB != 0 && oddPairsB.contains(key)) return oddPenaltyB
+        return 0
+    }
 
     /** 読み [yomi] の表記 [tango] が誤った語として外すものか。 */
     fun isDropped(yomi: String, tango: String): Boolean = enabled && DROPS[yomi]?.contains(tango) == true

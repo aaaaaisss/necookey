@@ -61,3 +61,6 @@
 -keep class com.kazumaproject.markdownhelperkeyboard.dictionary_override.DictionaryOverrideMetadata { *; }
 -keep class com.kazumaproject.markdownhelperkeyboard.setting_activity.circular_slot.CircularSlotActionSetting { *; }
 -keep class com.kazumaproject.markdownhelperkeyboard.clipboard_history.dto.** { *; }
+
+# S9 (JNI, 2026-12-07 local experiment): native method names are bound by symbol name.
+-keep class com.kazumaproject.markdownhelperkeyboard.s9.S9Native { *; }

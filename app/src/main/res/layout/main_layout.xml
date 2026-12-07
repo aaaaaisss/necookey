@@ -70,6 +70,23 @@
             app:layout_constraintStart_toStartOf="parent"
             app:layout_constraintTop_toBottomOf="@+id/suggestion_recycler_view" />
 
+        <!-- necookey: 「かな」= 入力中の読みをかなのまま確定（ライブ変換の逃げ道）。上段の右端。
+             チップ列（確定の ✓ は上段の右端）が出ているときだけ見せ、広げるボタンは下段の右端へ下ろす（IMEService.syncNecookeyKanaButton） -->
+        <TextView
+            android:id="@+id/necookey_kana_button"
+            android:layout_width="42dp"
+            android:layout_height="42dp"
+            android:layout_marginTop="6dp"
+            android:background="@drawable/recyclerview_size_button_bg"
+            android:contentDescription="かなのまま確定"
+            android:gravity="center"
+            android:text="かな"
+            android:textColor="@color/keyboard_icon_color"
+            android:textSize="14sp"
+            android:visibility="gone"
+            app:layout_constraintEnd_toEndOf="parent"
+            app:layout_constraintTop_toTopOf="parent" />
+
         <!-- Visibility Toggle Button -->
         <com.google.android.material.imageview.ShapeableImageView
             android:id="@+id/suggestion_visibility"

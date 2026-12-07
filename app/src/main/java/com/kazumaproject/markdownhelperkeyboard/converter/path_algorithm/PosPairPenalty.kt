@@ -99,14 +99,38 @@ internal object PosPairPenalty {
         return if (ok) p else 0
     }
 
-    fun cost(prev: Node, node: Node): Int {
-        var penalty = hairuCost(prev, node) + haMergeCost(prev, node)
-        if (isOneKanaNumeral(node) && !isNumberContext(prev)) penalty += ONE_KANA_NUMERAL_PENALTY
-        if (node.l.toInt() in SURU_FIRST..SURU_LAST && VERB_RENYOU_IDS.binarySearch(prev.r.toInt()) >= 0) {
-            penalty += RENYOU_SURU_PENALTY
-        }
-        return penalty
+    /**
+     * 文末の短い名詞（既定 [EOS_NOUN_PENALTY]、2026-12-05 採用、0 で無効）: 2 語以上の文で、EOS の直前が読み [eosNounMaxYomi] 字以下の内容語の名詞なら足す。
+     * 話し言葉の文末は終助詞・助動詞（ね・かい・きた・いこう）が普通で、それが短い名詞（値・海・北・以降）に吸われる誤りが多い。
+     */
+    const val EOS_NOUN_PENALTY = 1000
+
+    @Volatile
+    @JvmStatic
+    var eosNounPenalty: Int = EOS_NOUN_PENALTY
+
+    @Volatile
+    @JvmStatic
+    var eosNounMaxYomi: Int = 3
+
+    fun eosNounCost(prev: Node, node: Node): Int {
+        val p = eosNounPenalty
+        if (p == 0 || node.tango != "EOS" || prev.sPos <= 0) return 0
+        val r = prev.r.toInt()
+        val noun = r in 1841..1849 || r in 1851..1898 || r in 1920..1929
+        return if (noun && prev.yomiUsed.length <= eosNounMaxYomi) p else 0
     }
+
+    fun cost(prev: Node, node: Node): Int =
+        hairuCost(prev, node) + haMergeCost(prev, node) + eosNounCost(prev, node) + oneKanaCost(prev, node) + renyouSuruCost(prev, node)
+
+    /** 1 字の数詞（数の文脈の外）への罰（学習の特徴にも使う）。 */
+    fun oneKanaCost(prev: Node, node: Node): Int =
+        if (isOneKanaNumeral(node) && !isNumberContext(prev)) ONE_KANA_NUMERAL_PENALTY else 0
+
+    /** 連用形→する への罰（学習の特徴にも使う）。 */
+    fun renyouSuruCost(prev: Node, node: Node): Int =
+        if (node.l.toInt() in SURU_FIRST..SURU_LAST && VERB_RENYOU_IDS.binarySearch(prev.r.toInt()) >= 0) RENYOU_SURU_PENALTY else 0
 
     private fun isNumber(id: Int): Boolean = id in NUMBER_FIRST..NUMBER_LAST
 

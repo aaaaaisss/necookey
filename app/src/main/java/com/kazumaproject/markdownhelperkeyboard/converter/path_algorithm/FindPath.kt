@@ -958,6 +958,27 @@ class FindPath(
 
         /** 算用数字の候補を漢数字の同じ候補より前に出すときの、許すスコア差の上限。 */
         private const val ARABIC_PREFERENCE_MAX_GAP = 6000
+        private const val DIGIT_OUTPUT_PENALTY = 2000
+
+        /** 数＋助数詞の数字は +2000 を免除（2026-12-06、ContextRules と同じ評価）。 */
+        @Volatile
+        @JvmStatic
+        var digitCounterLicense: Boolean = true
+
+        /** 診断用（既定 null、評価テストだけが使う）: 前向き DP の直前（刈る前）のラティスの写しと連接表を渡す。 */
+        @Volatile
+        @JvmStatic
+        var latticeProbe: ((Map<Int, List<Node>>, Int, ConnectionMatrix.CostTable) -> Unit)? = null
+
+        /** 診断用: 前向き DP と同じ辺コスト。 */
+        @JvmStatic
+        fun probeEdgeCost(prev: Node, node: Node, connectionMatrix: ConnectionMatrix.CostTable): Int =
+            if (LearnedCost.table != null) LearnedCost.edgeCost(prev, node, connectionMatrix) else
+            ParticleDropConnection.cost(prev, node, connectionMatrix, connectionMatrix.cost(prev.r.toInt(), node.l.toInt())) +
+                PosPairPenalty.cost(prev, node) + ContextRules.cost(prev, node) + LatticeLmCost.correction(prev, node)
+
+        @JvmStatic
+        fun probeBos(): Node = bosNodes[0]
     }
 
     private var forwardDpTraceSink: MutableList<ForwardDpTrace>? = null
@@ -1349,12 +1370,22 @@ class FindPath(
         element: PathQueueElement,
         scratch: BackwardSearchScratch,
     ) {
-        val backwardCost = element.backwardCost + localCost
         val outputPathId = if (previousNode.tango == "BOS") {
             element.outputPathId
         } else {
             scratch.prependOutput(previousNode.tango, element.outputPathId)
         }
+        // 数字の候補の +2000（下の priorityCost）を、数＋助数詞（2層・2時）では打ち消す: 右から見て最初の数字のノードの
+        // 直後が助数詞（名詞,接尾,助数詞 2011..2018）か、そのノード自身が数＋助数詞の合成（NumberCounterNodes・SupplementLexicon の
+        // 算用数字の語、ARABIC_NUMERAL）なら backwardCost から 2000 引く（候補の点は数字なしと同じ扱い）。
+        val digitLicense = if (
+            digitCounterLicense && LearnedCost.table == null &&
+            previousNode.tango != "BOS" &&
+            (element.node.l.toInt() in 2011..2018 || (previousNode.mozcAttributes and MozcNodeAttributes.ARABIC_NUMERAL) != 0) &&
+            !scratch.outputContainsDigit(element.outputPathId) &&
+            scratch.outputContainsDigit(outputPathId)
+        ) DIGIT_OUTPUT_PENALTY else 0
+        val backwardCost = element.backwardCost + localCost - digitLicense
         val sourceMask = element.sourceMask or previousNode.candidateSource.toMask()
         val nodeIds = scratch.nodeIds
         if (
@@ -1375,7 +1406,7 @@ class FindPath(
             scratch.queueElement(
                 node = previousNode,
                 priorityCost = backwardCost + previousNode.f +
-                    if (scratch.outputContainsDigit(outputPathId)) 2000 else 0,
+                    if (LearnedCost.table == null && scratch.outputContainsDigit(outputPathId)) DIGIT_OUTPUT_PENALTY else 0,
                 backwardCost = backwardCost,
                 next = element,
                 outputPathId = outputPathId,
@@ -1406,7 +1437,10 @@ class FindPath(
         node: Node,
         connectionMatrix: ConnectionMatrix.CostTable,
     ): Int {
-        return connectionMatrix.cost(prev.r.toInt(), node.l.toInt()) + PosPairPenalty.cost(prev, node) +
+        if (LearnedCost.table != null) return LearnedCost.edgeCost(prev, node, connectionMatrix)
+        return ParticleDropConnection.cost(prev, node, connectionMatrix, connectionMatrix.cost(prev.r.toInt(), node.l.toInt())) +
+            PosPairPenalty.cost(prev, node) +
+            ContextRules.cost(prev, node) +
             LatticeLmCost.correction(prev, node) // 案2（表が null なら 0）
     }
 
@@ -1550,6 +1584,9 @@ class FindPath(
             1
         }
 
+        latticeProbe?.let { probe ->
+            if (forwardDpStartPosition == 1) probe(graph.mapValues { it.value.toList() }, length, connectionMatrix)
+        }
         forwardDpTraceSink = forwardDpTrace
         try {
             forwardDp(

@@ -30,14 +30,59 @@ object LatticeLmCost {
     @JvmStatic
     var table: Table? = null
 
+    // 実験用（既定は無効）: LM 補正の倍率と、珍しい長い語への罰
+    @Volatile @JvmStatic var scale: Float = 1f
+    /** 0=なし 1=辞書コスト rareCost 以上 2=LM 表に無い語 3=読み rareLen 字以下で辞書コスト rareCost 以上 */
+    @Volatile @JvmStatic var rareMode: Int = 0
+    @Volatile @JvmStatic var rareCost: Int = 6000
+    @Volatile @JvmStatic var rareLen: Int = 3
+    @Volatile @JvmStatic var rarePen: Int = 1000
+
+    /** 実験（既定 1 = 従来）: 補正のうち単語 unigram の分の倍率。0 なら文脈の分（log p(w|v) - log p(w)、PMI）だけを辺に足す。 */
+    @Volatile @JvmStatic var uniBeta: Float = 1f
+    /** 実験（既定 1）: 1 語ごとに足す定数 MU の倍率。 */
+    @Volatile @JvmStatic var muScale: Float = 1f
+    const val DEFAULT_OOV_SPLIT = 1
+
+    /** 既定 1（2026-12-05 古典変換器改造で採用）: 1 なら表に無い漢字を含む複合語を（2 ならかなだけの語も、0 で従来）、表にある部分語の最長一致に分けて見積もる（下限コストで頭打ちにしない）。 */
+    @Volatile @JvmStatic var oovSplit: Int = DEFAULT_OOV_SPLIT
+
+    /** 左文脈（確定済みの直前の文字列、既定 null）。null でなければ BOS からの辺を、その末尾の語（表にある最長の接尾 8 字まで）を前の語として引く。 */
+    @Volatile @JvmStatic var leftContext: String? = null
+    @Volatile private var ctxCache: Triple<Table, String, String?>? = null
+
+    private fun leftWord(t: Table): String? {
+        val lc = leftContext ?: return null
+        val c = ctxCache
+        if (c != null && c.first === t && c.second == lc) return c.third
+        val w = t.contextFromText(lc)
+        ctxCache = Triple(t, lc, w)
+        return w
+    }
+
+    @JvmStatic internal fun hasKanji(s: String) = s.any { it in '\u4E00'..'\u9FFF' || it == '々' }
+
     /** FindPath.getEdgeCost から呼ぶ。表なし・EOS への辺は 0。 */
     @JvmStatic
     fun correction(prev: Node, node: Node): Int {
         val t = table ?: return 0
         if (node.mozcNodeType == MozcNodeType.EOS || node.tango == "EOS") return 0
         val bos = prev.mozcNodeType == MozcNodeType.BOS || prev.tango == "BOS"
-        return t.correction(if (bos) null else lmWord(prev), lmWord(node))
+        val c = t.correction(if (bos) leftWord(t) else lmWord(prev).let { if (oovSplit != 0) t.contextWord(it) else it }, lmWord(node))
+        var pen = 0
+        if (rareMode == 3) {
+            // 短い珍しい漢字語（征矢＝そや、死体＝したい）が助詞・語尾をのみ込むのを抑える（2026-12-07）
+            if (node.yomiUsed.length <= rareLen && node.score >= rareCost && node.candidateSource == com.kazumaproject.graph.CandidateSource.SYSTEM && hasKanji(node.tango)) pen = rarePen
+        } else if (rareMode != 0 && node.yomiUsed.length >= rareLen && node.candidateSource == com.kazumaproject.graph.CandidateSource.SYSTEM && hasKanji(node.tango)) {
+            val rare = if (rareMode == 1) node.score >= rareCost else !t.isKnown(node.tango)
+            if (rare) pen = rarePen
+        }
+        return (if (scale == 1f) c else Math.round(c * scale)) + pen
     }
+
+    /** 診断用: ノードを表で引くときの語。 */
+    @JvmStatic
+    fun probeLmWord(node: Node): String = lmWord(node)
 
     /** 方言の活用語尾の合成ノード（言えんかった・撮っとる）は語幹（言え・撮っ）で引く（合成語は表に無く、文脈が効かなくなるため）。 */
     private fun lmWord(node: Node): String = when {
@@ -138,12 +183,65 @@ object LatticeLmCost {
 
         fun isKnown(word: String): Boolean = wordIndex(wordHash(word)) >= 0
 
+        /** 対 (prev, word) が表に載っているか（共に出現した組か）。 */
+        fun hasPair(prev: String, word: String): Boolean {
+            val hv = wordHash(prev); val hw = wordHash(word)
+            if (wordIndex(hv) < 0 || wordIndex(hw) < 0) return false
+            return pairValue(pairKey(hv, hw)) != Int.MIN_VALUE
+        }
+
         fun correction(prev: String?, word: String): Int {
             val hw = wordHash(word)
             val wi = wordIndex(hw)
+            if (wi < 0 && oovSplit >= 1 && word.length >= 2 && (oovSplit == 2 || hasKanji(word))) {
+                val parts = splitKnown(word)
+                if (parts != null) {
+                    var lp = 0.0; var pv = prev; var uni = 0.0
+                    for (w in parts) { val h = wordHash(w); val i = wordIndex(h); lp += logProbQ(pv, h, i); uni += logProbQ(null, h, i); pv = w }
+                    val eff = lp - (1.0 - uniBeta) * uni
+                    return Math.rint(lam.toDouble() * (-eff / qs.toDouble()) + muScale * mu.toDouble()).toInt()
+                }
+            }
             val lpq = logProbQ(prev, hw, wi)
             val oov = if (wi >= 0) 0.0 else omega.toDouble()
-            return Math.rint(lam.toDouble() * (-lpq / qs.toDouble()) + mu.toDouble() + oov).toInt()
+            if (uniBeta == 1f && muScale == 1f) {
+                return Math.rint(lam.toDouble() * (-lpq / qs.toDouble()) + mu.toDouble() + oov).toInt()
+            }
+            val lp1w = if (wi >= 0) lp1[wi].toInt() else lfloorQ
+            val eff = lpq - (1.0 - uniBeta) * lp1w
+            return Math.rint(lam.toDouble() * (-eff / qs.toDouble()) + muScale * mu.toDouble() + uniBeta * oov).toInt()
+        }
+
+        /** 表に無い語を、表にある部分語（2 字以上優先、最長一致）に分ける。全部覆えなければ null。 */
+        fun splitKnown(word: String): List<String>? {
+            val out = ArrayList<String>(4)
+            var i = 0
+            while (i < word.length) {
+                var j = minOf(word.length, i + 8)
+                var found = -1
+                while (j > i) {
+                    if (j - i < word.length && wordIndex(wordHash(word.substring(i, j))) >= 0) { found = j; break }
+                    j--
+                }
+                if (found < 0) return null
+                out.add(word.substring(i, found)); i = found
+            }
+            return if (out.size >= 2) out else null
+        }
+
+        /** 文字列の末尾の、表にある最長の語（8 字まで、無ければ null）。 */
+        fun contextFromText(text: String): String? {
+            for (k in minOf(8, text.length) downTo 1) {
+                val w = text.substring(text.length - k)
+                if (wordIndex(wordHash(w)) >= 0) return w
+            }
+            return null
+        }
+
+        /** 文脈として使う語（表に無い複合語は最後の部分語）。 */
+        fun contextWord(word: String): String {
+            if (oovSplit == 0 || wordIndex(wordHash(word)) >= 0 || (oovSplit == 1 && !hasKanji(word))) return word
+            return splitKnown(word)?.last() ?: word
         }
 
         companion object {

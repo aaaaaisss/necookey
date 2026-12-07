@@ -577,7 +577,21 @@ class GraphBuilder {
                         }
                         if (SystemDictionaryErrata.isDropped(yomiStr, tango)) return@forEachDictionaryByYomiTermId
                         val leftId = tokenArray.leftIds[posTableIndex.toInt()]
-                        val cost = wordCost.toInt() + VerbInflectionCost.delta(leftId, yomiStr, tango)
+                        val oddAdd = SystemDictionaryErrata.oddCost(yomiStr, tango)
+                        val cost = SupplementLexicon.adjustCost(yomiStr, tango, leftId, wordCost.toInt()) + VerbInflectionCost.delta(leftId, yomiStr, tango) + oddAdd
+                        if (oddAdd > 0 && SystemDictionaryErrata.oddKana > 0) {
+                            // 変な読みの名前は、同じ品詞のかな書きを元のコスト近くで置く（毛＝まお → まお）
+                            val kc = cost - oddAdd + SystemDictionaryErrata.oddKana
+                            addOrUpdateNode(
+                                graph, endIndex,
+                                Node(
+                                    l = leftId, r = tokenArray.rightIds[posTableIndex.toInt()], score = kc, f = kc, g = kc,
+                                    tango = yomiStr, yomiUsed = yomiStr, len = yomiStr.length.toShort(), sPos = i,
+                                    mozcAttributes = mozcAttributesFor(leftId),
+                                ),
+                                graphNodeDedupMode, graphNodeTrace, str, "SYSTEM",
+                            )
+                        }
                         val node = Node(
                             l = leftId,
                             r = tokenArray.rightIds[posTableIndex.toInt()],
@@ -593,6 +607,22 @@ class GraphBuilder {
                         addOrUpdateNode(graph, endIndex, node, graphNodeDedupMode, graphNodeTrace, str, "SYSTEM")
                     }
                 }
+            }
+
+            // 3.002 辞書の語彙の補い（SupplementLexicon.kt）
+            for (e in SupplementLexicon.at(str, i)) {
+                val endIndex = i + e.yomi.length
+                if (endIndex <= reusablePrefixLength) continue
+                foundInAnyDictionary = true
+                addOrUpdateNode(
+                    graph, endIndex,
+                    Node(
+                        l = e.l, r = e.r, score = e.cost, f = e.cost, g = e.cost, tango = e.tango,
+                        yomiUsed = e.yomi, len = e.yomi.length.toShort(), sPos = i,
+                        mozcAttributes = mozcAttributesFor(e.l) or (if (e.arabic) MozcNodeAttributes.ARABIC_NUMERAL else MozcNodeAttributes.NONE),
+                    ),
+                    graphNodeDedupMode, graphNodeTrace, str, "SYSTEM",
+                )
             }
 
             // 3.0 文中の複合数詞（NumberReadingNodes.kt）

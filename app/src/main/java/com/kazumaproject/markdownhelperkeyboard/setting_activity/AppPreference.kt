@@ -1309,7 +1309,7 @@ object AppPreference {
     /** 設定画面から削除（2026-10-30）。保存値は読まず false に固定。 */
     val space_hankaku_preference: Boolean? get() = false
 
-    val live_conversion_preference: Boolean? get() = false // S3: hardcoded, setting removed
+    val live_conversion_preference: Boolean? get() = true // necookey 2026-12-05: ライブ変換オン（逃げ道は候補欄右上の「かな」）
 
     val live_conversion_start_length_preference: Int? get() = 1 // S3: hardcoded, setting removed
 

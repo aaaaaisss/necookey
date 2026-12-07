@@ -21,7 +21,7 @@ import com.kazumaproject.markdownhelperkeyboard.converter.candidate.CandidateCon
  * 文には効かなかった。ここでは経路探索は変えず、1 位の区間をかなに戻す候補を足すだけにする（正解の漢字が辞書に無くても直る）。
  */
 internal object TsugihagiKanaRepair {
-    const val DEFAULT_POSITION = 1
+    const val DEFAULT_POSITION = 2
     const val DEFAULT_MIN_WORD_COST = 3000
     const val DEFAULT_MAX_PIECE_YOMI = 4
 
@@ -36,6 +36,11 @@ internal object TsugihagiKanaRepair {
     @Volatile
     @JvmStatic
     var maxPieceYomi: Int = DEFAULT_MAX_PIECE_YOMI
+
+    /** 1 なら、隣の語との組がラティス LM の表に載っている片はツギハギと見なさない（実験、既定 0）。 */
+    @Volatile
+    @JvmStatic
+    var pairExempt: Int = 0
 
     /** 区間の片の最小数。 */
     @Volatile
@@ -67,6 +72,14 @@ internal object TsugihagiKanaRepair {
     fun repair(path: List<Node>): Pair<String, List<CandidateConversionSegment>>? {
         if (position <= 0 || path.size < minRun) return null
         val piece = BooleanArray(path.size) { isPiece(path[it]) }
+        val t = LatticeLmCost.table
+        if (pairExempt == 1 && t != null) {
+            val attested = BooleanArray(path.size)
+            for (k in 0 until path.size - 1) {
+                if (t.hasPair(path[k].tango, path[k + 1].tango)) { attested[k] = true; attested[k + 1] = true }
+            }
+            for (k in path.indices) if (attested[k]) piece[k] = false
+        }
         val kana = BooleanArray(path.size)
         var i = 0
         var any = false

@@ -10,19 +10,40 @@ import com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.Tsugiha
 
 /** 評価用: 変換の調整値をキーで切り替える（SumireNbestDumpTest の NK_CONFIGS）。reset() で既定値に戻す。 */
 internal object ConversionKnobs {
+    /** 学習（2026-12-06）: 差し替える LM 表のパス、左文脈を使うか。 */
+    var lmPath: String? = null
+    var lctx: Boolean = false
+
     fun reset() {
+        lmPath = null
+        lctx = false
+        com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.LearnedCost.table = null
+        com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.LatticeLmCost.leftContext = null
         DialectInflectionNodes.enabled = true
         DialectInflectionNodes.suffixCost = DialectInflectionNodes.DEFAULT_SUFFIX_COST
         KanaDialectNodes.enabled = true
         KanaDialectNodes.penalty = KanaDialectNodes.DEFAULT_PENALTY
         PosPairPenalty.haMergePenalty = PosPairPenalty.HA_MERGE_PENALTY
         PosPairPenalty.haMergeTimeOnly = false
+        PosPairPenalty.eosNounPenalty = PosPairPenalty.EOS_NOUN_PENALTY
+        PosPairPenalty.eosNounMaxYomi = 3
         SystemDictionaryErrata.enabled = true
         DialectInflectionNodes.lmStemEnabled = true
         TsugihagiKanaRepair.position = TsugihagiKanaRepair.DEFAULT_POSITION
         TsugihagiKanaRepair.minWordCost = TsugihagiKanaRepair.DEFAULT_MIN_WORD_COST
         TsugihagiKanaRepair.maxPieceYomi = TsugihagiKanaRepair.DEFAULT_MAX_PIECE_YOMI
         TsugihagiKanaRepair.minRun = 2
+        TsugihagiKanaRepair.pairExempt = 0
+        com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.LatticeLmCost.scale = 1f
+        com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.LatticeLmCost.rareMode = 0
+        com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.LatticeLmCost.rareCost = 6000
+        com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.LatticeLmCost.rareLen = 3
+        com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.LatticeLmCost.rarePen = 1000
+        com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.LatticeLmCost.uniBeta = 1f
+        com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.LatticeLmCost.muScale = 1f
+        com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.LatticeLmCost.oovSplit = com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.LatticeLmCost.DEFAULT_OOV_SPLIT
+        com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.ParticleDropConnection.penalty = com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.ParticleDropConnection.DEFAULT_PENALTY
+        com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.ParticleDropConnection.includeNonIndependent = 1
         LongVowelNodes.enabled = true
         LongVowelNodes.penalty = LongVowelNodes.DEFAULT_PENALTY
         RenyouMotionNodes.enabled = true
@@ -30,6 +51,14 @@ internal object ConversionKnobs {
         DialectInflectionNodes.potentialNegativeEnabled = true
         DialectInflectionNodes.plainNegativeEnabled = true
         com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.SumireLmGate.guards1107 = true
+        com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.ContextRules.iuPenalty = com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.ContextRules.DEFAULT_IU_PENALTY
+        com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.ContextRules.timeFollowBonus = com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.ContextRules.DEFAULT_TIME_FOLLOW_BONUS
+        com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.FindPath.digitCounterLicense = true
+        com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.ContextRules.senPenalty = com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.ContextRules.DEFAULT_SEN_PENALTY
+        com.kazumaproject.markdownhelperkeyboard.converter.graph.SupplementLexicon.enabled = true
+        SystemDictionaryErrata.oddPenalty = 0
+        SystemDictionaryErrata.oddKana = 0
+        SystemDictionaryErrata.oddPenaltyB = 0
     }
 
     fun set(key: String, value: String) {
@@ -39,13 +68,35 @@ internal object ConversionKnobs {
             "kdia" -> KanaDialectNodes.enabled = value == "1"
             "kpen" -> KanaDialectNodes.penalty = value.toInt()
             "ha" -> PosPairPenalty.haMergePenalty = value.toInt()
+            "eosn" -> PosPairPenalty.eosNounPenalty = value.toInt()
+            "eosy" -> PosPairPenalty.eosNounMaxYomi = value.toInt()
             "hat" -> PosPairPenalty.haMergeTimeOnly = value == "1"
             "err" -> SystemDictionaryErrata.enabled = value == "1"
+            "oddb" -> {
+                SystemDictionaryErrata.oddPenaltyB = value.toInt()
+                System.getenv("NK_ODDREAD_B")?.takeIf { it.isNotBlank() }?.let { p -> java.io.File(p).inputStream().use { SystemDictionaryErrata.loadOddB(it) } }
+            }
+            "oddk" -> SystemDictionaryErrata.oddKana = value.toInt()
+            "odd" -> {
+                SystemDictionaryErrata.oddPenalty = value.toInt()
+                System.getenv("NK_ODDREAD")?.takeIf { it.isNotBlank() }?.let { p -> java.io.File(p).inputStream().use { SystemDictionaryErrata.loadOdd(it) } }
+            }
             "lms" -> DialectInflectionNodes.lmStemEnabled = value == "1"
             "tp" -> TsugihagiKanaRepair.position = value.toInt()
             "tc" -> TsugihagiKanaRepair.minWordCost = value.toInt()
             "ty" -> TsugihagiKanaRepair.maxPieceYomi = value.toInt()
             "tr" -> TsugihagiKanaRepair.minRun = value.toInt()
+            "tpair" -> TsugihagiKanaRepair.pairExempt = value.toInt()
+            "lms2" -> com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.LatticeLmCost.scale = value.toFloat()
+            "rm2" -> com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.LatticeLmCost.rareMode = value.toInt()
+            "rc" -> com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.LatticeLmCost.rareCost = value.toInt()
+            "rl" -> com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.LatticeLmCost.rareLen = value.toInt()
+            "rp" -> com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.LatticeLmCost.rarePen = value.toInt()
+            "ub" -> com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.LatticeLmCost.uniBeta = value.toFloat()
+            "mus" -> com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.LatticeLmCost.muScale = value.toFloat()
+            "oov" -> com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.LatticeLmCost.oovSplit = value.toInt()
+            "pd" -> com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.ParticleDropConnection.penalty = value.toInt()
+            "pdn" -> com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.ParticleDropConnection.includeNonIndependent = value.toInt()
             "lv" -> LongVowelNodes.enabled = value == "1"
             "lvp" -> LongVowelNodes.penalty = value.toInt()
             "rm" -> RenyouMotionNodes.enabled = value == "1"
@@ -53,6 +104,15 @@ internal object ConversionKnobs {
             "ren" -> DialectInflectionNodes.potentialNegativeEnabled = value == "1"
             "neg" -> DialectInflectionNodes.plainNegativeEnabled = value == "1"
             "gg" -> com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.SumireLmGate.guards1107 = value == "1"
+            "iu" -> com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.ContextRules.iuPenalty = value.toInt()
+            "tfb" -> com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.ContextRules.timeFollowBonus = value.toInt()
+            "dlic" -> com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.FindPath.digitCounterLicense = value == "1"
+            "sen" -> com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.ContextRules.senPenalty = value.toInt()
+            "sup" -> com.kazumaproject.markdownhelperkeyboard.converter.graph.SupplementLexicon.enabled = value == "1"
+            "learn" -> com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.LearnedCost.table =
+                java.io.File(value).inputStream().use { com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.LearnedCost.load(it) }
+            "lm" -> lmPath = value
+            "lctx" -> lctx = value == "1"
             else -> error("unknown knob $key")
         }
     }
@@ -62,5 +122,8 @@ internal object ConversionKnobs {
             "kpen=${KanaDialectNodes.penalty} ha=${PosPairPenalty.haMergePenalty} hat=${PosPairPenalty.haMergeTimeOnly} err=${SystemDictionaryErrata.enabled} " +
             "lms=${DialectInflectionNodes.lmStemEnabled} tp=${TsugihagiKanaRepair.position} tc=${TsugihagiKanaRepair.minWordCost} " +
             "ty=${TsugihagiKanaRepair.maxPieceYomi} tr=${TsugihagiKanaRepair.minRun} lv=${LongVowelNodes.enabled}/${LongVowelNodes.penalty} " +
-            "rm=${RenyouMotionNodes.enabled}/${RenyouMotionNodes.penalty}"
+            "rm=${RenyouMotionNodes.enabled}/${RenyouMotionNodes.penalty} " +
+            "iu=${com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.ContextRules.iuPenalty} tfb=${com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.ContextRules.timeFollowBonus} " +
+            "sen=${com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.ContextRules.senPenalty} dlic=${com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.FindPath.digitCounterLicense} " +
+            "sup=${com.kazumaproject.markdownhelperkeyboard.converter.graph.SupplementLexicon.enabled} learn=${com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.LearnedCost.table != null} lm=$lmPath lctx=$lctx"
 }

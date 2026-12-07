@@ -1,6 +1,8 @@
 package com.kazumaproject.markdownhelperkeyboard.ime_service
 
+import com.kazumaproject.markdownhelperkeyboard.converter.graph.SystemDictionaryErrata
 import com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.LatticeLmCost
+import com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.LearnedCost
 import android.annotation.SuppressLint
 import android.Manifest
 import android.content.ClipDescription
@@ -338,6 +340,8 @@ import dagger.Lazy
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
+import com.kazumaproject.markdownhelperkeyboard.s9.S9Engine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -1451,6 +1455,12 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         private const val SUMIRE_LM_RETRY_MS = 30_000L
         /** 案2 ラティス辺コスト表（LatticeLmCost、SLC2）のアセット。ビルド時に lm-data から取得（無ければ従来どおり）。 */
         private const val LATTICE_LM_ASSET = "lattice_lm/lc_np1m.slc"
+        private const val LEARNED_COST_ASSET = "lattice_lm/learned.lrn"
+        private const val LEARNED_LM_ASSET = "lattice_lm/lc_learn.slc"
+        private const val L2_LM_ASSET = "lattice_lm/lc_l2.slc"
+        private const val RARE_MODE = 3
+        private const val RARE_COST = 6000
+        private const val RARE_PEN = 1000
         private const val NEXT_WORD_CANDIDATE_LIMIT = 6
 
         /** 予測の上から何個を「上位に出した」とみなすか（使われなければ弱める）。 */
@@ -1461,6 +1471,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         private const val PAGE_SIZE: Int = 5
         /** Height of necookey's bottom (prediction) candidate row. */
         private const val NECOOKEY_PREDICTION_ROW_HEIGHT_DP = 44
+        /** S9 の結果を待つ上限（これを過ぎたら従来の候補のまま）。 */
+        private const val S9_TIMEOUT_MS = 300L
         /** チップの再変換でエンジンに頼む候補数（リランカーの並べ替え元にもなる）。 */
         private const val CHIP_RECONVERT_N_BEST = 20
         /** スペースを押したときにチップ状態ができるのを待つ上限（間に合わなければ従来のスペース変換）。 */
@@ -1861,6 +1873,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         }
         Timber.d("onCreate")
         registerCrossWindowBlurListener()
+        // S9（2026-12-07 試験）: モデルの用意と読み込みを専用スレッドで始める（待たない。失敗なら従来のまま）
+        if (S9Engine.isEnabled(applicationContext)) S9Engine.warmUp(applicationContext)
         syncLatticeLmCost()
         // 画面文脈をラティスと予測に（ContextLexicon、変換のたびに引く。作り直しは文脈が変わったときだけ）
         ContextLexicon.provider = { screenContextLexicon() }
@@ -3743,6 +3757,14 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         }
         forwardDeleteCoordinator.onSelectionChanged(newSelStart, newSelEnd)
         observeSelectionForLearningRevert(newSelStart, newSelEnd)
+        // necookey: 入力中に入力欄をタップしてカーソルが動いた（IME はいつも composing の末尾にカーソルを置く）
+        if (candidatesStart >= 0 && candidatesEnd >= candidatesStart &&
+            newSelStart == newSelEnd && newSelEnd != candidatesEnd &&
+            oldSelStart == oldSelEnd && oldSelEnd == candidatesEnd
+        ) {
+            handleComposingTap(newSelStart, candidatesStart, candidatesEnd)
+            return
+        }
         // Skip if composing text is active
         if (candidatesStart != -1 || candidatesEnd != -1) {
             return
@@ -8474,8 +8496,34 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         ioScope.launch {
             val table = try {
                 val t0 = SystemClock.uptimeMillis()
-                assets.open(LATTICE_LM_ASSET).use { LatticeLmCost.load(it) }.also {
-                    Timber.d("lattice-lm: %d words, %d pairs in %d ms", it.wordCount, it.pairCount, SystemClock.uptimeMillis() - t0)
+                // 学習した重み（learned.lrn）とラティスの切り方で作り直した LM（lc_learn.slc）が両方あればそれを使う（2026-12-06）。
+                // 片方だけでは使わない（重みは新しい LM と組で学習したもの）。無ければ従来の表。
+                // 変な読みの表（毛＝まお・打ち＝ぶち 等、2026-12-07）。あれば読み込んで有効にする。
+                try {
+                    assets.open("reading_fix/odd_a.tsv").use { SystemDictionaryErrata.loadOdd(it) }
+                    SystemDictionaryErrata.oddPenalty = 3000
+                    SystemDictionaryErrata.oddKana = 300
+                } catch (e: java.io.FileNotFoundException) { }
+                try {
+                    assets.open("reading_fix/odd_b.tsv").use { SystemDictionaryErrata.loadOddB(it) }
+                    SystemDictionaryErrata.oddPenaltyB = 1000
+                } catch (e: java.io.FileNotFoundException) { }
+                // 会話寄りの LM（L2、2026-12-06）があれば最優先で使う。短い珍しい漢字語ののみ込み抑え（2026-12-07）も一緒に。
+                val l2 = try { assets.open(L2_LM_ASSET).use { LatticeLmCost.load(it) } } catch (e: java.io.FileNotFoundException) { null }
+                if (l2 != null) {
+                    LatticeLmCost.rareMode = RARE_MODE
+                    LatticeLmCost.rareCost = RARE_COST
+                    LatticeLmCost.rareLen = 3
+                    LatticeLmCost.rarePen = RARE_PEN
+                }
+                val learned = if (l2 != null) null else try {
+                    val lrn = assets.open(LEARNED_COST_ASSET).use { LearnedCost.load(it) }
+                    val lm = assets.open(LEARNED_LM_ASSET).use { LatticeLmCost.load(it) }
+                    lrn to lm
+                } catch (e: java.io.FileNotFoundException) { null }
+                if (learned != null && latticeLmLoadStarted) LearnedCost.table = learned.first
+                (l2 ?: learned?.second ?: assets.open(LATTICE_LM_ASSET).use { LatticeLmCost.load(it) }).also {
+                    Timber.d("lattice-lm: %d words, %d pairs in %d ms (learned=%b)", it.wordCount, it.pairCount, SystemClock.uptimeMillis() - t0, learned != null)
                 }
             } catch (e: java.io.FileNotFoundException) {
                 Timber.d("lattice-lm: no table asset")
@@ -10795,6 +10843,10 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         }
         mainView.suggestionVisibility.setOnClickListener {
             _suggestionViewStatus.update { !it }
+        }
+        mainView.necookeyKanaButton?.setOnClickListener {
+            it.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
+            commitKanaAsIs()
         }
     }
 
@@ -13532,11 +13584,31 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         token: CandidateRequestToken,
     ) {
         beginRerankRequest()
+        val s9Deferred = startS9(insertString)
         val candidates = getSuggestionListWithoutPrediction(insertString, token)
-        val filtered = if (stringInTail.get().isNotEmpty()) {
+        val legacyFiltered = if (stringInTail.get().isNotEmpty()) {
             candidates.filter { it.length.toInt() == insertString.length }
         } else {
             candidates
+        }
+        // S9: 1 位が従来の 1 位と違えば先頭に（学習・ユーザー辞書が 1 位のときはそれを優先）
+        val s9Result = if (shouldApplyCandidateResult(insertString, token)) awaitS9(s9Deferred, insertString) else {
+            s9Deferred?.cancel()
+            null
+        }
+        val legacyFirst = legacyFiltered.firstOrNull()
+        val s9Top = s9Result?.takeIf { r ->
+            r.candidates.first() != legacyFirst?.string &&
+                legacyFirst?.type != CANDIDATE_TYPE_LEARNED_DICTIONARY &&
+                legacyFirst?.type != CANDIDATE_TYPE_USER_DICTIONARY
+        }?.let { s9Candidate(insertString, it, scoreHint = (legacyFirst?.score ?: 0) - 1) }
+        val filtered = if (s9Top != null) {
+            listOf(s9Top) + legacyFiltered.filter { it.string != s9Top.string }
+        } else {
+            legacyFiltered
+        }
+        if (s9Top != null && shouldApplyCandidateResult(insertString, token)) {
+            withContext(Dispatchers.Main.immediate) { adoptRerankBunsetsuPath(insertString, s9Top) }
         }
         val displayedCandidates = filtered
         if (!shouldApplyCandidateResult(insertString, token)) {
@@ -13633,6 +13705,65 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         }
     }
 
+
+    // ------------------------------------------------------------------------------------------
+    // S9（shuntelligence のかな漢字変換、JNI、2026-12-07 試験）。従来の候補を作るのと並行して S9 を走らせ、
+    // S9_TIMEOUT_MS 以内に返れば 1 位を候補の先頭に置く（S9 が上・従来が下）。返らなければ従来のまま。
+    // ------------------------------------------------------------------------------------------
+
+    private fun s9Active(insertString: String): Boolean =
+        S9Engine.isReady && stringInTail.get().isEmpty() && S9Engine.acceptsReading(insertString) &&
+            S9Engine.isEnabled(applicationContext)
+
+    /** 左の文脈（同じ行、変換中の文字列を除く、最大 40 字）。 */
+    private suspend fun s9LeftContext(insertString: String): String {
+        val (ic, composing) = withContext(Dispatchers.Main.immediate) {
+            currentInputConnection to if (isLiveConversionEnable == true) {
+                lastCandidate?.length ?: insertString.length
+            } else {
+                insertString.length
+            }
+        }
+        if (ic == null) return ""
+        return withContext(Dispatchers.IO) {
+            ic.getTextBeforeCursor(40 + composing, 0)?.toString().orEmpty()
+                .dropLast(composing).substringAfterLast('\n')
+        }
+    }
+
+    /** 従来の変換と並行して S9 を始める（使えなければ null）。 */
+    private fun startS9(insertString: String): Deferred<S9Engine.Result?>? {
+        if (!s9Active(insertString)) return null
+        return scope.async(Dispatchers.IO) {
+            try {
+                val ctx = withTimeoutOrNull(S9_TIMEOUT_MS) { s9LeftContext(insertString) } ?: ""
+                S9Engine.convertWithin(ctx, insertString, S9_TIMEOUT_MS)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.w(e, "S9: request failed")
+                null
+            }
+        }
+    }
+
+    private suspend fun awaitS9(deferred: Deferred<S9Engine.Result?>?, insertString: String): S9Engine.Result? {
+        if (deferred == null) return null
+        val r = withTimeoutOrNull(S9_TIMEOUT_MS) { deferred.await() }
+        if (r == null) deferred.cancel()
+        return r?.takeIf { it.reading == insertString }
+    }
+
+    private fun s9Candidate(insertString: String, result: S9Engine.Result, scoreHint: Int): Candidate =
+        Candidate(
+            string = result.candidates.first(),
+            type = 1,
+            length = insertString.length.toUByte(),
+            score = scoreHint,
+            yomi = insertString,
+            conversionSegments = result.topSegments,
+        )
+
     private suspend fun setCandidatesNecookeyTwoRow(
         insertString: String,
         mainView: MainLayoutBinding,
@@ -13649,11 +13780,15 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             necookeyRerankJobInput = insertString
         }
         necookeyRerankLatestToken = token
+        val s9Deferred = startS9(insertString)
 
         // Prediction first: both lookups update the shared bunsetsu state, and the conversion
         // result must be the one left behind for space / henkan handling.
         val predictions = getSuggestionList(insertString, mainView, token)
-        if (!shouldApplyCandidateResult(insertString, token)) return
+        if (!shouldApplyCandidateResult(insertString, token)) {
+            s9Deferred?.cancel()
+            return
+        }
 
         var core: KanaKanjiQueryResult? = null
         val conversion = getSuggestionListWithoutPrediction(
@@ -13709,6 +13844,17 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         }
         val cachedOverride = cached?.override
 
+        // S9: 1 位が従来の 1 位と違えば、それを先頭（primaryOverride）に。S9 が答えたときは SUMIRE-LM の並べ替えは走らせない。
+        val s9Result = awaitS9(s9Deferred, insertString)
+        val s9Override = s9Result?.let { r ->
+            val legacyTop = sumireTop?.string ?: conversion.firstOrNull()?.string
+            if (r.candidates.first() != legacyTop) {
+                s9Candidate(insertString, r, scoreHint = (sumireTop?.score ?: 0) - 1)
+            } else {
+                null
+            }
+        }
+
         if (!shouldApplyCandidateResult(insertString, token)) return
         // 後続語は先頭に積まず、予測の並べ替えに「左文脈で前に使った」加点として混ぜる。
         val merged = NextWordPolicy.mergeIntoPredictions(
@@ -13724,12 +13870,19 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             input = insertString,
             conversionCandidates = conversion,
             analysis = baseAnalysis,
-            primaryOverride = cachedOverride,
+            primaryOverride = if (s9Result != null) s9Override else cachedOverride,
             predictionCandidates = barPredictions,
             config = necookeyCandidateBarConfig,
             isActionCandidate = ::isNecookeyActionCandidate,
         )
         publishNecookeyTwoRowBar(insertString, bar, token, applyLiveConversion = true)
+
+        if (s9Result != null) {
+            necookeyRerankJob?.cancel()
+            necookeyRerankJob = null
+            necookeyRerankJobKey = null
+            return
+        }
 
         // Keep a running rerank for exactly this context/reading/draft; anything else is superseded.
         val keepRunning = cacheKey != null && necookeyRerankJobKey == cacheKey && necookeyRerankJob?.isActive == true
@@ -13919,6 +14072,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             necookeyPredictionRowInput == inputString.value &&
             shouldUseNecookeyTwoRowBar()
         syncNecookeyChipStrip(binding, show)
+        syncNecookeyKanaButton(binding, show)
         if (!show) {
             if (row.visibility != View.GONE) row.visibility = View.GONE
             if (adapter.suggestions.isNotEmpty()) adapter.suggestions = emptyList()
@@ -14467,6 +14621,161 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
     }
 
     /** Main. 上段のチップ列（候補 RecyclerView の上に重ねる。出している間は下の候補を透明にする）。 */
+    /**
+     * 入力中に入力欄をタップしたとき（[onUpdateSelection]）。
+     * - 入力中の文字の外: 見えている変換をそのまま確定して、タップした所にカーソル。
+     * - 入力中の文字の中: 読みのその位置にカーソル（左右キーで動かすのと同じ、カーソルより後ろは [stringInTail]）。
+     *   かなが見えていれば字の位置どおり。変換が見えていればチップ（文節）の境目に寄せる（チップの中がかなならその字）。
+     *   対応が取れないときはカーソルを末尾に戻す（従来どおり）。
+     */
+    private fun handleComposingTap(tapPos: Int, compStart: Int, compEnd: Int) {
+        if (selectMode.value || isBunsetsuCursorMoveSessionActive()) {
+            setSelection(compEnd, compEnd)
+            return
+        }
+        if (tapPos < compStart || tapPos > compEnd) {
+            scope.launch {
+                chipBarOpMutex.withLock { }
+                val input = inputString.value
+                if (input.isEmpty() && stringInTail.get().isEmpty()) return@launch
+                // 確定で入力中の文字は同じ長さのまま確定するので、タップした位置はずれない
+                if (!commitChipBar(input, requireTouched = true)) {
+                    stringInTail.set("")
+                    finishInputEnterKey()
+                }
+                setSelection(tapPos, tapPos)
+            }
+            return
+        }
+        if (isHenkan.get()) {
+            setSelection(compEnd, compEnd)
+            return
+        }
+        val input = inputString.value
+        val tail = stringInTail.get()
+        val reading = input + tail
+        val shown = runCatching {
+            getExtractedText(ExtractedTextRequest(), 0)?.text?.toString()
+                ?.let { t -> if (compEnd <= t.length) t.substring(compStart, compEnd) else null }
+        }.getOrNull()
+        val k = tapPos - compStart
+        val state = chipBarState
+        val readingPos: Int? = when {
+            shown == null || reading.isEmpty() -> null
+            shown == reading -> k
+            tail.isEmpty() && state != null && state.reading == input && shown == state.text -> {
+                var out = 0
+                var pos: Int? = null
+                for (chip in state.chips) {
+                    val len = chip.output.length
+                    if (k <= out + len) {
+                        val chipReading = input.substring(chip.start, chip.end)
+                        pos = when {
+                            chip.output == chipReading -> chip.start + (k - out)
+                            k - out <= len / 2 -> chip.start
+                            else -> chip.end
+                        }
+                        break
+                    }
+                    out += len
+                }
+                pos
+            }
+            else -> null
+        }
+        if (readingPos == null || readingPos == input.length) {
+            setSelection(compEnd, compEnd)
+            return
+        }
+        val r = readingPos.coerceIn(0, reading.length)
+        lastFlickConvertedNextHiragana.set(true)
+        isContinuousTapInputEnabled.set(true)
+        suggestionClickNum = 0
+        stringInTail.set(reading.substring(r))
+        if (r == 0) {
+            _inputString.update { "" }
+            setSuggestionAdapterSuggestionsOnMain(emptyList())
+            setComposingText(reading, 1)
+        } else {
+            _inputString.update { reading.substring(0, r) }
+        }
+    }
+
+    /** 広げるボタンの元の縦の制約（上段の右端）。かなボタンを出す間だけ下段の右端へ下ろし、消すときに戻す。 */
+    private var necookeyVisibilityOriginalBottomToBottom: Int? = null
+
+    /**
+     * 上段の右端に「かな」（入力中の読みをかなのまま確定 = ライブ変換の逃げ道）を出し、広げるボタンを下段の右端へ下ろす。
+     * 上段の確定ボタン（✓）はチップ列の右端なので、かなの左に来る。2 段バーが出ていないときは元の配置。
+     */
+    private fun syncNecookeyKanaButton(binding: MainLayoutBinding, show: Boolean) {
+        val kana = binding.necookeyKanaButton ?: return
+        val vis = binding.suggestionVisibility
+        val list = binding.suggestionRecyclerView
+        val wantVisible = if (show) View.VISIBLE else View.GONE
+        val visParams = vis.layoutParams as? ConstraintLayout.LayoutParams ?: return
+        val listParams = list.layoutParams as? ConstraintLayout.LayoutParams ?: return
+        if (show) {
+            if (kana.visibility != wantVisible) {
+                kana.setTextColor(resolveCandidatePanelColors().text)
+                kana.visibility = wantVisible
+            }
+            if (visParams.topToTop != R.id.necookey_prediction_row) {
+                if (necookeyVisibilityOriginalBottomToBottom == null) {
+                    necookeyVisibilityOriginalBottomToBottom = visParams.bottomToBottom
+                }
+                visParams.topToTop = R.id.necookey_prediction_row
+                visParams.bottomToBottom = ConstraintLayout.LayoutParams.UNSET
+                visParams.topMargin = applicationContext.dpToPx(1)
+                vis.layoutParams = visParams
+            }
+            if (listParams.endToStart != R.id.necookey_kana_button) {
+                listParams.endToStart = R.id.necookey_kana_button
+                list.layoutParams = listParams
+            }
+        } else {
+            if (kana.visibility != wantVisible) kana.visibility = wantVisible
+            if (visParams.topToTop == R.id.necookey_prediction_row) {
+                visParams.topToTop = ConstraintLayout.LayoutParams.PARENT_ID
+                visParams.bottomToBottom = necookeyVisibilityOriginalBottomToBottom
+                    ?: ConstraintLayout.LayoutParams.UNSET
+                necookeyVisibilityOriginalBottomToBottom = null
+                visParams.topMargin = applicationContext.dpToPx(6)
+                vis.layoutParams = visParams
+            }
+            if (listParams.endToStart != R.id.suggestion_visibility) {
+                listParams.endToStart = R.id.suggestion_visibility
+                list.layoutParams = listParams
+            }
+        }
+    }
+
+    /**
+     * 「かな」: 入力中の読み（カーソルより後ろの読みも含む）を、変換せずかなのまま確定する。
+     * チップ操作（候補の差し替え・再変換）が走っていれば終わってから（確定ボタンと同じ Mutex に並ぶ）。学習はしない。
+     */
+    private fun commitKanaAsIs() {
+        scope.launch {
+            chipBarOpMutex.withLock { }
+            val input = inputString.value
+            val tail = stringInTail.get()
+            val text = input + tail
+            if (text.isEmpty()) return@launch
+            _inputString.update { "" }
+            stringInTail.set("")
+            beginBatchEdit()
+            try {
+                commitText(text, 1)
+            } finally {
+                endBatchEdit()
+            }
+            clearChipBarState()
+            clearSuggestionStateAfterCommit()
+            resetFlagsEnterKeyNotHenkan()
+            setCursorLeftAfterCommitPair(input)
+        }
+    }
+
     private fun syncNecookeyChipStrip(binding: MainLayoutBinding, rowShown: Boolean) {
         val strip = binding.necookeyChipStrip
         val state = chipBarState

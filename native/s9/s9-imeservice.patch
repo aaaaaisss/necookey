@@ -1,0 +1,186 @@
+--- a/app/src/main/java/com/kazumaproject/markdownhelperkeyboard/ime_service/IMEService.kt
++++ b/app/src/main/java/com/kazumaproject/markdownhelperkeyboard/ime_service/IMEService.kt
+@@ -340,6 +340,8 @@
+ import dagger.hilt.android.AndroidEntryPoint
+ import kotlinx.coroutines.CancellationException
+ import kotlinx.coroutines.CompletableDeferred
++import kotlinx.coroutines.Deferred
++import com.kazumaproject.markdownhelperkeyboard.s9.S9Engine
+ import kotlinx.coroutines.CoroutineScope
+ import kotlinx.coroutines.Dispatchers
+ import kotlinx.coroutines.NonCancellable
+@@ -1469,6 +1471,8 @@
+         private const val PAGE_SIZE: Int = 5
+         /** Height of necookey's bottom (prediction) candidate row. */
+         private const val NECOOKEY_PREDICTION_ROW_HEIGHT_DP = 44
++        /** S9 の結果を待つ上限（これを過ぎたら従来の候補のまま）。 */
++        private const val S9_TIMEOUT_MS = 300L
+         /** チップの再変換でエンジンに頼む候補数（リランカーの並べ替え元にもなる）。 */
+         private const val CHIP_RECONVERT_N_BEST = 20
+         /** スペースを押したときにチップ状態ができるのを待つ上限（間に合わなければ従来のスペース変換）。 */
+@@ -1869,6 +1873,8 @@
+         }
+         Timber.d("onCreate")
+         registerCrossWindowBlurListener()
++        // S9（2026-12-07 試験）: モデルの用意と読み込みを専用スレッドで始める（待たない。失敗なら従来のまま）
++        if (S9Engine.isEnabled(applicationContext)) S9Engine.warmUp(applicationContext)
+         syncLatticeLmCost()
+         // 画面文脈をラティスと予測に（ContextLexicon、変換のたびに引く。作り直しは文脈が変わったときだけ）
+         ContextLexicon.provider = { screenContextLexicon() }
+@@ -13578,12 +13584,32 @@
+         token: CandidateRequestToken,
+     ) {
+         beginRerankRequest()
++        val s9Deferred = startS9(insertString)
+         val candidates = getSuggestionListWithoutPrediction(insertString, token)
+-        val filtered = if (stringInTail.get().isNotEmpty()) {
++        val legacyFiltered = if (stringInTail.get().isNotEmpty()) {
+             candidates.filter { it.length.toInt() == insertString.length }
+         } else {
+             candidates
+         }
++        // S9: 1 位が従来の 1 位と違えば先頭に（学習・ユーザー辞書が 1 位のときはそれを優先）
++        val s9Result = if (shouldApplyCandidateResult(insertString, token)) awaitS9(s9Deferred, insertString) else {
++            s9Deferred?.cancel()
++            null
++        }
++        val legacyFirst = legacyFiltered.firstOrNull()
++        val s9Top = s9Result?.takeIf { r ->
++            r.candidates.first() != legacyFirst?.string &&
++                legacyFirst?.type != CANDIDATE_TYPE_LEARNED_DICTIONARY &&
++                legacyFirst?.type != CANDIDATE_TYPE_USER_DICTIONARY
++        }?.let { s9Candidate(insertString, it, scoreHint = (legacyFirst?.score ?: 0) - 1) }
++        val filtered = if (s9Top != null) {
++            listOf(s9Top) + legacyFiltered.filter { it.string != s9Top.string }
++        } else {
++            legacyFiltered
++        }
++        if (s9Top != null && shouldApplyCandidateResult(insertString, token)) {
++            withContext(Dispatchers.Main.immediate) { adoptRerankBunsetsuPath(insertString, s9Top) }
++        }
+         val displayedCandidates = filtered
+         if (!shouldApplyCandidateResult(insertString, token)) {
+             return
+@@ -13679,6 +13705,65 @@
+         }
+     }
+ 
++
++    // ------------------------------------------------------------------------------------------
++    // S9（shuntelligence のかな漢字変換、JNI、2026-12-07 試験）。従来の候補を作るのと並行して S9 を走らせ、
++    // S9_TIMEOUT_MS 以内に返れば 1 位を候補の先頭に置く（S9 が上・従来が下）。返らなければ従来のまま。
++    // ------------------------------------------------------------------------------------------
++
++    private fun s9Active(insertString: String): Boolean =
++        S9Engine.isReady && stringInTail.get().isEmpty() && S9Engine.acceptsReading(insertString) &&
++            S9Engine.isEnabled(applicationContext)
++
++    /** 左の文脈（同じ行、変換中の文字列を除く、最大 40 字）。 */
++    private suspend fun s9LeftContext(insertString: String): String {
++        val (ic, composing) = withContext(Dispatchers.Main.immediate) {
++            currentInputConnection to if (isLiveConversionEnable == true) {
++                lastCandidate?.length ?: insertString.length
++            } else {
++                insertString.length
++            }
++        }
++        if (ic == null) return ""
++        return withContext(Dispatchers.IO) {
++            ic.getTextBeforeCursor(40 + composing, 0)?.toString().orEmpty()
++                .dropLast(composing).substringAfterLast('\n')
++        }
++    }
++
++    /** 従来の変換と並行して S9 を始める（使えなければ null）。 */
++    private fun startS9(insertString: String): Deferred<S9Engine.Result?>? {
++        if (!s9Active(insertString)) return null
++        return scope.async(Dispatchers.IO) {
++            try {
++                val ctx = withTimeoutOrNull(S9_TIMEOUT_MS) { s9LeftContext(insertString) } ?: ""
++                S9Engine.convertWithin(ctx, insertString, S9_TIMEOUT_MS)
++            } catch (e: CancellationException) {
++                throw e
++            } catch (e: Exception) {
++                Timber.w(e, "S9: request failed")
++                null
++            }
++        }
++    }
++
++    private suspend fun awaitS9(deferred: Deferred<S9Engine.Result?>?, insertString: String): S9Engine.Result? {
++        if (deferred == null) return null
++        val r = withTimeoutOrNull(S9_TIMEOUT_MS) { deferred.await() }
++        if (r == null) deferred.cancel()
++        return r?.takeIf { it.reading == insertString }
++    }
++
++    private fun s9Candidate(insertString: String, result: S9Engine.Result, scoreHint: Int): Candidate =
++        Candidate(
++            string = result.candidates.first(),
++            type = 1,
++            length = insertString.length.toUByte(),
++            score = scoreHint,
++            yomi = insertString,
++            conversionSegments = result.topSegments,
++        )
++
+     private suspend fun setCandidatesNecookeyTwoRow(
+         insertString: String,
+         mainView: MainLayoutBinding,
+@@ -13695,11 +13780,15 @@
+             necookeyRerankJobInput = insertString
+         }
+         necookeyRerankLatestToken = token
++        val s9Deferred = startS9(insertString)
+ 
+         // Prediction first: both lookups update the shared bunsetsu state, and the conversion
+         // result must be the one left behind for space / henkan handling.
+         val predictions = getSuggestionList(insertString, mainView, token)
+-        if (!shouldApplyCandidateResult(insertString, token)) return
++        if (!shouldApplyCandidateResult(insertString, token)) {
++            s9Deferred?.cancel()
++            return
++        }
+ 
+         var core: KanaKanjiQueryResult? = null
+         val conversion = getSuggestionListWithoutPrediction(
+@@ -13755,6 +13844,17 @@
+         }
+         val cachedOverride = cached?.override
+ 
++        // S9: 1 位が従来の 1 位と違えば、それを先頭（primaryOverride）に。S9 が答えたときは SUMIRE-LM の並べ替えは走らせない。
++        val s9Result = awaitS9(s9Deferred, insertString)
++        val s9Override = s9Result?.let { r ->
++            val legacyTop = sumireTop?.string ?: conversion.firstOrNull()?.string
++            if (r.candidates.first() != legacyTop) {
++                s9Candidate(insertString, r, scoreHint = (sumireTop?.score ?: 0) - 1)
++            } else {
++                null
++            }
++        }
++
+         if (!shouldApplyCandidateResult(insertString, token)) return
+         // 後続語は先頭に積まず、予測の並べ替えに「左文脈で前に使った」加点として混ぜる。
+         val merged = NextWordPolicy.mergeIntoPredictions(
+@@ -13770,13 +13870,20 @@
+             input = insertString,
+             conversionCandidates = conversion,
+             analysis = baseAnalysis,
+-            primaryOverride = cachedOverride,
++            primaryOverride = if (s9Result != null) s9Override else cachedOverride,
+             predictionCandidates = barPredictions,
+             config = necookeyCandidateBarConfig,
+             isActionCandidate = ::isNecookeyActionCandidate,
+         )
+         publishNecookeyTwoRowBar(insertString, bar, token, applyLiveConversion = true)
+ 
++        if (s9Result != null) {
++            necookeyRerankJob?.cancel()
++            necookeyRerankJob = null
++            necookeyRerankJobKey = null
++            return
++        }
++
+         // Keep a running rerank for exactly this context/reading/draft; anything else is superseded.
+         val keepRunning = cacheKey != null && necookeyRerankJobKey == cacheKey && necookeyRerankJob?.isActive == true
+         if (!keepRunning) {
