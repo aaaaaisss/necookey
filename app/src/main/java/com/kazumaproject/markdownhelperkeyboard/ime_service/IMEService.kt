@@ -344,6 +344,7 @@ import kotlinx.coroutines.Deferred
 import com.kazumaproject.markdownhelperkeyboard.s9.S9Engine
 import com.kazumaproject.markdownhelperkeyboard.converter.hybrid.HybridChunkSelector
 import com.kazumaproject.markdownhelperkeyboard.converter.hybrid.ScoredPath
+import com.kazumaproject.markdownhelperkeyboard.converter.hybrid.ScreenPairSelector
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -8703,6 +8704,16 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                             top = it
                             src = if (src.isEmpty()) "hy" else "hy+veto"
                         }
+                        screenPairMerge(insertString, top, poolCandidates, poolSegments, paths)?.let {
+                            if (beforeHybrid == null) beforeHybrid = top
+                            top = it
+                            src = if (src.isEmpty()) "scr" else "$src+scr"
+                        }
+                        kanaRepairRestore(insertString, top, poolCandidates, poolSegments, paths)?.let {
+                            if (beforeHybrid == null) beforeHybrid = top
+                            top = it
+                            src = if (src.isEmpty()) "tsg" else "$src+tsg"
+                        }
                         lastS9Source = if (src.isNotEmpty()) Triple(insertString, top.string, src) else null
                     }
                 }
@@ -8718,7 +8729,18 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                         beforeHybrid = base
                         top = merged
                     }
-                    lastS9Source = merged?.let { Triple(insertString, it.string, "hy") }
+                    val scr = screenPairMerge(insertString, merged ?: base, poolCandidates, poolSegments, paths)
+                    if (scr != null) {
+                        if (beforeHybrid == null) beforeHybrid = base
+                        top = scr
+                    }
+                    val tsg = kanaRepairRestore(insertString, scr ?: merged ?: base, poolCandidates, poolSegments, paths)
+                    if (tsg != null) {
+                        if (beforeHybrid == null) beforeHybrid = base
+                        top = tsg
+                    }
+                    val src = listOfNotNull("hy".takeIf { merged != null }, "scr".takeIf { scr != null }, "tsg".takeIf { tsg != null }).joinToString("+")
+                    lastS9Source = if (src.isNotEmpty()) Triple(insertString, top.string, src) else null
                 }
             }
         }
@@ -8774,6 +8796,70 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
     }
 
     /**
+     * ツギハギ修復がかなに戻した区間のうち、S9 が確かに支持する漢字の語だけを戻した候補（[HybridChunkSelector.restoreKanaRepair]）。
+     */
+    private suspend fun kanaRepairRestore(
+        insertString: String,
+        top: Candidate,
+        poolCandidates: List<Candidate>,
+        poolSegments: Map<String, List<CandidateConversionSegment>>,
+        paths: List<ScoredPath>,
+    ): Candidate? {
+        if (top.type == CANDIDATE_TYPE_LEARNED_DICTIONARY || top.type == CANDIDATE_TYPE_USER_DICTIONARY) return null
+        val topSegments = top.conversionSegments.ifEmpty { poolSegments[top.string].orEmpty() }
+        if (topSegments.isEmpty()) return null
+        val lattice = poolCandidates.firstOrNull { it.length.toInt() == insertString.length } ?: return null
+        val latticeSegments = poolSegments[lattice.string].orEmpty().ifEmpty { lattice.conversionSegments }
+        if (latticeSegments.isEmpty()) return null
+        return withContext(Dispatchers.Default) {
+            val r = HybridChunkSelector.restoreKanaRepair(insertString, topSegments, latticeSegments, paths) ?: return@withContext null
+            Timber.d("kana-repair-restore: input=[%s] top=[%s] restored=[%s]", insertString, top.string, r.string)
+            top.copy(string = r.string, commitText = r.string, conversionSegments = r.segments)
+        }
+    }
+
+    /**
+     * 画面文脈の同音の対（[ScreenPairSelector]）: 文脈（画面・入力欄・最近の確定）にある語が、1 位のある語と同じ読みの区間の
+     * 別候補としてプールにあり、S9（左文脈なし）もそれをはっきりは嫌わないときだけ、その語に替えた候補（無ければ null）。
+     */
+    private suspend fun screenPairMerge(
+        insertString: String,
+        top: Candidate,
+        poolCandidates: List<Candidate>,
+        poolSegments: Map<String, List<CandidateConversionSegment>>,
+        paths: List<ScoredPath>,
+    ): Candidate? {
+        val lex = screenContextLexicon() ?: return null
+        if (top.type == CANDIDATE_TYPE_LEARNED_DICTIONARY || top.type == CANDIDATE_TYPE_USER_DICTIONARY) return null
+        val topSegments = top.conversionSegments.ifEmpty { poolSegments[top.string].orEmpty() }
+        if (topSegments.isEmpty()) return null
+        val learned = learnedSpans(insertString, topSegments)
+        return withContext(Dispatchers.Default) {
+            val seen = HashSet<String>()
+            var topCost: Int? = null
+            val pool = poolCandidates.asSequence()
+                .filter { it.length.toInt() == insertString.length && seen.add(it.string) }
+                .take(SumireLmGate.POOL_SIZE)
+                .mapNotNull { c ->
+                    if (c.string == top.string) topCost = c.score
+                    poolSegments[c.string].orEmpty().ifEmpty { c.conversionSegments }.takeIf { it.isNotEmpty() }
+                        ?.let { HybridChunkSelector.PoolEntry(c.score, it) }
+                }
+                .toList()
+            val r = ScreenPairSelector.select(
+                topSegments = topSegments,
+                topCost = topCost,
+                pool = pool,
+                isContextToken = { t, prev -> lex.pairToken(t, prev) },
+                paths = paths,
+                protect = if (learned.isEmpty()) null else { st, en, _ -> (st to en) in learned },
+            ) ?: return@withContext null
+            Timber.d("screen-pair: input=[%s] top=[%s] merged=[%s] pairs=%s", insertString, top.string, r.string, r.replaced)
+            top.copy(string = r.string, commitText = r.string, conversionSegments = r.segments)
+        }
+    }
+
+    /**
      * 古典の 1 位の語のうち、学習辞書に生きている（強さが下限以上の）同じ読み・同じ表記の行がある語の区間。
      * 選び分けで S9 に戻させない（利用者が選び直した語が次の変換で S9 に戻る、を防ぐ。2026-12-08）。
      */
@@ -8816,8 +8902,9 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         if (first == null || first.length.toInt() != insertString.length) return null
         if (first.type == CANDIDATE_TYPE_LEARNED_DICTIONARY || first.type == CANDIDATE_TYPE_USER_DICTIONARY) return null
         val p = withTimeoutOrNull(S9_TIMEOUT_MS) { paths.await() } ?: return null
-        // S9 の 1 位が古典の 1 位と同じなら替える文節は無い（プールを引かない）
-        if (p.firstOrNull()?.surface == first.string) return null
+        // S9 の 1 位が古典の 1 位と同じなら替える文節は無い（プールを引かない）。画面の文脈があれば同音の対の段のために引く
+        val screenLex = screenContextLexicon()
+        if (p.firstOrNull()?.surface == first.string && screenLex == null) return null
         val session = kanaKanjiConversionSession ?: return null
         val request = lastKanaKanjiQueryRequest?.copy(input = insertString) ?: return null
         val pool = withContext(Dispatchers.Default) {
@@ -8830,9 +8917,11 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 null
             }
         } ?: return null
-        val merged = hybridChunkMerge(insertString, first, pool.candidates, pool.candidateSegmentsByString, p) ?: return null
-        lastS9Source = Triple(insertString, merged.string, "hy")
-        return merged
+        val merged = hybridChunkMerge(insertString, first, pool.candidates, pool.candidateSegmentsByString, p)
+        val scr = screenPairMerge(insertString, merged ?: first, pool.candidates, pool.candidateSegmentsByString, p)
+        val result = scr ?: merged ?: return null
+        lastS9Source = Triple(insertString, result.string, listOfNotNull("hy".takeIf { merged != null }, "scr".takeIf { scr != null }).joinToString("+"))
+        return result
     }
 
     /** 選び分けの段（S9 の文節ごとの選び分け）の対象か: 並べ替えと同じ入力の種類で、長さは S9 が受ける範囲（並べ替えの 32 字を超えてよい）。 */
