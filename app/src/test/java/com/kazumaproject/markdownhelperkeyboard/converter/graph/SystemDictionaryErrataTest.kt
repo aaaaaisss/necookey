@@ -40,4 +40,19 @@ class SystemDictionaryErrataTest {
         val c = convert("もうついた")
         assertTrue(c.toString(), c.none { it.contains("一") })
     }
+
+    @Test
+    fun badExtraEntriesAreDroppedByEntryKey() {
+        try {
+            SystemDictionaryErrata.loadEntryDrops("# c\nさいこん\t再建\t1841\t4000\n".byteInputStream())
+            assertTrue(SystemDictionaryErrata.isDroppedEntry("さいこん", "再建", 1841, 4000))
+            // 同じ表記でも品詞・コストが違う項目（Mozc 原本）は残す
+            assertTrue(!SystemDictionaryErrata.isDroppedEntry("さいこん", "再建", 1841, 6199))
+            assertTrue(!SystemDictionaryErrata.isDroppedEntry("さいこん", "再婚", 1841, 4933))
+            val c = convert("さいこんしたらしい")
+            assertTrue(c.toString(), c.first().startsWith("再婚"))
+        } finally {
+            SystemDictionaryErrata.clearEntryDrops()
+        }
+    }
 }

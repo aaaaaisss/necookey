@@ -65,6 +65,28 @@ internal object SystemDictionaryErrata {
         return 0
     }
 
+    /**
+     * 項目単位で外す語（読み\t表記\t左ID\tコスト）。Sumire の追加語のうち、一般語を人名（1922）・コスト 4000 で登録したもの
+     * （同じ読み・表記の別品詞の項目が残るものだけ）、読み違い（さいこん→再建、きそう→寄贈）、異体字が正規の語より安いもの
+     * （扣除<控除、儲蓄<貯蓄、党与<投与）。Mozc 原本の項目は品詞かコストが違うので残る。表は assets の reading_fix/entry_drop.tsv
+     * （2026-12-09 監査 §4）。
+     */
+    @Volatile
+    private var entryDrops: Set<String> = emptySet()
+    fun loadEntryDrops(input: java.io.InputStream) {
+        val set = HashSet<String>()
+        input.bufferedReader(Charsets.UTF_8).forEachLine { line -> if (line.isNotEmpty() && !line.startsWith("#")) set.add(line.trimEnd()) }
+        entryDrops = set
+    }
+    fun clearEntryDrops() { entryDrops = emptySet() }
+
+    /** 読み [yomi]・表記 [tango]・左 ID [leftId]・辞書コスト [wordCost] の項目を外すか。 */
+    fun isDroppedEntry(yomi: String, tango: String, leftId: Short, wordCost: Int): Boolean {
+        val d = entryDrops
+        if (!enabled || d.isEmpty()) return false
+        return d.contains("$yomi\t$tango\t$leftId\t$wordCost")
+    }
+
     /** 読み [yomi] の表記 [tango] が誤った語として外すものか。 */
     fun isDropped(yomi: String, tango: String): Boolean = enabled && DROPS[yomi]?.contains(tango) == true
 

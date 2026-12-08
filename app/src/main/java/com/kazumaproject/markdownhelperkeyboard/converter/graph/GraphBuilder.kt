@@ -577,6 +577,7 @@ class GraphBuilder {
                         }
                         if (SystemDictionaryErrata.isDropped(yomiStr, tango)) return@forEachDictionaryByYomiTermId
                         val leftId = tokenArray.leftIds[posTableIndex.toInt()]
+                        if (SystemDictionaryErrata.isDroppedEntry(yomiStr, tango, leftId, wordCost.toInt())) return@forEachDictionaryByYomiTermId
                         val oddAdd = SystemDictionaryErrata.oddCost(yomiStr, tango)
                         val cost = SupplementLexicon.adjustCost(yomiStr, tango, leftId, wordCost.toInt()) + VerbInflectionCost.delta(leftId, yomiStr, tango) + oddAdd
                         if (oddAdd > 0 && SystemDictionaryErrata.oddKana > 0) {

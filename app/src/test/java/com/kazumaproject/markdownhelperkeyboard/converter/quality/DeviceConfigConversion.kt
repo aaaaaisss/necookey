@@ -39,6 +39,14 @@ internal class DeviceConfigConversion(
     }
     private val ut = utDict
 
+    init {
+        // 実機と同じく辞書の不良項目の表（assets/reading_fix/entry_drop.tsv）を読む。NK_ENTRYDROP=0 で外す（比較用）。
+        val f = File(assetsDir(), "reading_fix/entry_drop.tsv")
+        if (System.getenv("NK_ENTRYDROP") != "0" && f.isFile) f.inputStream().use {
+            com.kazumaproject.markdownhelperkeyboard.converter.graph.SystemDictionaryErrata.loadEntryDrops(it)
+        } else com.kazumaproject.markdownhelperkeyboard.converter.graph.SystemDictionaryErrata.clearEntryDrops()
+    }
+
     fun newEngine(): KanaKanjiEngine = TestEngineFactory.create(
         findPath = FindPath(systemNgramDictionaryProvider = { if (useNgram) ngram else EmptySystemNgramDictionary }),
     ).also { if (ut) TestEngineFactory.attachAlwaysOnOptionalDictionaries(it) }

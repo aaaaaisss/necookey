@@ -8512,6 +8512,10 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                     SystemDictionaryErrata.oddPenalty = 3000
                     SystemDictionaryErrata.oddKana = 300
                 } catch (e: java.io.FileNotFoundException) { }
+                // 辞書の不良項目（人名で登録した一般語・読み違い・安すぎる異体字、2026-12-09）。
+                try {
+                    assets.open("reading_fix/entry_drop.tsv").use { SystemDictionaryErrata.loadEntryDrops(it) }
+                } catch (e: java.io.FileNotFoundException) { }
                 try {
                     assets.open("reading_fix/odd_b.tsv").use { SystemDictionaryErrata.loadOddB(it) }
                     SystemDictionaryErrata.oddPenaltyB = 1000
