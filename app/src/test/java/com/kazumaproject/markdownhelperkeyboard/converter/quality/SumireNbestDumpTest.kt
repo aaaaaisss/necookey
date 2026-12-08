@@ -137,6 +137,24 @@ class SumireNbestDumpTest {
             }.toMap()
         }.orEmpty()
         val screenOn = System.getenv("NK_SCREEN") == "1"
+        // NK_FEAT=1: 並べ替えの特徴量（プール先頭＝ラティス 1 位と並べ替え後の上位 5）を .feat に（歯止め・手がかり表の評価用）
+        val outFeat = if (reranker != null && System.getenv("NK_FEAT") == "1") File("$outPath.feat").bufferedWriter() else null
+        var featId = ""
+        val outPsc = if (outFeat != null) File("$outPath.psc").bufferedWriter() else null
+        SumireLmGate.debugSink = if (outFeat == null) null else { pool, inputs, feats, scores, order ->
+            for (k in pool.indices) {
+                outPsc!!.write(listOf(featId, k, order.indexOf(k), pool[k].string, pool[k].score, "%.4f".format(scores[k]),
+                    inputs[k].tokens.joinToString("|"), inputs[k].readings.joinToString("|")).joinToString("\t"))
+                outPsc.newLine()
+            }
+            val idx = (listOf(0) + order.take(5)).distinct()
+            for (k in idx) {
+                val f = feats?.getOrNull(k).orEmpty()
+                outFeat.write(listOf(featId, k, order.indexOf(k), pool[k].string, inputs[k].tokens.joinToString("|"), inputs[k].readings.joinToString("|"),
+                    "%.4f".format(scores[k]), f.entries.sortedBy { it.key }.joinToString(";") { "${it.key}=${"%.4f".format(it.value)}" }).joinToString("\t"))
+                outFeat.newLine()
+            }
+        }
         val outHy = if (reranker != null && System.getenv("NK_S9_PATHS") != null) File("$outPath.hybrid").bufferedWriter() else null
         var n = 0
         val t0 = System.nanoTime()
@@ -175,6 +193,7 @@ class SumireNbestDumpTest {
             val leftContext = c[2].takeLast(NecookeyCandidateBarConfig.DEFAULT.maxLeftContextChars)
             File("$outPath.progress").writeText("$id\t$reading\n")
             dc.useNgram = ngramOn
+            featId = id
             // NK_SCREEN=1: 列 6（c[5]）の文を画面の文（ユーザー補助が読んだもの）として、実機と同じ ScreenContextStore → ContextLexicon で
             // ラティスに入れ、並べ替えの守り（isContextWord）と選び分けの守り（protect）にも渡す（2026-12-08、eval/sets/screen1208.tsv）。
             var ctxWord: ((String) -> Boolean)? = null
@@ -280,7 +299,8 @@ class SumireNbestDumpTest {
                 println("dumped $n in ${(System.nanoTime() - t0) / 1_000_000_000}s")
             }
         }
-        listOfNotNull(outDev, outPool, outLegacy, outRr, outHy).forEach { it.close() }
+        listOfNotNull(outDev, outPool, outLegacy, outRr, outHy, outFeat, outPsc).forEach { it.close() }
+        SumireLmGate.debugSink = null
         LatticeLmCost.table = null
         if (screenOn) { ContextLexicon.provider = null; ScreenContextStore.clear() }
         println("dumped $n total in ${(System.nanoTime() - t0) / 1_000_000_000}s")

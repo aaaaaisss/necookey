@@ -202,4 +202,18 @@ class SumireLmGateTest {
         // 差し替え先も別の文脈の語を含む（文脈どうし）→ リランカーに任せる
         assertNull(SumireLmGate.keepContextWordTop(toks, listOf(2, 0, 1)) { it == "中野" || it == "仲" })
     }
+
+    @Test
+    fun latticeNumberIsNotRemovedByRerank() {
+        // 5時7？ → 誤字なな？（数字を消す）はラティス 1 位に戻す
+        val pool = listOf(c("5時7？", 5, 3000), c("誤字なな？", 5, 3500), c("五時七？", 5, 3600))
+        assertEquals(listOf(0, 1, 2), SumireLmGate.keepLatticeNumber(pool, listOf(1, 0, 2)))
+        // 数字どうし（5時 → 五時）は並べ替えに任せる
+        assertNull(SumireLmGate.keepLatticeNumber(pool, listOf(2, 0, 1)))
+        // ラティス 1 位のまま
+        assertNull(SumireLmGate.keepLatticeNumber(pool, listOf(0, 1, 2)))
+        // ラティス側の違う区間に数字が無い（漢字どうし）なら何もしない
+        val pool2 = listOf(c("この機会は", 5, 3000), c("この機械は", 5, 3100))
+        assertNull(SumireLmGate.keepLatticeNumber(pool2, listOf(1, 0)))
+    }
 }

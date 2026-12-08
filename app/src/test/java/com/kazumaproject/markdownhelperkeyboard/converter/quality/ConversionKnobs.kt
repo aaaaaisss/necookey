@@ -113,6 +113,7 @@ internal object ConversionKnobs {
                 java.io.File(value).inputStream().use { com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.LearnedCost.load(it) }
             "lm" -> lmPath = value
             "lctx" -> lctx = value == "1"
+            "ng" -> com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.SumireLmGate.numberGuard = value == "1"
             else -> error("unknown knob $key")
         }
     }

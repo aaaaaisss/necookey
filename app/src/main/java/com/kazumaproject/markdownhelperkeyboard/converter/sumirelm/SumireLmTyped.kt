@@ -171,6 +171,22 @@ class SumireLmTyped private constructor(
         return res
     }
 
+    /** スコアと特徴量を 1 回の採点で（並べ替えの歯止めが差の区間の手がかりを見るため）。 */
+    fun scoreWithFeatures(context: String, cands: List<SumireLmReranker.Input>): Pair<DoubleArray, List<Map<String, Double>>> {
+        val feats = ArrayList<Map<String, Double>>(cands.size)
+        val sc = run(context, cands) { _, f ->
+            feats.add(HashMap(f))
+        }
+        // sink があると run は点を付けないので、ここで付ける
+        for (ri in cands.indices) {
+            var v = 0.0
+            val f = feats[ri]
+            for (k in names.indices) v += wv[k] * ((f[names[k]] ?: 0.0) - mu[k]) / sd[k]
+            sc[ri] = v
+        }
+        return sc to feats
+    }
+
     private fun run(context: String, cands: List<SumireLmReranker.Input>, sink: ((Int, HashMap<String, Double>) -> Unit)?): DoubleArray {
         if (cands.isEmpty()) return DoubleArray(0)
         val subF = subs.map { (pre, r) -> pre to r.features(context, cands) }

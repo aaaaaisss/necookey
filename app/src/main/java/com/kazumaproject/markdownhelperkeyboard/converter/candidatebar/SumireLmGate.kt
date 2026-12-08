@@ -41,6 +41,17 @@ object SumireLmGate {
      * [candidates] のうち読み全体を覆う候補（重複なし、先頭から [POOL_SIZE] 件、Sumire の順 = rank）を採点する。
      * 全読み候補が無い・ユーザー辞書か学習辞書の候補が先頭（守る）なら null。
      */
+    /** 評価用（JVM のダンプ）: プール・入力・特徴量・点・並べ替え後の順を受け取る。端末では null。 */
+    @Volatile
+    var debugSink: ((List<Candidate>, List<SumireLmReranker.Input>, List<Map<String, Double>>?, DoubleArray, List<Int>) -> Unit)? = null
+
+    /**
+     * 数字の歯止め（2026-12-09）: ラティス 1 位にある数字（5時・41分）を、並べ替えが数字の無い表記（誤字・よんじゅう…）に
+     * 替えるのを止める（h56 の ndig は数字入りの候補を罰するので、時刻・数量の読みで数字を消していた: ごじななー→誤字なな）。
+     */
+    @Volatile
+    var numberGuard: Boolean = true
+
     fun rerank(
         reranker: CandidateReranker,
         input: String,
@@ -71,7 +82,11 @@ object SumireLmGate {
                 readings = segs.map { if (it.inputStart in 0..it.inputEnd && it.inputEnd <= input.length) input.substring(it.inputStart, it.inputEnd) else "" },
             )
         }
-        val scores = reranker.score(leftContext, inputs)
+        val typed = reranker as? com.kazumaproject.markdownhelperkeyboard.converter.sumirelm.SumireLmTyped
+        val feats: List<Map<String, Double>>?
+        val scores = if (typed != null && debugSink != null) {
+            val (sc, fs) = typed.scoreWithFeatures(leftContext, inputs); feats = fs; sc
+        } else { feats = null; reranker.score(leftContext, inputs) }
         // 画面文脈（入力欄の前後・最近の確定・任意のユーザー補助）にある語への小さな加点。上位・僅差の候補だけ（ScreenContextBonus）。
         var bonusApplied = false
         var topWithoutBonus = -1
@@ -109,8 +124,31 @@ object SumireLmGate {
         if (contextBonus != null) {
             ScreenContextStore.noteConversion(input, bonusApplied, bonusApplied && topWithoutBonus >= 0 && withBonusTop != topWithoutBonus)
         }
+        if (numberGuard) keepLatticeNumber(pool, order)?.let { order = it }
+        debugSink?.invoke(pool, inputs, feats, scores, order)
         val margin = if (order.size > 1) scores[order[0]] - scores[order[1]] else null
         return Decision(top = pool[order[0]], margin = margin, ranked = order.map { pool[it] }, scores = order.map { scores[it] })
+    }
+
+    private fun isDigitChar(c: Char) = c in '0'..'9' || c in '０'..'９'
+    private const val NUMBER_CHARS = "0123456789０１２３４５６７８９〇一二三四五六七八九十百千万億"
+
+    /**
+     * ラティス 1 位（pool[0]）と並べ替え後の 1 位の違う区間（共通の頭と尾を除いた真ん中）で、ラティス側に算用数字があり、
+     * 並べ替え側に数字（算用・漢数字）が 1 つも無ければ、ラティス 1 位を先頭に戻す。変えないなら null。
+     */
+    internal fun keepLatticeNumber(pool: List<Candidate>, order: List<Int>): List<Int>? {
+        if (order.isEmpty() || order[0] == 0) return null
+        val a = pool[0].string
+        val b = pool[order[0]].string
+        var p = 0
+        while (p < a.length && p < b.length && a[p] == b[p]) p++
+        var q = 0
+        while (q < a.length - p && q < b.length - p && a[a.length - 1 - q] == b[b.length - 1 - q]) q++
+        val ma = a.substring(p, a.length - q)
+        val mb = b.substring(p, b.length - q)
+        if (ma.none { isDigitChar(it) } || mb.any { it in NUMBER_CHARS }) return null
+        return listOf(0) + order.filter { it != 0 }
     }
 
     /**
