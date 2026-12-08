@@ -343,6 +343,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
 import com.kazumaproject.markdownhelperkeyboard.s9.S9Engine
 import com.kazumaproject.markdownhelperkeyboard.converter.hybrid.HybridChunkSelector
+import com.kazumaproject.markdownhelperkeyboard.converter.hybrid.LearnedSpanMatcher
 import com.kazumaproject.markdownhelperkeyboard.converter.hybrid.ScoredPath
 import com.kazumaproject.markdownhelperkeyboard.converter.hybrid.ScreenPairSelector
 import kotlinx.coroutines.CoroutineScope
@@ -8869,10 +8870,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
     ): Set<Pair<Int, Int>> {
         val repo = learnedRepositoryForSuggestion() ?: return emptySet()
         val now = LearningScorePolicy.clock()
-        val out = HashSet<Pair<Int, Int>>()
-        for (seg in segments) {
-            if (seg.inputStart < 0 || seg.inputEnd > insertString.length || seg.inputEnd <= seg.inputStart) continue
-            val reading = insertString.substring(seg.inputStart, seg.inputEnd)
+        val cache = HashMap<String, List<Pair<String, Boolean>>>()
+        suspend fun live(reading: String): List<Pair<String, Boolean>> = cache.getOrPut(reading) {
             val rows = try {
                 repo.findExactMatchesForConversion(reading)
             } catch (e: CancellationException) {
@@ -8881,11 +8880,11 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 Timber.w(e, "s9-hybrid: learned lookup failed")
                 emptyList()
             }
-            if (rows.any { it.out == seg.output && LearningScorePolicy.isLive(it.score, it.usageCount, it.lastUsedAt, now) }) {
-                out += seg.inputStart to seg.inputEnd
-            }
+            rows.map { it.out to LearningScorePolicy.isLive(it.score, it.usageCount, it.lastUsedAt, now) }
         }
-        return out
+        return LearnedSpanMatcher.find(insertString, segments) { reading, output ->
+            live(reading).any { (o, ok) -> ok && o == output }
+        }
     }
 
     /**
