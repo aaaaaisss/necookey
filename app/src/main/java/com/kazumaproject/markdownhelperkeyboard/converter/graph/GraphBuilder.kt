@@ -428,6 +428,10 @@ class GraphBuilder {
             } ?: emptyList()
             if (learnedWords.isNotEmpty()) foundInAnyDictionary = true
             learnedWords.forEach { learnedWord ->
+                // 読み 1 字の学習語（は→ハ・か→化・く→苦）は、入力がその 1 字だけのときにしか使わない（2026-12-09 訂正ログ:
+                // は→ハ を一度選んだ後、はいります！！ が ハいります！！ になった）。1 字の読みは助詞・語の一部と重なり、文の中では
+                // 選んだときの文脈（文節を 1 字ずつ選び直した）と無関係に効いてしまう。
+                if (learnedWord.input.length == 1 && str.length > 1 && !LearnedSingleCharPolicy.allowInLongerInput) return@forEach
                 val endIndex = i + learnedWord.input.length
                 // 学習直後は強く、半減期で弱まる単語コスト（読み出し時に計算、LearningScorePolicy）。
                 val learnedCost = LearningScorePolicy.conversionCost(
