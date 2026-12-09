@@ -140,6 +140,8 @@
     <string name="st_correction_log_clear">消去</string>
     <string name="st_correction_log_close">閉じる</string>
     <string name="st_correction_log_cleared">記録を消去しました</string>
+    <string name="st_screen_names_exact">画面の人名・地名をそのままの表記で出す</string>
+    <string name="st_screen_names_exact_summary">画面に見えている名前（齋藤さん・渡邊様・尾道市 など）の読みを打ったとき、画面と同じ表記にします。敬称や「市・駅」が付いた名前と、辞書が人名・地名と知っている名前だけ。普通の語（勇気・大盛り など）とぶつかるときは、敬称まで打ったときだけ替えます。</string>
     <string name="st_screen_context_status">画面の文脈の状態（タップで更新・未接続ならユーザー補助の設定を開く）</string>
     <string name="st_screen_context_prompt_title">画面の文脈をオンにする</string>
     <string name="st_screen_context_prompt_message">画面に見えている漢字・カタカナの語を変換に使う設定はオンですが、Android の決まりで、ユーザー補助の設定で「necookey」をオンにするまで画面は読みません。\n\n読むのはキーボードが出ている間・入力中のアプリだけ。語はメモリに 3 分だけ置き、保存も送信もしません（パスワード欄・銀行・決済アプリは読みません）。\n\nこの案内は 1 回だけです。あとからは「画面の文脈の状態」をタップすると開けます。</string>

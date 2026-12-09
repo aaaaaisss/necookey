@@ -1268,6 +1268,57 @@ class GraphBuilder {
                 graphNodeTrace?.add(unknownNode.toTrace(str, endIndex, "UNKNOWN", "ADDED"))
             }
         }
+        // 画面の人名・地名（ScreenNames、2026-12-09）: 読める区間を探し、辞書に無い表記ならノードを足す。区間は最終の 1 位の段が使う。
+        val screenNameList = if (ScreenNames.enabled) lexicon?.names.orEmpty() else emptyList()
+        if (screenNameList.isEmpty()) {
+            ScreenNames.forget(str)
+        } else {
+            val matches = ScreenNames.findMatches(
+                input = str,
+                names = screenNameList,
+                nodesAt = { p ->
+                    nodesStartingAt(graph, str, p).filter { it.candidateSource != CandidateSource.UNKNOWN }
+                        .map { ScreenNames.Piece(it.tango, it.len.toInt(), it.l) }
+                },
+                rendakuAt = { p ->
+                    val c = ScreenNames.devoice(str[p])
+                    if (c == null) emptyList() else {
+                        val mod = str.substring(0, p) + c + str.substring(p + 1)
+                        val out = ArrayList<ScreenNames.Piece>()
+                        val res = yomiTrie.commonPrefixSearchWithProgress(str = mod, start = p, succinctBitVector = succinctBitVectorLBSYomi).results
+                        for (r in res) {
+                            if (r.nodeIndex <= 0 || r.yomi.length > 4) continue
+                            val termId = yomiTrie.getTermId(r.nodeIndex, succinctBitVectorIsLeafYomi)
+                            tokenArray.forEachDictionaryByYomiTermId(termId, succinctBitVectorTokenArray) { posTableIndex, _, tokenNodeId ->
+                                if (tokenNodeId < 0) return@forEachDictionaryByYomiTermId
+                                val tango = tangoTrie.getLetter(tokenNodeId, succinctBitVector = succinctBitVectorTangoLBS)
+                                if (tango.length == 1 && ScreenNames.isKanji(tango[0])) {
+                                    out += ScreenNames.Piece(tango, r.yomi.length, tokenArray.leftIds[posTableIndex.toInt()])
+                                }
+                            }
+                        }
+                        out
+                    }
+                },
+            )
+            ScreenNames.record(str, matches)
+            for (m in matches) {
+                if (m.dictName) continue
+                val exists = graph[m.end]?.any { it.sPos == m.start && it.tango == m.surface } == true
+                if (exists) continue
+                val pos = if (m.kind == ScreenNames.KIND_PLACE) ScreenNames.PLACE_POS else ScreenNames.PERSON_POS
+                val yomi = str.substring(m.start, m.end)
+                addOrUpdateNode(
+                    graph, m.end,
+                    Node(
+                        l = pos, r = pos, score = ScreenNames.NODE_COST, f = ScreenNames.NODE_COST, g = ScreenNames.NODE_COST,
+                        tango = m.surface, yomiUsed = yomi, len = yomi.length.toShort(), sPos = m.start,
+                        mozcAttributes = mozcAttributesFor(pos),
+                    ),
+                    graphNodeDedupMode, graphNodeTrace, str, CONTEXT_SOURCE,
+                )
+            }
+        }
         val updatedCache = CachedGraph(
             input = str,
             signature = signature,

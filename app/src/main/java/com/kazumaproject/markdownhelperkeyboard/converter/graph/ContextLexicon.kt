@@ -24,11 +24,13 @@ class ContextLexicon private constructor(
     private val katakanaByFirst: HashMap<Char, MutableList<KanaWord>>,
     /** 独立した漢字 1 字（前が数字なら数字ごと: 版・極・41文）。[pairToken] だけが使う（ラティスの加点には使わない）。 */
     private val singles: Set<String> = emptySet(),
+    /** 画面の人名・地名（[ScreenNames]、画面の層だけ）。GraphBuilder が読みを探し、最終の 1 位で画面の表記にする。 */
+    val names: List<ScreenNames.Name> = emptyList(),
 ) {
     /** 画面のカタカナ語 [surface]（読み [reading]、層のビット [layers]）。 */
     class KanaWord(val reading: String, val surface: String, val layers: Int)
 
-    val isEmpty: Boolean get() = words.isEmpty() && stems.isEmpty()
+    val isEmpty: Boolean get() = words.isEmpty() && stems.isEmpty() && names.isEmpty()
 
     val size: Int get() = words.size
 
@@ -148,6 +150,7 @@ class ContextLexicon private constructor(
             texts: Map<Int, String>,
             screenStems: Collection<String> = emptyList(),
             screenSingles: Collection<String> = emptyList(),
+            screenNames: List<ScreenNames.Name> = emptyList(),
         ): ContextLexicon {
             val singles = HashSet<String>()
             for ((_, text) in texts) singles.addAll(isolatedSinglesOf(text))
@@ -182,7 +185,7 @@ class ContextLexicon private constructor(
                 val reading = toHiragana(surface) ?: continue
                 byFirst.getOrPut(reading[0]) { ArrayList() }.add(KanaWord(reading, surface, layers))
             }
-            return ContextLexicon(revision, expiresAt, words, stems, byFirst, singles)
+            return ContextLexicon(revision, expiresAt, words, stems, byFirst, singles, screenNames.take(ScreenNames.MAX_NAMES))
         }
 
         internal fun isKanji(c: Char): Boolean = c in '\u4E00'..'\u9FFF' || c == '々'
