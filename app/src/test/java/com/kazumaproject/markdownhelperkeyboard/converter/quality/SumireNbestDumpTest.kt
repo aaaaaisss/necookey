@@ -12,6 +12,7 @@ import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.NecookeyC
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.ScreenContextStore
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.SumireLmGate
 import com.kazumaproject.markdownhelperkeyboard.converter.graph.ContextLexicon
+import com.kazumaproject.markdownhelperkeyboard.converter.graph.ScreenNames
 import com.kazumaproject.markdownhelperkeyboard.converter.engine.KanaKanjiEngine
 import com.kazumaproject.markdownhelperkeyboard.converter.ngram.EmptySystemNgramDictionary
 import com.kazumaproject.markdownhelperkeyboard.converter.ngram.SystemNgramDictionary
@@ -137,6 +138,12 @@ class SumireNbestDumpTest {
             }.toMap()
         }.orEmpty()
         val screenOn = System.getenv("NK_SCREEN") == "1"
+        // NK_NAMES=1: 画面の人名・地名（ScreenNames）を入れ、古典の最終 1 位に当てた結果を .names に（id, 最終, 替えた区間, 見つけた区間）
+        ScreenNames.enabled = System.getenv("NK_NAMES") == "1"
+        ScreenNames.clearRecent()
+        val outNames = if (ScreenNames.enabled) File("$outPath.names").bufferedWriter() else null
+        // NK_SCREEN_FIXED: 画面の列が空の行にも、この文を画面の文として入れる（名前だらけの画面で既存セットが壊れないかの確認）
+        val fixedScreen = System.getenv("NK_SCREEN_FIXED").orEmpty()
         // NK_FEAT=1: 並べ替えの特徴量（プール先頭＝ラティス 1 位と並べ替え後の上位 5）を .feat に（歯止め・手がかり表の評価用）
         val outFeat = if (reranker != null && System.getenv("NK_FEAT") == "1") File("$outPath.feat").bufferedWriter() else null
         var featId = ""
@@ -200,7 +207,7 @@ class SumireNbestDumpTest {
             var ctxLex: ContextLexicon? = null
             if (screenOn) {
                 ScreenContextStore.clear()
-                val sc = c.getOrNull(5).orEmpty()
+                val sc = c.getOrNull(5).orEmpty().ifEmpty { fixedScreen }
                 val now = System.currentTimeMillis()
                 val lex = if (sc.isNotEmpty()) {
                     ScreenContextStore.onKeyboardShown("eval")
@@ -224,11 +231,13 @@ class SumireNbestDumpTest {
             val segPool = LinkedHashMap<String, List<CandidateConversionSegment>>()
             val poolRes = call(id, reading) { e -> dc.conversion(e, reading, SumireLmGate.POOL_SIZE, segPool) }
             poolRes?.let { write(outPool, id, reading, it.candidates, segPool, SumireLmGate.POOL_SIZE) }
+            var clsTop: Candidate? = devTop
             // 3) リランカー（表があれば。実機の適用条件: 2〜32 文字・ひらがな(+記号)のみ）
             if (reranker != null && poolRes != null && reading.length in 2..NecookeyCandidateBarConfig.DEFAULT.maxRerankInputLength) {
                 val d = SumireLmGate.rerank(reranker, reading, leftContext, poolRes.candidates, { cand -> segPool[cand.string].orEmpty() }, isContextWord = ctxWord)
                 if (d != null) write(outRr!!, id, reading, d.ranked, segPool, SumireLmGate.POOL_SIZE) { r -> "%.4f".format(d.scores.getOrElse(r) { Double.NaN }) }
                 else write(outRr!!, id, reading, poolRes.candidates, segPool, SumireLmGate.POOL_SIZE)
+                clsTop = d?.top ?: poolRes.candidates.firstOrNull { it.length.toInt() == reading.length } ?: devTop
                 // 選び分けの段（実機と同じく、並べ替えが走り学習/ユーザー辞書で守られていないときだけ）
                 if (outHy != null) {
                     val paths = s9Paths[id]
@@ -278,6 +287,22 @@ class SumireNbestDumpTest {
                 if (!protectedTop) kanaRestore(paths, curSegs, poolRes.candidates, segPool, reading)?.let { fin = it.string; note += " tsg:" + it.replaced.joinToString(" ") { r -> r.other } }
                 outHy.write(listOf(id, fin, note).joinToString("\t")); outHy.newLine()
             }
+            // 3c) 画面の人名・地名（古典の最終 1 位に当てる）
+            if (outNames != null) {
+                val cls = clsTop
+                val ms = ScreenNames.matchesFor(reading)
+                var fin = cls?.string.orEmpty()
+                var note = ""
+                if (cls != null) {
+                    val segs = segPool[cls.string].orEmpty().ifEmpty { segDev[cls.string].orEmpty() }.ifEmpty { cls.conversionSegments }
+                    ScreenNames.select(reading, segs, ms, isScreenWord = { t -> (ctxLex?.wordBonus(t) ?: 0) > 0 })?.let { r ->
+                        fin = r.string
+                        note = r.replaced.joinToString(" ") { "${it.from}/${it.to}" }
+                    }
+                }
+                val dbg = ms.joinToString(" ") { m -> "${m.start}-${m.end}:${m.surface}:${m.kind}:${if (m.dictName) 1 else 0}:${m.common.joinToString(",")}" }
+                outNames.write(listOf(id, fin, note, dbg).joinToString("\t")); outNames.newLine()
+            }
             // 4) 旧ハーネス相当
             if (outLegacy != null) {
                 dc.useNgram = false
@@ -295,11 +320,12 @@ class SumireNbestDumpTest {
             }
             n++
             if (n % 20 == 0) {
-                listOfNotNull(outDev, outPool, outLegacy, outRr, outHy).forEach { it.flush() }
+                listOfNotNull(outDev, outPool, outLegacy, outRr, outHy, outNames).forEach { it.flush() }
                 println("dumped $n in ${(System.nanoTime() - t0) / 1_000_000_000}s")
             }
         }
-        listOfNotNull(outDev, outPool, outLegacy, outRr, outHy, outFeat, outPsc).forEach { it.close() }
+        listOfNotNull(outDev, outPool, outLegacy, outRr, outHy, outFeat, outPsc, outNames).forEach { it.close() }
+        ScreenNames.enabled = ScreenNames.DEFAULT_ON
         SumireLmGate.debugSink = null
         LatticeLmCost.table = null
         if (screenOn) { ContextLexicon.provider = null; ScreenContextStore.clear() }
