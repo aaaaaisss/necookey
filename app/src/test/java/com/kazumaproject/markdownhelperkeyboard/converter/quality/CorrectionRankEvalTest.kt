@@ -5,8 +5,13 @@ import com.kazumaproject.markdownhelperkeyboard.converter.candidate.Candidate
 import com.kazumaproject.markdownhelperkeyboard.converter.candidate.CandidateConversionSegment
 import com.kazumaproject.markdownhelperkeyboard.converter.candidate.ExactInputCandidatePromotionPolicy
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.BunsetsuAnalyzer
+import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.NecookeyCandidateBarConfig
+import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.SumireLmGate
 import com.kazumaproject.markdownhelperkeyboard.converter.engine.KanaKanjiEngine
+import com.kazumaproject.markdownhelperkeyboard.converter.sumirelm.CandidateReranker
+import com.kazumaproject.markdownhelperkeyboard.converter.sumirelm.CandidateRerankers
 import com.kazumaproject.markdownhelperkeyboard.converter.graph.ContextLexicon
+import com.kazumaproject.markdownhelperkeyboard.converter.graph.LearnedSingleCharPolicy
 import com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.LatticeLmCost
 import com.kazumaproject.markdownhelperkeyboard.learning.database.LearningScorePolicy
 import com.kazumaproject.markdownhelperkeyboard.learning.session.ConversionLearningSession
@@ -31,18 +36,26 @@ import java.io.File
 class CorrectionRankEvalTest {
     private class Row(val reading: String, val shown: String, val correct: String, val kind: String)
 
-    private class Measured(val list: List<Candidate>, val segs: Map<String, List<CandidateConversionSegment>>, val split: Map<String, List<Int>>) {
+    private class Measured(val list: List<Candidate>, val segs: Map<String, List<CandidateConversionSegment>>, val split: Map<String, List<Int>>, val final: String? = null) {
         val strings = list.map { it.string }
         fun rank(correct: String): Int = strings.indexOf(correct)
     }
 
     @Test
     fun rankCorrections() {
-        val log = listOf(File("../../correction-log-all.tsv"), File("../correction-log-all.tsv")).firstOrNull { it.isFile }
+        // NK_CORR_LOG = 記録と同じ形の tsv（読み・出力・正解・種類…、新しい順）。NK_CORR_OUT = 結果の置き場所、NK_CORR_TAG = ファイル名の印。
+        val log = (System.getenv("NK_CORR_LOG")?.takeIf { it.isNotBlank() }?.let { listOf(File(it)) }
+            ?: listOf(File("../../correction-log-all.tsv"), File("../correction-log-all.tsv"))).firstOrNull { it.isFile }
         assumeTrue(log != null)
-        val outDir = log!!.absoluteFile.parentFile.resolve("eval").also { it.mkdirs() }
+        val outDir = (System.getenv("NK_CORR_OUT")?.takeIf { it.isNotBlank() }?.let { File(it) }
+            ?: log!!.absoluteFile.parentFile.resolve("eval")).also { it.mkdirs() }
+        // NK_KNOBS=k=v,...（SumireNbestDumpTest と同じ。odd=3000,oddk=300,oddb=1000 で端末の変な読みの罰）
+        System.getenv("NK_KNOBS")?.split(',')?.filter { '=' in it }?.forEach { kv -> ConversionKnobs.set(kv.substringBefore('='), kv.substringAfter('=')) }
+        val tag = System.getenv("NK_CORR_TAG")?.takeIf { it.isNotBlank() } ?: "1115c"
+        // NK_RERANK_DIR があれば実機と同じく並べ替えの 1 位（学習・ユーザー辞書が先頭なら並べ替えない）も測る（final 列）。
+        val reranker = System.getenv("NK_RERANK_DIR")?.takeIf { it.isNotBlank() }?.let { CandidateRerankers.load(File(it)) }
         val emoji = Regex("[\\x{1F000}-\\x{1FAFF}\\x{2600}-\\x{27BF}\\x{FE0F}]")
-        val rows = log.readLines().mapNotNull { line ->
+        val rows = log!!.readLines().mapNotNull { line ->
             val c = line.split('\t')
             if (c.size < 5) return@mapNotNull null
             val (reading, shown, correct, kind) = c
@@ -62,18 +75,29 @@ class CorrectionRankEvalTest {
         val savedClock = LearningScorePolicy.clock
         try {
             // 1) 学習なし。ついでに各行の学習内容（文節）を作る。
-            val base = rows.map { measure(conv, engine, it.reading, null) }
+            val base = rows.map { measure(conv, engine, it.reading, null, reranker) }
             val fragments = rows.indices.map { i -> fragmentsOf(rows[i], base[i]) }
 
+            // NK_CORR_MODES="名前:1c=0,stem=1;..." 学習の設定ごとに replay / leave-one-out を測る（1c = 読み 1 字の学習語を長い入力でも使う、
+            // stem = 文節の語幹も覚える）。既定は今の設定 1 つ。
+            val modes = (System.getenv("NK_CORR_MODES")?.takeIf { it.isNotBlank() } ?: "cur:").split(';').filter { it.isNotBlank() }
+            for (mode in modes) {
+            val mname = mode.substringBefore(':')
+            val kv = mode.substringAfter(':', "").split(',').filter { '=' in it }.associate { it.substringBefore('=') to it.substringAfter('=') }
+            LearnedSingleCharPolicy.allowInLongerInput = kv["1c"]?.let { it == "1" } ?: false
+            ConversionLearningSession.stemLearning = kv["stem"]?.let { it == "1" } ?: true
             // 2) replay
             val replayRank = IntArray(n)
+            val replayFinal = Array(n) { "" }
+            val looFinal = Array(n) { "" }
             run {
                 val repo = LearnRepository(InMemoryLearnDao())
                 for (fi in chrono) {
                     val t = timeOf(fi)
                     LearningScorePolicy.clock = { t }
-                    val m = measure(conv, engine, rows[fi].reading, repo)
+                    val m = measure(conv, engine, rows[fi].reading, repo, reranker)
                     replayRank[fi] = m.rank(rows[fi].correct)
+                    replayFinal[fi] = m.final.orEmpty()
                     runBlocking {
                         val top = m.list.firstOrNull()
                         if (top != null && top.string != rows[fi].correct && top.type == CANDIDATE_TYPE_LEARNED_DICTIONARY) {
@@ -91,7 +115,9 @@ class CorrectionRankEvalTest {
                 runBlocking { for (fj in chrono) if (fj != i) learn(repo, rows[fj].reading, fragments[fj], timeOf(fj)) }
                 val t = timeOf(i)
                 LearningScorePolicy.clock = { t }
-                looRank[i] = measure(conv, engine, rows[i].reading, repo).rank(rows[i].correct)
+                val ml = measure(conv, engine, rows[i].reading, repo, reranker)
+                looRank[i] = ml.rank(rows[i].correct)
+                looFinal[i] = ml.final.orEmpty()
             }
 
             fun rankStr(idx: Int) = if (idx < 0) "NF" else (idx + 1).toString()
@@ -101,25 +127,31 @@ class CorrectionRankEvalTest {
             }
             val baseRank = IntArray(n) { base[it].rank(rows[it].correct) }
             val sb = StringBuilder("reading\tcorrect\trank\ttop1\tkind\ttop10\n")
-            val sbl = StringBuilder("reading\tcorrect\tnolearn\treplay\tloo\tkind\n")
+            val sbl = StringBuilder("reading\tcorrect\tnolearn\treplay\tloo\tkind\tfinal_nolearn\tfinal_replay\tfinal_loo\n")
             for (i in 0 until n) {
                 val s = base[i].strings
                 sb.append("${rows[i].reading}\t${rows[i].correct}\t${rankStr(baseRank[i])}\t${s.firstOrNull() ?: ""}\t${rows[i].kind}\t${s.take(10).joinToString(" | ")}\n")
-                sbl.append("${rows[i].reading}\t${rows[i].correct}\t${rankStr(baseRank[i])}\t${rankStr(replayRank[i])}\t${rankStr(looRank[i])}\t${rows[i].kind}\n")
+                sbl.append("${rows[i].reading}\t${rows[i].correct}\t${rankStr(baseRank[i])}\t${rankStr(replayRank[i])}\t${rankStr(looRank[i])}\t${rows[i].kind}\t${base[i].final.orEmpty()}\t${replayFinal[i]}\t${looFinal[i]}\n")
             }
-            File(outDir, "corrections-rank-1115c.tsv").writeText(sb.toString())
-            File(outDir, "corrections-rank-learn-1115c.tsv").writeText(sbl.toString())
-            println("CORRECTION EVAL n=$n (table ${table != null})")
-            println("CORRECTION EVAL no-learning ${counts(baseRank)}")
-            println("CORRECTION EVAL replay ${counts(replayRank)}")
-            println("CORRECTION EVAL leave-one-out ${counts(looRank)}")
+            File(outDir, "corrections-rank-$tag.tsv").writeText(sb.toString())
+            File(outDir, "corrections-rank-learn-$tag-$mname.tsv").writeText(sbl.toString())
+            println("CORRECTION EVAL [$mname] n=$n (table ${table != null})")
+            println("CORRECTION EVAL [$mname] no-learning ${counts(baseRank)}")
+            println("CORRECTION EVAL [$mname] replay ${counts(replayRank)}")
+            println("CORRECTION EVAL [$mname] leave-one-out ${counts(looRank)}")
+            if (reranker != null) {
+                println("CORRECTION EVAL [$mname] final(=correct) no-learning ${rows.indices.count { base[it].final == rows[it].correct }} replay ${rows.indices.count { replayFinal[it] == rows[it].correct }} loo ${rows.indices.count { looFinal[it] == rows[it].correct }}")
+            }
+            }
+            LearnedSingleCharPolicy.allowInLongerInput = false
+            ConversionLearningSession.stemLearning = true
         } finally {
             LearningScorePolicy.clock = savedClock
             LatticeLmCost.table = null
         }
     }
 
-    private fun measure(conv: DeviceConfigConversion, engine: KanaKanjiEngine, reading: String, repo: LearnRepository?): Measured {
+    private fun measure(conv: DeviceConfigConversion, engine: KanaKanjiEngine, reading: String, repo: LearnRepository?, reranker: CandidateReranker? = null): Measured {
         val segs = HashMap<String, List<CandidateConversionSegment>>()
         val res = runCatching { runBlocking { conv.conversion(engine, reading, segs = segs, learnRepository = repo) } }.getOrNull()
             ?: return Measured(emptyList(), emptyMap(), emptyMap())
@@ -127,7 +159,17 @@ class CorrectionRankEvalTest {
         val list = ExactInputCandidatePromotionPolicy.promote(input = reading, candidates = res.candidates)
             .filter { it.length.toInt() == reading.length && seen.add(it.string) }
         for (c in list) if (c.conversionSegments.isNotEmpty()) segs.putIfAbsent(c.string, c.conversionSegments)
-        return Measured(list, segs, res.splitPatternByCandidateString)
+        // 並べ替えの 1 位（実機と同じ条件: 2〜32 字。学習・ユーザー辞書が先頭なら rerank は null = ラティスの 1 位）
+        var final = list.firstOrNull()?.string
+        if (reranker != null && reading.length in 2..NecookeyCandidateBarConfig.DEFAULT.maxRerankInputLength) {
+            val segPool = LinkedHashMap<String, List<CandidateConversionSegment>>()
+            val pool = runCatching { runBlocking { conv.conversion(engine, reading, SumireLmGate.POOL_SIZE, segPool, learnRepository = repo) } }.getOrNull()
+            if (pool != null) {
+                val d = SumireLmGate.rerank(reranker, reading, "", pool.candidates, { c -> segPool[c.string].orEmpty().ifEmpty { c.conversionSegments } })
+                if (d != null) final = d.top.string
+            }
+        }
+        return Measured(list, segs, res.splitPatternByCandidateString, final)
     }
 
     /** 端末で「正解を選んだ」ときに学習に渡る文節（近似、クラスの説明）。 */
