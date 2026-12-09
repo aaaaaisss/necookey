@@ -123,7 +123,8 @@ class ConversionLearningSessionTest {
             )
         )
         val entries = session.finish(learnFirstCandidate = false)
-        assertEquals(listOf("きょうは" to "今日は"), entries.map { it.input to it.out })
+        // 語幹（きょう→今日）も覚える（8a81c53 LearnedStem）
+        assertEquals(listOf("きょうは" to "今日は", "きょう" to "今日"), entries.map { it.input to it.out })
     }
 
     @Test
