@@ -1,6 +1,7 @@
 package com.kazumaproject.markdownhelperkeyboard.converter.candidatebar
 
 import com.kazumaproject.markdownhelperkeyboard.converter.graph.SystemDictionaryErrata
+import com.kazumaproject.markdownhelperkeyboard.learning.session.LearnedStem
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -28,5 +29,17 @@ class CorrectionLogFixesTest {
         // 表が無ければ何もしない
         SystemDictionaryErrata.oddPenalty = 0
         assertNull(SumireLmGate.avoidIntroducedOddReading(tokens, readings, listOf(1, 2, 0)))
+    }
+
+    @Test
+    fun stemOfLearnedBunsetsu() {
+        assertEquals("かわ" to "革", LearnedStem.of("かわに", "革に"))
+        assertEquals("ふたり" to "二人", LearnedStem.of("ふたりで", "二人で"))
+        assertEquals("しじ" to "支持", LearnedStem.of("しじには", "支持には"))
+        assertNull(LearnedStem.of("とおすよ", "通すよ")) // 動詞
+        assertNull(LearnedStem.of("かんじの", "感じの")) // 語幹にかな
+        assertNull(LearnedStem.of("たいの", "タイの")) // カタカナだけ
+        assertNull(LearnedStem.of("きに", "木に")) // 読み 1 字
+        assertNull(LearnedStem.of("じき", "次期")) // 尾が無い（文節そのものが語）
     }
 }

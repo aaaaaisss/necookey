@@ -71,8 +71,15 @@ class ConversionLearningSession {
         }
         if (learnable.isEmpty()) return emptyList()
 
-        val segmentEntries = learnable.map { fragment ->
-            fragment.toEntity(timestamp = timestamp, isPhrase = false)
+        val segmentEntries = learnable.flatMap { fragment ->
+            val entry = fragment.toEntity(timestamp = timestamp, isPhrase = false)
+            // 文節の語幹（革に → 革）も覚える（2026-12-09）。文節ごとの学習は助詞まで含めて覚えるので、かわに→革に を直しても
+            // かわを は 川を のままだった。語幹が漢字・カタカナだけの名詞で、後ろが助詞だけのときに限る。
+            val stem = if (stemLearning) LearnedStem.of(fragment.reading, fragment.output) else null
+            if (stem == null) listOf(entry) else listOf(
+                entry,
+                entry.copy(input = stem.first, out = stem.second, rightId = fragment.leftId),
+            )
         }
         if (!isConsistent) return segmentEntries.distinctBy { it.input to it.out }
 
@@ -140,6 +147,11 @@ class ConversionLearningSession {
         )
 
     companion object {
+        /** 文節の語幹も覚えるか（[LearnedStem]）。評価で従来と比べるための切り替え。 */
+        @Volatile
+        @JvmStatic
+        var stemLearning: Boolean = true
+
         /** Longest reading learned as one multi-bunsetsu phrase / whole commit. */
         const val MAX_PHRASE_READING_LENGTH = 12
     }
