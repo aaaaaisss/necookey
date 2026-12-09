@@ -125,9 +125,37 @@ object SumireLmGate {
             ScreenContextStore.noteConversion(input, bonusApplied, bonusApplied && topWithoutBonus >= 0 && withBonusTop != topWithoutBonus)
         }
         if (numberGuard) keepLatticeNumber(pool, order)?.let { order = it }
+        if (oddReadingGuard) avoidIntroducedOddReading(inputs.map { it.tokens }, inputs.map { it.readings }, order)?.let { order = it }
         debugSink?.invoke(pool, inputs, feats, scores, order)
         val margin = if (order.size > 1) scores[order[0]] - scores[order[1]] else null
         return Decision(top = pool[order[0]], margin = margin, ranked = order.map { pool[it] }, scores = order.map { scores[it] })
+    }
+
+    /**
+     * 変な読みの歯止め（2026-12-09 訂正ログ）: 並べ替えが、ラティス 1 位に無い「変な読みの語」（odd_a/odd_b の 読み・表記の組:
+     * 文＝かざり・木＝すなお・器町 など、ラティスでは罰を受けている名前読み）を持ち込むなら、持ち込まない最上位の候補を 1 位にする。
+     * ラティスは odd 表で罰を足しているのに、リランカーは表を知らずに戻していた（端末: もちろんかざりにはしない → もちろん文にはしない、
+     * すなお！ → 木！）。表が読み込まれていなければ（oddCost が常に 0）何もしない。変えないなら null。
+     */
+    @Volatile
+    var oddReadingGuard: Boolean = true
+
+    internal fun avoidIntroducedOddReading(tokens: List<List<String>>, readings: List<List<String>>, order: List<Int>): List<Int>? {
+        if (order.isEmpty() || order[0] == 0) return null
+        val lattice = HashSet<String>()
+        for (k in tokens[0].indices) lattice += readings[0].getOrElse(k) { "" } + "\t" + tokens[0][k]
+        fun introducesOdd(c: Int): Boolean {
+            val t = tokens[c]; val r = readings[c]
+            for (k in t.indices) {
+                val y = r.getOrElse(k) { "" }
+                if (y.isEmpty() || (y + "\t" + t[k]) in lattice) continue
+                if (com.kazumaproject.markdownhelperkeyboard.converter.graph.SystemDictionaryErrata.oddCost(y, t[k]) > 0) return true
+            }
+            return false
+        }
+        if (!introducesOdd(order[0])) return null
+        val keep = order.firstOrNull { !introducesOdd(it) } ?: return null
+        return listOf(keep) + order.filter { it != keep }
     }
 
     private fun isDigitChar(c: Char) = c in '0'..'9' || c in '０'..'９'
