@@ -306,6 +306,7 @@ import com.kazumaproject.markdownhelperkeyboard.learning.database.LearnEntity
 import com.kazumaproject.markdownhelperkeyboard.learning.database.LearningScorePolicy
 import com.kazumaproject.markdownhelperkeyboard.learning.nextword.NextWordEntity
 import com.kazumaproject.markdownhelperkeyboard.learning.nextword.NextWordPolicy
+import com.kazumaproject.markdownhelperkeyboard.learning.nextword.NextWordHomophonePolicy
 import com.kazumaproject.markdownhelperkeyboard.learning.nextword.NextWordRepository
 import com.kazumaproject.markdownhelperkeyboard.learning.session.ConversionLearningSession
 import com.kazumaproject.markdownhelperkeyboard.learning.session.LearningFragment
@@ -14208,19 +14209,30 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         )
         necookeyShownNextWords = merged.backedBy
         val barPredictions = merged.candidates
+        // 左文脈で前に選んだ同音（本家 #1437 の考え方、NextWordHomophonePolicy）: 後続語の表で読みが入力全体と同じ表記を先頭に。
+        // S9 が答えたときは使わない。使ったときは並べ替え（SUMIRE-LM）を走らせない（利用者の文脈を LM の好みで戻さない）。
+        val contextHomophone = if (s9Result != null) null else NextWordHomophonePolicy.pick(
+            input = insertString,
+            conversion = conversion,
+            textOf = { it.string },
+            readingLengthOf = { it.length.toInt() },
+            nextWords = nextWords,
+            now = System.currentTimeMillis(),
+            currentTop = (cachedOverride ?: sumireTop ?: conversion.firstOrNull())?.string,
+        )
         val bar = TwoRowCandidateBarPlanner.plan(
             input = insertString,
             conversionCandidates = conversion,
             analysis = baseAnalysis,
-            primaryOverride = if (s9Result != null) s9Override else cachedOverride,
+            primaryOverride = if (s9Result != null) s9Override else contextHomophone ?: cachedOverride,
             predictionCandidates = barPredictions,
             config = necookeyCandidateBarConfig,
             isActionCandidate = ::isNecookeyActionCandidate,
-            primaryFallback = if (s9Result != null) null else cached?.fallback,
+            primaryFallback = if (s9Result != null || contextHomophone != null) null else cached?.fallback,
         )
         publishNecookeyTwoRowBar(insertString, bar, token, applyLiveConversion = true)
 
-        if (s9Result != null) {
+        if (s9Result != null || contextHomophone != null) {
             necookeyRerankJob?.cancel()
             necookeyRerankJob = null
             necookeyRerankJobKey = null
