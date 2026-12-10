@@ -148,13 +148,24 @@ class SumireNbestDumpTest {
         val outFeat = if (reranker != null && System.getenv("NK_FEAT") == "1") File("$outPath.feat").bufferedWriter() else null
         var featId = ""
         val outPsc = if (outFeat != null) File("$outPath.psc").bufferedWriter() else null
+        // NK_FEAT_ALL=1（識別学習用、2026-12-10）: プール全候補の特徴量を .fall（バイナリ: id UTF, n int, n×K float、キー順は .fall.keys）。
+        // セット名が tr で始まるときは学習モード: 実機上段・.pool・.rerank・.feat を書かない（速さ）。
+        val trainMode = setName.startsWith("tr")
+        val outAll = if (outFeat != null && System.getenv("NK_FEAT_ALL") == "1")
+            java.io.DataOutputStream(java.io.BufferedOutputStream(java.io.FileOutputStream("$outPath.fall"), 1 shl 16)) else null
+        var allKeys: List<String>? = null
         SumireLmGate.debugSink = if (outFeat == null) null else { pool, inputs, feats, scores, order ->
             for (k in pool.indices) {
                 outPsc!!.write(listOf(featId, k, order.indexOf(k), pool[k].string, pool[k].score, "%.4f".format(scores[k]),
                     inputs[k].tokens.joinToString("|"), inputs[k].readings.joinToString("|")).joinToString("\t"))
                 outPsc.newLine()
             }
-            val idx = (listOf(0) + order.take(5)).distinct()
+            if (outAll != null && feats != null) {
+                val ks = allKeys ?: feats.firstOrNull()?.keys?.sorted()?.also { allKeys = it; File("$outPath.fall.keys").writeText(it.joinToString("\n") + "\n") } ?: emptyList()
+                outAll.writeUTF(featId); outAll.writeInt(pool.size); outAll.writeInt(ks.size)
+                for (k in pool.indices) { val f = feats.getOrNull(k).orEmpty(); for (key in ks) outAll.writeFloat((f[key] ?: 0.0).toFloat()) }
+            }
+            val idx = if (trainMode) emptyList() else (listOf(0) + order.take(5)).distinct()
             for (k in idx) {
                 val f = feats?.getOrNull(k).orEmpty()
                 outFeat.write(listOf(featId, k, order.indexOf(k), pool[k].string, inputs[k].tokens.joinToString("|"), inputs[k].readings.joinToString("|"),
@@ -222,7 +233,7 @@ class SumireNbestDumpTest {
             // 1) 実機上段（CONVERSION, n=8）
             val segDev = LinkedHashMap<String, List<CandidateConversionSegment>>()
             var devTop: Candidate? = null
-            call(id, reading) { e -> dc.conversion(e, reading, deviceN, segDev) }?.let { res ->
+            if (!trainMode) call(id, reading) { e -> dc.conversion(e, reading, deviceN, segDev) }?.let { res ->
                 val promoted = ExactInputCandidatePromotionPolicy.promote(input = reading, candidates = res.candidates)
                 devTop = promoted.firstOrNull { it.length.toInt() == reading.length }
                 write(outDev, id, reading, promoted, segDev, deviceN)
@@ -230,12 +241,12 @@ class SumireNbestDumpTest {
             // 2) リランカープール（n=50）
             val segPool = LinkedHashMap<String, List<CandidateConversionSegment>>()
             val poolRes = call(id, reading) { e -> dc.conversion(e, reading, SumireLmGate.POOL_SIZE, segPool) }
-            poolRes?.let { write(outPool, id, reading, it.candidates, segPool, SumireLmGate.POOL_SIZE) }
+            if (!trainMode) poolRes?.let { write(outPool, id, reading, it.candidates, segPool, SumireLmGate.POOL_SIZE) }
             var clsTop: Candidate? = devTop
             // 3) リランカー（表があれば。実機の適用条件: 2〜32 文字・ひらがな(+記号)のみ）
             if (reranker != null && poolRes != null && reading.length in 2..NecookeyCandidateBarConfig.DEFAULT.maxRerankInputLength) {
                 val d = SumireLmGate.rerank(reranker, reading, leftContext, poolRes.candidates, { cand -> segPool[cand.string].orEmpty() }, isContextWord = ctxWord)
-                if (d != null) write(outRr!!, id, reading, d.ranked, segPool, SumireLmGate.POOL_SIZE) { r -> "%.4f".format(d.scores.getOrElse(r) { Double.NaN }) }
+                if (trainMode) Unit else if (d != null) write(outRr!!, id, reading, d.ranked, segPool, SumireLmGate.POOL_SIZE) { r -> "%.4f".format(d.scores.getOrElse(r) { Double.NaN }) }
                 else write(outRr!!, id, reading, poolRes.candidates, segPool, SumireLmGate.POOL_SIZE)
                 clsTop = d?.top ?: poolRes.candidates.firstOrNull { it.length.toInt() == reading.length } ?: devTop
                 // 選び分けの段（実機と同じく、並べ替えが走り学習/ユーザー辞書で守られていないときだけ）
@@ -319,12 +330,15 @@ class SumireNbestDumpTest {
                 dc.useNgram = ngramOn
             }
             n++
+            // userDict は mockito の mock で、呼び出しを全部（引数の候補・グラフごと）記録して溜める → 数万文で GC 詰まり（2026-12-10）
+            if (n % 200 == 0) org.mockito.Mockito.clearInvocations(userDict)
             if (n % 20 == 0) {
                 listOfNotNull(outDev, outPool, outLegacy, outRr, outHy, outNames).forEach { it.flush() }
                 println("dumped $n in ${(System.nanoTime() - t0) / 1_000_000_000}s")
             }
         }
         listOfNotNull(outDev, outPool, outLegacy, outRr, outHy, outFeat, outPsc, outNames).forEach { it.close() }
+        outAll?.close()
         ScreenNames.enabled = ScreenNames.DEFAULT_ON
         SumireLmGate.debugSink = null
         LatticeLmCost.table = null
