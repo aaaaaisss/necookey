@@ -1,0 +1,549 @@
+package com.kazumaproject.markdownhelperkeyboard.learning.history
+
+/**
+ * 確定履歴の後段（学習と履歴予測、2026-12-11、nk-dia/h1211/DESIGN.md）。純粋 Kotlin（Android・DB に依存しない）。
+ *
+ * 学習はシステムの順位付け（ラティス・並べ替え）が終わった後の 1 段だけで効く。並べ替えのコードには入らない。
+ *
+ * 覚えるもの:
+ * - 直した区間: 最初に出した変換と確定の差分を、両方の区切りが一致する境目で切った最大区間（読み, 表記）。1 字の区間は隣とつなぐ。
+ *   区間ごとに 左右の文脈（直前・直後 [CONTEXT_CHARS] 字の表記、文頭 ^ / 文末 $）・左だけ・右だけ・文脈なし の 4 項目。
+ * - 全文: 直して確定した読み全体 → 表記。
+ * - 既定のまま確定した区間（覚えている読みが別の表記で確定された）: 「その文脈ではそれ」を同じ形で書く（競合の証拠）。
+ * - 予測用: 確定した全文と、先頭から各区切りまでの部分。
+ *
+ * 効かせ方（[rewrite]）: 全文一致ならその表記。ほかは「先頭との違いがすべて覚えた区間で説明できる候補」だけを比べ、違う区間ごとに
+ * 学習の重みが先頭の同じ区間の重みより大きいものを 1 つ先頭へ（左右一致 3 > 片側 2 > 文脈なし 1）。片側だけの文脈は、その側に
+ * ひらがな以外の字があるときだけ。文脈なしは 読み [UNIGRAM_MIN_READING] 字以上で別の表記を確定したことが無いとき、または
+ * 読み [RECENT_MIN_READING] 字以上で [RECENT_MS] 以内に使ったときだけ。
+ *
+ * 忘れ方: 学習で出した表記を同じ区間で直されたら支えた項目を消す。[revertLast] で直前の確定の書き込みを戻す。LRU（上限あり）、期限なし。
+ */
+class UserHistory(
+    private val itemCapacity: Int = ITEM_CAPACITY,
+    private val predictionCapacity: Int = PREDICTION_CAPACITY,
+) {
+    /** 読みの区間 [start, end) と、その区間の表記。 */
+    data class Seg(val start: Int, val end: Int, val surface: String)
+
+    /** 候補: 表記と、読みを隙間なく覆う区間（語でも文節でもよい）。 */
+    data class Cand(val surface: String, val segs: List<Seg>)
+
+    /** 学習の項目。left/right が null の側は文脈を見ない。 */
+    data class Item(val reading: String, val surface: String, val left: String?, val right: String?)
+
+    class Stat(var time: Long, var count: Int)
+
+    class PredStat(var time: Long, var count: Int, var unused: Int)
+
+    private val items = LinkedHashMap<Item, Stat>()
+    private val byReading = HashMap<String, MutableSet<Item>>()
+    /** 読み → 確定で使われた表記 → 最後の時刻（競合の証拠）。 */
+    private val accepted = LinkedHashMap<String, HashMap<String, Long>>()
+    private val whole = LinkedHashMap<String, Pair<String, Long>>()
+    private val symbolPicks = LinkedHashMap<Pair<String, String>, Int>()
+    private val predictions = LinkedHashMap<Pair<String, String>, PredStat>()
+
+    /** 直前の [learn] が書き換えた値（取り消し用）。key → 前の値（null = 無かった）。 */
+    private var journal: MutableList<() -> Unit>? = null
+    private var lastJournal: List<() -> Unit> = emptyList()
+
+    val itemCount: Int get() = items.size
+    val predictionCount: Int get() = predictions.size
+    val isEmpty: Boolean get() = items.isEmpty() && whole.isEmpty() && predictions.isEmpty()
+
+    // ------------------------------------------------------------------ rewrite (post-stage)
+
+    /**
+     * 後段: [cands]（システムの順。先頭 = いま出す変換）の先頭を学習で替えるなら、新しい先頭を返す（null = 替えない）。
+     * 返す候補は [cands] にあるもの、または先頭に覚えた区間を差し込んだ（全文なら全文の）新しい候補。
+     */
+    fun rewrite(reading: String, candsIn: List<Cand>, now: Long): Cand? {
+        if (reading.isEmpty() || candsIn.isEmpty()) return null
+        // 区間が表記を綴っていない・読みを覆っていない候補は 1 区間として扱う（区切りが分からない）。
+        val cands = candsIn.map { c ->
+            if (covers(reading, c.segs) && c.segs.joinToString("") { it.surface } == c.surface) c
+            else Cand(c.surface, listOf(Seg(0, reading.length, c.surface)))
+        }
+        val top = cands.first()
+        whole[reading]?.let { (surface, _) ->
+            if (surface == top.surface) return null
+            return cands.firstOrNull { it.surface == surface } ?: Cand(surface, listOf(Seg(0, reading.length, surface)))
+        }
+        if (byReading.isEmpty()) return null
+        val pool = ArrayList<Pair<Cand, Int>>()
+        cands.take(POOL).forEachIndexed { i, c -> pool += c to i }
+        substitutions(reading, top).forEach { pool += it to SUBSTITUTION_RANK }
+        var best: Cand? = null
+        var bestKey: Triple<Double, Long, Int>? = null
+        for ((c, rank) in pool) {
+            if (c.surface == top.surface) continue
+            val spans = diffSpans(c, top)
+            if (spans.isEmpty()) continue
+            var gain = 0.0
+            var latest = 0L
+            var ok = true
+            for (sp in spans) {
+                val r = reading.substring(sp.start, sp.end)
+                val wc = weight(r, c.surface.substring(sp.xa, sp.ya), c.surface, sp.xa, sp.ya, now)
+                val wt = weight(r, top.surface.substring(sp.xb, sp.yb), top.surface, sp.xb, sp.yb, now)
+                if (wc.first == 0.0 || !greater(wc, wt)) {
+                    ok = false
+                    break
+                }
+                gain += wc.first - wt.first
+                latest = maxOf(latest, wc.second)
+            }
+            if (!ok) continue
+            val key = Triple(gain, latest, -rank)
+            if (bestKey == null || compareKeys(key, bestKey) > 0) {
+                bestKey = key
+                best = c
+            }
+        }
+        return best
+    }
+
+    private fun greater(a: Pair<Double, Long>, b: Pair<Double, Long>): Boolean =
+        a.first > b.first || (a.first == b.first && a.second > b.second)
+
+    private fun compareKeys(a: Triple<Double, Long, Int>, b: Triple<Double, Long, Int>): Int =
+        compareValuesBy(a, b, { it.first }, { it.second }, { it.third })
+
+    /** 学習の重み（重み, 項目の時刻）。0 = 支えなし。 */
+    internal fun weight(r: String, o: String, surface: String, x: Int, y: Int, now: Long): Pair<Double, Long> {
+        val keys = byReading[r] ?: return 0.0 to 0L
+        val (l, rt) = contextOf(surface, x, y)
+        var best = 0.0 to 0L
+        for (key in keys) {
+            if (key.surface != o || key.left == null && key.right == null) continue
+            val st = items[key] ?: continue
+            val w = when {
+                key.left != null && key.right != null -> if (key.left == l && key.right == rt) W_BOTH else 0.0
+                key.left != null -> if (key.left == l && key.left != BOS && !isHiragana(key.left)) W_ONE else 0.0
+                else -> if (key.right == rt && key.right != EOS && !isHiragana(key.right!!)) W_ONE else 0.0
+            }
+            if (w > 0 && greater(w to st.time, best)) best = w to st.time
+        }
+        if (best.first > 0) return best
+        val free = items[Item(r, o, null, null)] ?: return best
+        val conflict = accepted[r]?.keys?.any { it != o } == true
+        if (conflict) return best
+        val long = r.length >= UNIGRAM_MIN_READING
+        val recent = r.length >= RECENT_MIN_READING && now - free.time in 0..RECENT_MS
+        return if (long || recent) W_FREE to free.time else best
+    }
+
+    private fun substitutions(reading: String, top: Cand): List<Cand> {
+        val bm = boundsMap(top.segs) ?: return emptyList()
+        val out = ArrayList<Cand>()
+        for ((r, keys) in byReading) {
+            var from = 0
+            while (true) {
+                val a = reading.indexOf(r, from)
+                if (a < 0) break
+                from = a + 1
+                val b = a + r.length
+                val x = bm[a] ?: continue
+                val y = bm[b] ?: continue
+                for (o in keys.mapTo(LinkedHashSet()) { it.surface }) {
+                    if (top.surface.substring(x, y) == o) continue
+                    val segs = top.segs.filter { it.end <= a } + Seg(a, b, o) + top.segs.filter { it.start >= b }
+                    out += Cand(top.surface.substring(0, x) + o + top.surface.substring(y), segs)
+                }
+            }
+        }
+        return out
+    }
+
+    // ------------------------------------------------------------------ learning
+
+    /**
+     * 確定を覚える。[shown] = 最初に出した変換の区間（ユーザーが見たもの）、[committed] = 確定した区間（チップ）。
+     * 区間はどちらも読みを隙間なく覆うこと（覆っていなければ何もしない）。直した区間が 1 つも無ければ既定の確定として扱う。
+     */
+    fun learn(reading: String, shown: List<Seg>, committed: List<Seg>, now: Long) {
+        if (reading.isEmpty()) return
+        if (!covers(reading, shown) || !covers(reading, committed)) return
+        val j = ArrayList<() -> Unit>()
+        journal = j
+        try {
+            learnInternal(reading, shown, committed, now)
+            learnPrediction(reading, committed, now)
+        } finally {
+            journal = null
+            lastJournal = j
+        }
+    }
+
+    private fun learnInternal(reading: String, shownIn: List<Seg>, committedIn: List<Seg>, now: Long) {
+        var shown = shownIn
+        var committed = committedIn
+        val g = committed.joinToString("") { it.surface }
+        var regs = regions(reading, shown, committed)
+        val explicit = regs.isNotEmpty()
+        if (explicit && g.none { it.isLetterOrDigit() }) {
+            // 絵文字・記号だけの表記は全文一致としてだけ、同じものを 2 回選んでから覚える。
+            val k = reading to g
+            val n = (symbolPicks[k] ?: 0) + 1
+            jPut(symbolPicks, k, n)
+            if (n >= SYMBOL_MIN_PICKS) jPut(whole, reading, g to now)
+            return
+        }
+        if (explicit) {
+            // 1 字の区間は隣の区間とつないで 2 字以上にする。
+            val common = commonBounds(shown, committed)
+            val drop = HashSet<Int>()
+            for (rg in regs) {
+                if (rg.end - rg.start >= MIN_ITEM_READING) continue
+                val i = common.indexOf(rg.end)
+                if (i >= 0 && i + 1 < common.size) drop += rg.end else if (common.indexOf(rg.start) > 0) drop += rg.start
+            }
+            if (drop.isNotEmpty()) {
+                shown = mergeAt(shown, drop)
+                committed = mergeAt(committed, drop)
+                regs = regions(reading, shown, committed)
+            }
+            val shownSurface = shown.joinToString("") { it.surface }
+            val sb = boundsMap(shown)!!
+            for (rg in regs) {
+                // 学習で出した表記を直された → それを支えた項目を消す（同じ文脈のものと文脈なし）。
+                val x = sb[rg.start]!!
+                val y = sb[rg.end]!!
+                val so = shownSurface.substring(x, y)
+                val (l, rt) = contextOf(shownSurface, x, y)
+                for (key in byReading[rg.reading].orEmpty().toList()) {
+                    if (key.surface != so) continue
+                    val fits = (key.left == null || key.left == l) && (key.right == null || key.right == rt)
+                    if (fits) jRemoveItem(key)
+                }
+            }
+            whole[reading]?.let { if (it.first != g) jRemove(whole, reading) }
+            val cb = boundsMap(committed)!!
+            for (rg in regs) {
+                val x = cb[rg.start]!!
+                val y = cb[rg.end]!!
+                val o = g.substring(x, y)
+                if (o.isEmpty() || rg.reading.length > MAX_ITEM_READING || o.any { it.isDigit() }) continue
+                val (l, rt) = contextOf(g, x, y)
+                for (key in listOf(Item(rg.reading, o, l, rt), Item(rg.reading, o, l, null), Item(rg.reading, o, null, rt), Item(rg.reading, o, null, null))) {
+                    putItem(key, now)
+                }
+                acceptedPut(rg.reading, o, now)
+            }
+            if (reading.length <= MAX_WHOLE_READING) jPut(whole, reading, g to now)
+        } else {
+            whole[reading]?.let { if (it.first == g) jPut(whole, reading, g to now) }
+        }
+        // 覚えている読みが（直していない区間で）確定された: 競合の証拠を書き、同じ表記の項目は新しくする。
+        val cb = boundsMap(committed)!!
+        val pos = cb.keys.sorted()
+        for (i in pos.indices) for (k in i + 1 until pos.size) {
+            val a = pos[i]
+            val b = pos[k]
+            val r = reading.substring(a, b)
+            val keys = byReading[r] ?: continue
+            if (explicit && regs.any { it.start == a && it.end == b }) continue
+            val x = cb[a]!!
+            val y = cb[b]!!
+            val o = g.substring(x, y)
+            acceptedPut(r, o, now)
+            val (l, rt) = contextOf(g, x, y)
+            val ctxKeys = listOf(Item(r, o, l, rt), Item(r, o, l, null), Item(r, o, null, rt))
+            val known = keys.any { it.surface == o }
+            for (key in ctxKeys) if (!known || items.containsKey(key)) putItem(key, now)
+        }
+    }
+
+    private fun putItem(key: Item, now: Long) {
+        val old = items[key]
+        jSnapshotItem(key, old)
+        if (old == null) {
+            items[key] = Stat(now, 1)
+            byReading.getOrPut(key.reading) { HashSet() } += key
+        } else {
+            items.remove(key)
+            items[key] = Stat(now, minOf(old.count + 1, MAX_COUNT))
+        }
+        while (items.size > itemCapacity) {
+            val oldest = items.keys.first()
+            jSnapshotItem(oldest, items[oldest])
+            removeItemRaw(oldest)
+        }
+    }
+
+    private fun removeItemRaw(key: Item) {
+        items.remove(key)
+        byReading[key.reading]?.let { set ->
+            set.remove(key)
+            if (set.isEmpty()) byReading.remove(key.reading)
+        }
+    }
+
+    private fun jRemoveItem(key: Item) {
+        val old = items[key] ?: return
+        jSnapshotItem(key, old)
+        removeItemRaw(key)
+    }
+
+    private fun jSnapshotItem(key: Item, old: Stat?) {
+        val copy = old?.let { Stat(it.time, it.count) }
+        journal?.add {
+            removeItemRaw(key)
+            if (copy != null) {
+                items[key] = copy
+                byReading.getOrPut(key.reading) { HashSet() } += key
+            }
+        }
+    }
+
+    private fun acceptedPut(r: String, o: String, now: Long) {
+        val m = accepted[r]
+        val before = m?.let { HashMap(it) }
+        journal?.add { if (before == null) accepted.remove(r) else accepted[r] = before }
+        val mm = accepted.remove(r) ?: HashMap()
+        mm[o] = now
+        accepted[r] = mm
+        while (accepted.size > itemCapacity) accepted.remove(accepted.keys.first())
+    }
+
+    private fun <K, V> jPut(map: LinkedHashMap<K, V>, key: K, value: V) {
+        val had = map.containsKey(key)
+        val old = map[key]
+        journal?.add {
+            map.remove(key)
+            @Suppress("UNCHECKED_CAST")
+            if (had) map[key] = old as V
+        }
+        map.remove(key)
+        map[key] = value
+        val cap = if (map === whole) WHOLE_CAPACITY else itemCapacity
+        while (map.size > cap) map.remove(map.keys.first())
+    }
+
+    private fun <K, V> jRemove(map: LinkedHashMap<K, V>, key: K) {
+        if (!map.containsKey(key)) return
+        val old = map[key]
+        journal?.add {
+            @Suppress("UNCHECKED_CAST")
+            map[key] = old as V
+        }
+        map.remove(key)
+    }
+
+    /** 直前の [learn] の書き込みをすべて戻す（確定直後の後退）。 */
+    fun revertLast() {
+        val j = lastJournal
+        lastJournal = emptyList()
+        for (undo in j.asReversed()) undo()
+    }
+
+    /** 長押しの「学習を消す」: この読み・表記の項目・全文・予測をすべて消す。 */
+    fun forget(reading: String, surface: String) {
+        for (key in byReading[reading].orEmpty().toList()) if (key.surface == surface) removeItemRaw(key)
+        if (whole[reading]?.first == surface) whole.remove(reading)
+        predictions.remove(reading to surface)
+        accepted[reading]?.remove(surface)
+    }
+
+    fun knows(reading: String, surface: String): Boolean =
+        byReading[reading]?.any { it.surface == surface } == true || whole[reading]?.first == surface ||
+            predictions.containsKey(reading to surface)
+
+    fun clear() {
+        items.clear(); byReading.clear(); accepted.clear(); whole.clear(); symbolPicks.clear(); predictions.clear()
+        lastJournal = emptyList()
+    }
+
+    // ------------------------------------------------------------------ prediction
+
+    private fun learnPrediction(reading: String, committed: List<Seg>, now: Long) {
+        val g = committed.joinToString("") { it.surface }
+        if (g.isEmpty() || g.any { it.isDigit() } && g.length <= 4) return
+        if (g.all { it.code < 128 } && g.any { it.isDigit() }) return  // パスワード・番号らしいもの
+        predPut(reading to g, now)
+        val cb = boundsMap(committed) ?: return
+        for (b in cb.keys.sorted()) {
+            if (b < PREDICTION_MIN_CHUNK || b >= reading.length) continue
+            predPut(reading.substring(0, b) to g.substring(0, cb[b]!!), now)
+        }
+    }
+
+    private fun predPut(key: Pair<String, String>, now: Long) {
+        val old = predictions[key]
+        val copy = old?.let { PredStat(it.time, it.count, it.unused) }
+        journal?.add {
+            predictions.remove(key)
+            if (copy != null) predictions[key] = copy
+        }
+        predictions.remove(key)
+        predictions[key] = PredStat(now, (old?.count ?: 0) + 1, 0)
+        while (predictions.size > predictionCapacity) predictions.remove(predictions.keys.first())
+    }
+
+    /**
+     * 履歴予測の先頭 1 個（読み to 表記）。null = 出さない。打った読み [PREDICTION_MIN_PREFIX] 字以上、補完で
+     * [PREDICTION_MIN_REST] 字以上減り、今の前方一致の続きが履歴で 1 通りだけのとき。
+     */
+    fun predict(prefix: String): Pair<String, String>? {
+        if (prefix.length < PREDICTION_MIN_PREFIX) return null
+        var best: Pair<String, String>? = null
+        var bestKey: Triple<Boolean, Long, Int>? = null
+        val continuations = HashSet<String>()
+        for ((key, st) in predictions) {
+            val r = key.first
+            if (!r.startsWith(prefix) || r.length - prefix.length < PREDICTION_MIN_REST) continue
+            if (st.unused > PREDICTION_MAX_UNUSED) continue
+            continuations += r.substring(0, minOf(r.length, prefix.length + 2))
+            if (continuations.size > 1) return null
+            val k = Triple(st.count >= 2, st.time, -r.length)
+            if (bestKey == null || compareValuesBy(k, bestKey, { it.first }, { it.second }, { it.third }) > 0) {
+                bestKey = k
+                best = key
+            }
+        }
+        return best
+    }
+
+    /** 出した予測が使われなかった（別の確定をした）。[PREDICTION_MAX_UNUSED] 回を超えたら出さない。 */
+    fun predictionIgnored(reading: String, surface: String) {
+        predictions[reading to surface]?.let { it.unused += 1 }
+    }
+
+    // ------------------------------------------------------------------ persistence (TSV)
+
+    fun serialize(): String = buildString {
+        for ((k, v) in items) appendLine(listOf("I", k.reading, k.surface, k.left.orEmpty(), k.right.orEmpty(), v.time, v.count).joinToString("\t"))
+        for ((r, m) in accepted) for ((o, t) in m) appendLine(listOf("A", r, o, t).joinToString("\t"))
+        for ((r, v) in whole) appendLine(listOf("W", r, v.first, v.second).joinToString("\t"))
+        for ((k, n) in symbolPicks) appendLine(listOf("S", k.first, k.second, n).joinToString("\t"))
+        for ((k, v) in predictions) appendLine(listOf("P", k.first, k.second, v.time, v.count, v.unused).joinToString("\t"))
+    }
+
+    fun loadFrom(text: String) {
+        clear()
+        for (line in text.lineSequence()) {
+            val c = line.split('\t')
+            try {
+                when (c.firstOrNull()) {
+                    "I" -> if (c.size >= 7) {
+                        val key = Item(c[1], c[2], c[3].ifEmpty { null }, c[4].ifEmpty { null })
+                        items[key] = Stat(c[5].toLong(), c[6].toInt())
+                        byReading.getOrPut(key.reading) { HashSet() } += key
+                    }
+                    "A" -> if (c.size >= 4) accepted.getOrPut(c[1]) { HashMap() }[c[2]] = c[3].toLong()
+                    "W" -> if (c.size >= 4) whole[c[1]] = c[2] to c[3].toLong()
+                    "S" -> if (c.size >= 4) symbolPicks[c[1] to c[2]] = c[3].toInt()
+                    "P" -> if (c.size >= 6) predictions[c[1] to c[2]] = PredStat(c[3].toLong(), c[4].toInt(), c[5].toInt())
+                }
+            } catch (e: NumberFormatException) {
+                // 壊れた行は捨てる
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ helpers
+
+    internal data class Region(val start: Int, val end: Int, val reading: String)
+
+    internal data class Span(val start: Int, val end: Int, val xa: Int, val ya: Int, val xb: Int, val yb: Int)
+
+    companion object {
+        const val ITEM_CAPACITY = 20_000
+        const val PREDICTION_CAPACITY = 20_000
+        const val WHOLE_CAPACITY = 5_000
+        const val CONTEXT_CHARS = 3
+        const val W_BOTH = 3.0
+        const val W_ONE = 2.0
+        const val W_FREE = 1.0
+        const val UNIGRAM_MIN_READING = 5
+        const val RECENT_MIN_READING = 3
+        const val RECENT_MS = 30 * 60 * 1000L
+        const val MIN_ITEM_READING = 2
+        const val MAX_ITEM_READING = 16
+        const val MAX_WHOLE_READING = 64
+        const val SYMBOL_MIN_PICKS = 2
+        const val MAX_COUNT = 1_000
+        const val POOL = 50
+        const val SUBSTITUTION_RANK = 10_000
+        const val PREDICTION_MIN_PREFIX = 3
+        const val PREDICTION_MIN_REST = 2
+        const val PREDICTION_MIN_CHUNK = 2
+        const val PREDICTION_MAX_UNUSED = 2
+        const val BOS = "^"
+        const val EOS = "$"
+
+        fun isHiragana(s: String): Boolean = s.all { it in '\u3040'..'\u309f' || it == 'ー' }
+
+        internal fun contextOf(surface: String, x: Int, y: Int): Pair<String, String> {
+            val l = if (x > 0) surface.substring(maxOf(0, x - CONTEXT_CHARS), x) else BOS
+            val r = if (y < surface.length) surface.substring(y, minOf(surface.length, y + CONTEXT_CHARS)) else EOS
+            return l to r
+        }
+
+        /** 読みの境目 → 表記の位置（各区間の境目すべて）。区間が隙間なく続いていなければ null。 */
+        internal fun boundsMap(segs: List<Seg>): Map<Int, Int>? {
+            val m = LinkedHashMap<Int, Int>()
+            m[0] = 0
+            var x = 0
+            var pos = 0
+            for (s in segs) {
+                if (s.start != pos || s.end <= s.start) return null
+                x += s.surface.length
+                m[s.end] = x
+                pos = s.end
+            }
+            return m
+        }
+
+        internal fun covers(reading: String, segs: List<Seg>): Boolean =
+            segs.isNotEmpty() && boundsMap(segs) != null && segs.last().end == reading.length
+
+        internal fun commonBounds(a: List<Seg>, b: List<Seg>): List<Int> {
+            val ba = boundsMap(a) ?: return emptyList()
+            val bb = boundsMap(b) ?: return emptyList()
+            return ba.keys.filter { it in bb }.sorted()
+        }
+
+        /** 最初に出した変換と確定が違う最大区間（両方の境目で切る、隣り合う違いはつなぐ）。 */
+        internal fun regions(reading: String, shown: List<Seg>, committed: List<Seg>): List<Region> {
+            val bs = boundsMap(shown) ?: return emptyList()
+            val bc = boundsMap(committed) ?: return emptyList()
+            val s = shown.joinToString("") { it.surface }
+            val g = committed.joinToString("") { it.surface }
+            val common = bs.keys.filter { it in bc }.sorted()
+            val out = ArrayList<Region>()
+            for ((p, q) in common.zipWithNext()) {
+                if (s.substring(bs[p]!!, bs[q]!!) == g.substring(bc[p]!!, bc[q]!!)) continue
+                val last = out.lastOrNull()
+                if (last != null && last.end == p) out[out.size - 1] = Region(last.start, q, reading.substring(last.start, q))
+                else out += Region(p, q, reading.substring(p, q))
+            }
+            return out
+        }
+
+        internal fun diffSpans(a: Cand, b: Cand): List<Span> {
+            val ba = boundsMap(a.segs) ?: return emptyList()
+            val bb = boundsMap(b.segs) ?: return emptyList()
+            val common = ba.keys.filter { it in bb }.sorted()
+            val out = ArrayList<Span>()
+            for ((p, q) in common.zipWithNext()) {
+                if (a.surface.substring(ba[p]!!, ba[q]!!) == b.surface.substring(bb[p]!!, bb[q]!!)) continue
+                val last = out.lastOrNull()
+                if (last != null && last.end == p) out[out.size - 1] = last.copy(end = q, ya = ba[q]!!, yb = bb[q]!!)
+                else out += Span(p, q, ba[p]!!, ba[q]!!, bb[p]!!, bb[q]!!)
+            }
+            return out
+        }
+
+        internal fun mergeAt(segs: List<Seg>, drop: Set<Int>): List<Seg> {
+            val out = ArrayList<Seg>()
+            for (s in segs) {
+                val last = out.lastOrNull()
+                if (last != null && s.start in drop) out[out.size - 1] = Seg(last.start, s.end, last.surface + s.surface)
+                else out += s
+            }
+            return out
+        }
+    }
+}

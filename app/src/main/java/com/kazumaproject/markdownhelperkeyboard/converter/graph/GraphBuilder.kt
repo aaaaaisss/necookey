@@ -1,6 +1,7 @@
 package com.kazumaproject.markdownhelperkeyboard.converter.graph
 
 import com.kazumaproject.markdownhelperkeyboard.learning.database.LearningScorePolicy
+import com.kazumaproject.markdownhelperkeyboard.learning.history.UserHistoryStage
 import com.kazumaproject.Louds.LOUDS
 import com.kazumaproject.Louds.with_term_id.LOUDSWithTermId
 import com.kazumaproject.dictionary.TokenArray
@@ -425,6 +426,10 @@ class GraphBuilder {
                 } else {
                     repository.findCommonPrefixes(subStr())
                 }
+            }?.let { rows ->
+                // 確定履歴の後段（learning/history/UserHistoryStage）が有効なら、自動で覚えた行（時間つき）はラティスに入れない。
+                // 手で登録した語・取り込み（lastUsedAt = 0）は従来どおり入れる。
+                if (UserHistoryStage.skipTimedLearnedRowsInLattice) rows.filter { !LearningScorePolicy.isTimed(it.lastUsedAt) } else rows
             } ?: emptyList()
             if (learnedWords.isNotEmpty()) foundInAnyDictionary = true
             learnedWords.forEach { learnedWord ->

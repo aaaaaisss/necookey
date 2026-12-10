@@ -342,6 +342,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
 import com.kazumaproject.markdownhelperkeyboard.converter.hybrid.LearnedSpanMatcher
+import com.kazumaproject.markdownhelperkeyboard.learning.history.UserHistory
+import com.kazumaproject.markdownhelperkeyboard.learning.history.UserHistoryStage
 import com.kazumaproject.markdownhelperkeyboard.converter.hybrid.ScreenPairSelector
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -1886,6 +1888,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         syncRuntimeInputPreferences()
         startKanaKanjiEngineLoad()
         loadLearnedBoundaries()
+        loadUserHistory()
 
         observeDeleteKeyFlickTargets()
 
@@ -4740,6 +4743,12 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 learnRepository.findLearnDataByInputAndOutput(reading, output)?.let { return it }
             }
         }
+        // 確定履歴の後段だけにある語（学習辞書に行が無い）も「学習を消す」を出す（消すのは UserHistoryStage.forget）。
+        for (reading in readings) {
+            for (output in outputs) {
+                if (UserHistoryStage.knows(reading, output)) return LearnEntity(input = reading, out = output)
+            }
+        }
         return null
     }
 
@@ -4795,6 +4804,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                                 output = entry.out,
                             )
                         }
+                        UserHistoryStage.forget(entry.input, entry.out)
+                        saveUserHistory()
                         withContext(Dispatchers.Main) {
                             necookeyRerankOverrideCacheClear()
                             requestCandidateRefresh(CandidateShowFlag.Updating)
@@ -12945,6 +12956,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             ScreenContextStore.recordCommit(screenContextPackage(), committedText, System.currentTimeMillis())
         }
         val committedSegments = fragments.map { it.reading to it.output }
+        if (!historyLearnedByChips && isLearningWriteEnabled()) recordUserHistoryForFragments(committedReading, committedSegments)
         val revert = if (committedText.isNotEmpty() && isLearningWriteEnabled()) {
             LearningRevert(committedText, lastLearnedBunsetsuOutput, committedReading, committedSegments)
         } else {
@@ -13071,6 +13083,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         if (before != revert.committedText) return
         lastLearnedBunsetsuOutput = revert.previousBunsetsuOutput
         Timber.d("learning reverted by immediate backspace: %s", revert.committedText)
+        UserHistoryStage.revertLast()
+        saveUserHistory()
         retypeMemory = revert.committedReading.takeIf { it.isNotEmpty() }?.let {
             RetypeCorrection.Memory(
                 reading = it,
@@ -13904,10 +13918,16 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             ),
         )
         if (!shouldApplyCandidateResult(insertString, token)) return
+        // 確定履歴の後段（learning/history、つなぎ目 1）: 学習が先頭を決めたら、それを出して並べ替えは回さない。
+        val historyPick = if (isLearnDictionaryMode == true) {
+            UserHistoryStage.rewrite(insertString, conversion) { c -> chipSegmentation.segmentsByString[c.string].orEmpty() }
+        } else {
+            null
+        }
         chipBarSource = ChipBarSource(
             input = insertString,
             conversion = conversion,
-            segmentsByString = chipSegmentation.segmentsByString,
+            segmentsByString = withHistorySegments(chipSegmentation.segmentsByString, historyPick),
             splitPatternByCandidateString = chipSegmentation.splitPatternByCandidateString,
             editorLeftContext = context?.leftContext ?: leftContext,
         )
@@ -13923,7 +13943,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         val cached = cacheKey?.let { key ->
             synchronized(necookeyRerankOverrideCache) { necookeyRerankOverrideCache[key] }
         }
-        val cachedOverride = cached?.override
+        val cachedOverride = historyPick ?: cached?.override
 
 
         if (!shouldApplyCandidateResult(insertString, token)) return
@@ -13956,7 +13976,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             necookeyRerankJob = null
             necookeyRerankJobKey = null
         }
-        if (sumireTop != null && cacheKey != null && cached == null && context != null && !keepRunning) {
+        if (historyPick == null && sumireTop != null && cacheKey != null && cached == null && context != null && !keepRunning) {
             necookeyRerankJobKey = cacheKey
             launchRerankForTwoRow(
                 screenPair = screenPairOn,
@@ -13993,9 +14013,11 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             fun stillCurrent(): Boolean =
                 necookeyRerankJobKey == cacheKey && shouldApplyCandidateResult(insertString)
             if (!stillCurrent()) return@launch
-            suspend fun show(top: Candidate) {
+            suspend fun show(rerankTop: Candidate) {
                 if (!stillCurrent()) return
                 if (!shouldUseNecookeyTwoRowBar()) return
+                // 確定履歴の後段（つなぎ目 1）: 並べ替えの 1 位の後にかける。
+                val top = historyAfterRerank(insertString, rerankTop, conversion)
                 val override = top.takeIf {
                     it.string != sumireTop.string
                 }
@@ -14104,6 +14126,13 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             } else {
                 clearChipBarState()
                 bar.predictions
+            }
+            historyShown = bar.primary?.let { p ->
+                val segs = p.conversionSegments.ifEmpty {
+                    chipBarSource?.takeIf { it.input == insertString }?.segmentsByString?.get(p.string).orEmpty()
+                }
+                UserHistoryStage.segsOf(insertString, segs, p.string)?.let { insertString to it }
+                    ?: (insertString to listOf(UserHistory.Seg(0, insertString.length, p.string)))
             }
             necookeyShownForFeedback = ShownForLearningFeedback(
                 input = insertString,
@@ -14558,11 +14587,17 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             conversionLearningSession.cancel()
             return
         }
+        recordUserHistoryForChips(state)
         captureLearningSessionLeftContext(state.reading)
         conversionLearningSession.beginIfNeeded(state.reading)
         ChipBarPresenter.learningSessionFragments(state, CHIP_LEARNING_CANDIDATE_SCORE)
             .forEach(conversionLearningSession::record)
-        persistCompletedLearningSession()
+        historyLearnedByChips = true
+        try {
+            persistCompletedLearningSession()
+        } finally {
+            historyLearnedByChips = false
+        }
         recordLearnedBoundaries(state)
     }
 
@@ -14663,6 +14698,91 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             now = System.currentTimeMillis(),
         )
         if (changed) saveLearnedBoundaries()
+    }
+
+    /** 表示した 1 位の区間（確定履歴の後段が「最初に出したもの」として使う。チップ以外の確定経路用）。 */
+    @Volatile private var historyShown: Pair<String, List<UserHistory.Seg>>? = null
+    private var historyLearnedByChips = false
+
+    private fun withHistorySegments(
+        map: Map<String, List<CandidateConversionSegment>>,
+        pick: Candidate?,
+    ): Map<String, List<CandidateConversionSegment>> =
+        if (pick == null || pick.conversionSegments.isEmpty() || map.containsKey(pick.string)) map
+        else map + (pick.string to pick.conversionSegments)
+
+    /** 並べ替えの 1 位に確定履歴の後段をかける（替えたら、その候補の区切りをチップ用の表にも足す）。 */
+    private fun historyAfterRerank(insertString: String, rerankTop: Candidate, conversion: List<Candidate>): Candidate {
+        if (isLearnDictionaryMode != true) return rerankTop
+        val source = chipBarSource?.takeIf { it.input == insertString }
+        val segs = source?.segmentsByString.orEmpty()
+        val pick = UserHistoryStage.rewrite(insertString, listOf(rerankTop) + conversion.filter { it.string != rerankTop.string }) { c ->
+            segs[c.string].orEmpty()
+        } ?: return rerankTop
+        if (source != null && !segs.containsKey(pick.string) && pick.conversionSegments.isNotEmpty()) {
+            chipBarSource = ChipBarSource(
+                input = source.input,
+                conversion = source.conversion,
+                segmentsByString = withHistorySegments(source.segmentsByString, pick),
+                splitPatternByCandidateString = source.splitPatternByCandidateString,
+                editorLeftContext = source.editorLeftContext,
+            )
+        }
+        return pick
+    }
+
+    /** つなぎ目 2（チップの確定）: 最初に出したチップと確定したチップ。 */
+    private fun recordUserHistoryForChips(state: ChipBarState) {
+        val model = chipBarModel ?: return
+        val initial = try {
+            model.chipsOf(state.whole, state.whole.primary)
+        } catch (e: Exception) {
+            return
+        }
+        UserHistoryStage.consumeClearRequest(filesDir)
+        val learned = UserHistoryStage.learn(
+            state.reading,
+            initial.map { UserHistory.Seg(it.start, it.end, it.output) },
+            state.chips.map { UserHistory.Seg(it.start, it.end, it.output) },
+        )
+        if (learned) saveUserHistory()
+    }
+
+    /** つなぎ目 2（一覧・文節の確定）: 確定した文節と、その読みで最後に出した 1 位の区間。分からなければ既定の確定として扱う。 */
+    private fun recordUserHistoryForFragments(reading: String, fragments: List<Pair<String, String>>) {
+        if (reading.isEmpty() || fragments.isEmpty()) return
+        var pos = 0
+        val committed = fragments.map { (r, o) -> UserHistory.Seg(pos, pos + r.length, o).also { pos += r.length } }
+        if (pos != reading.length) return
+        val shown = historyShown?.takeIf { it.first == reading }?.second ?: committed
+        UserHistoryStage.consumeClearRequest(filesDir)
+        if (UserHistoryStage.learn(reading, shown, committed)) saveUserHistory()
+    }
+
+    private fun loadUserHistory() {
+        ioScope.launch {
+            try {
+                if (!UserHistoryStage.consumeClearRequest(filesDir)) {
+                    UserHistoryStage.loadFrom(File(filesDir, UserHistoryStage.FILE_NAME))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.w(e, "loading user history failed")
+            }
+        }
+    }
+
+    private fun saveUserHistory() {
+        ioScope.launch {
+            try {
+                UserHistoryStage.saveTo(File(filesDir, UserHistoryStage.FILE_NAME))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.w(e, "saving user history failed")
+            }
+        }
     }
 
     private fun loadLearnedBoundaries() {
@@ -15115,7 +15235,14 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         }
         val coreResult = coreResultDeferred.await()
         val resultFromUserDictionary = userDictionaryDeferred.await()
-        val resultFromLearnDictionary = learnDictionaryDeferred.await()
+        // 確定履歴の予測（つなぎ目 5）: 層が有効なら学習辞書の予測の代わりに、絞った履歴予測を 1 個だけ先頭へ。
+        val resultFromLearnDictionary = learnDictionaryDeferred.await().let { legacy ->
+            if (UserHistoryStage.enabled) {
+                if (isLearnDictionaryMode == true) listOfNotNull(UserHistoryStage.predictionCandidate(insertString)) else emptyList()
+            } else {
+                legacy
+            }
+        }
         val engineResult = coreResult.bunsetsuResult
         val engineCandidates = coreResult.candidates
         engineResult?.let {

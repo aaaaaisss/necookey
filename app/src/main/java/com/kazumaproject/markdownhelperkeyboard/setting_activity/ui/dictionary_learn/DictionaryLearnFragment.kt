@@ -452,6 +452,8 @@ class DictionaryLearnFragment : Fragment() {
         learnRepository.deleteAll()
         // "Delete all learning" also clears following-word (後続語) learning.
         nextWordRepository.deleteAll()
+        // ... and the conversion history post-stage (learning/history).
+        com.kazumaproject.markdownhelperkeyboard.learning.history.UserHistoryStage.requestClear(requireContext().filesDir)
     }
 
     override fun onDestroyView() {

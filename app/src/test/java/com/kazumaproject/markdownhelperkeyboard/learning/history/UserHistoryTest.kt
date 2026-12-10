@@ -1,0 +1,166 @@
+package com.kazumaproject.markdownhelperkeyboard.learning.history
+
+import com.kazumaproject.markdownhelperkeyboard.learning.history.UserHistory.Cand
+import com.kazumaproject.markdownhelperkeyboard.learning.history.UserHistory.Seg
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+class UserHistoryTest {
+    private val t0 = 1_700_000_000_000L
+    private val day = 86_400_000L
+
+    /** "よみ|よみ" と "表記|表記" から区間を作る。 */
+    private fun segs(readings: String, surfaces: String): List<Seg> {
+        val rs = readings.split('|')
+        val os = surfaces.split('|')
+        require(rs.size == os.size)
+        var p = 0
+        return rs.zip(os).map { (r, o) -> Seg(p, p + r.length, o).also { p += r.length } }
+    }
+
+    private fun cand(readings: String, surfaces: String) = Cand(surfaces.replace("|", ""), segs(readings, surfaces))
+
+    @Test
+    fun sameSentenceComesBackAfterOneCorrection() {
+        val h = UserHistory()
+        val shown = segs("ぜんたいには|もやが|かって|みえるし", "全体には|モヤが|買って|見えるし")
+        val committed = segs("ぜんたいには|もやが|かって|みえるし", "全体には|モヤが|かって|見えるし")
+        h.learn("ぜんたいにはもやがかってみえるし", shown, committed, t0)
+        val top = Cand("全体にはモヤが買って見えるし", shown)
+        val pick = h.rewrite("ぜんたいにはもやがかってみえるし", listOf(top), t0 + 10 * day)
+        assertEquals("全体にはモヤがかって見えるし", pick?.surface)
+    }
+
+    @Test
+    fun dialectChoiceDoesNotLeakIntoOtherSentences() {
+        // こんなん（方言）を直して覚えても、「それはこんなんです」「本買ってきた」は変えない（guards）。
+        val h = UserHistory()
+        h.learn(
+            "こんなんでたいちょうくずしたらおわる",
+            segs("こんなん|で|たいちょう|くずしたら|おわる", "困難|で|体調|崩したら|終わる"),
+            segs("こんなん|で|たいちょう|くずしたら|おわる", "こんなん|で|体調|崩したら|終わる"),
+            t0,
+        )
+        h.learn(
+            "しんどいわこんなん",
+            segs("しんどい|わ|こんなん", "しんどい|わ|困難"),
+            segs("しんどい|わ|こんなん", "しんどい|わ|こんなん"),
+            t0 + 1000,
+        )
+        val top = cand("それは|こんなん|です", "それは|困難|です")
+        val alt = cand("それは|こんなん|です", "それは|こんなん|です")
+        assertNull(h.rewrite("それはこんなんです", listOf(top, alt), t0 + 2 * day))
+        assertNull(h.rewrite("こんなん", listOf(cand("こんなん", "困難"), cand("こんなん", "こんなん")), t0 + 2 * day))
+    }
+
+    @Test
+    fun sameContextPromotesTheLearnedSurfaceEvenWhenTheSystemDoesNotOfferIt() {
+        val h = UserHistory()
+        h.learn(
+            "こうりょうさあるときに",
+            segs("こうりょう|さ|ある|ときに", "香料|差|ある|ときに"),
+            segs("こうりょう|さ|ある|ときに", "光量|差|ある|ときに"),
+            t0,
+        )
+        // 別の文、左右の文脈は違うが、読み 5 字以上で別の表記を確定したことが無い → 文脈なしで効く（候補に無くても差し込む）。
+        val top = cand("ちょっと|こうりょう|が", "ちょっと|香料|が")
+        val pick = h.rewrite("ちょっとこうりょうが", listOf(top), t0 + 3 * day)
+        assertEquals("ちょっと光量が", pick?.surface)
+    }
+
+    @Test
+    fun shortReadingsNeedContextAndKanaOnlyContextDoesNotCount() {
+        val h = UserHistory()
+        h.learn(
+            "そのしようで",
+            segs("その|しよう|で", "その|使用|で"),
+            segs("その|しよう|で", "その|仕様|で"),
+            t0,
+        )
+        // 「使用期限」: しよう は 3 字、30 分より後、片側の文脈も合わない → 変えない
+        val top = cand("しよう|きげん", "使用|期限")
+        assertNull(h.rewrite("しようきげん", listOf(top, cand("しよう|きげん", "仕様|期限")), t0 + day))
+        // 30 分以内（同じ話題の続き）なら文脈なしでも効く
+        assertEquals("仕様書", h.rewrite("しようしょ", listOf(cand("しよう|しょ", "使用|書")), t0 + 60_000)?.surface)
+    }
+
+    @Test
+    fun correctingALearnedChoiceForgetsIt() {
+        val h = UserHistory()
+        val r = "かがくのじっけん"
+        h.learn(r, segs("かがく|の|じっけん", "科学|の|実験"), segs("かがく|の|じっけん", "化学|の|実験"), t0)
+        val top = cand("かがく|の|じっけん", "科学|の|実験")
+        val shown = h.rewrite(r, listOf(top), t0 + 1000)
+        assertEquals("化学の実験", shown?.surface)
+        // 学習で出した 化学 を 科学 に直す → 化学 の項目と全文が消え、次は 科学
+        h.learn(r, shown!!.segs, segs("かがく|の|じっけん", "科学|の|実験"), t0 + 2000)
+        assertNull(h.rewrite(r, listOf(top, cand("かがく|の|じっけん", "化学|の|実験")), t0 + 3000))
+    }
+
+    @Test
+    fun symbolsAreLearnedOnlyAfterTwoPicks() {
+        val h = UserHistory()
+        val shown = segs("はーと", "ハート")
+        val heart = segs("はーと", "❤️")
+        h.learn("はーと", shown, heart, t0)
+        assertNull(h.rewrite("はーと", listOf(Cand("ハート", shown)), t0 + 1000))
+        h.learn("はーと", shown, heart, t0 + 2000)
+        assertEquals("❤️", h.rewrite("はーと", listOf(Cand("ハート", shown)), t0 + 3000)?.surface)
+    }
+
+    @Test
+    fun revertUndoesTheLastCommit() {
+        val h = UserHistory()
+        val r = "かがくのじっけん"
+        h.learn(r, segs("かがく|の|じっけん", "科学|の|実験"), segs("かがく|の|じっけん", "化学|の|実験"), t0)
+        h.revertLast()
+        assertNull(h.rewrite(r, listOf(cand("かがく|の|じっけん", "科学|の|実験")), t0 + 1000))
+        assertEquals(0, h.itemCount)
+        assertEquals(0, h.predictionCount)
+    }
+
+    @Test
+    fun serializeRoundTrip() {
+        val h = UserHistory()
+        h.learn("かがくのじっけん", segs("かがく|の|じっけん", "科学|の|実験"), segs("かがく|の|じっけん", "化学|の|実験"), t0)
+        val h2 = UserHistory()
+        h2.loadFrom(h.serialize())
+        assertEquals(h.serialize(), h2.serialize())
+        assertEquals("化学の実験", h2.rewrite("かがくのじっけん", listOf(cand("かがく|の|じっけん", "科学|の|実験")), t0 + day)?.surface)
+    }
+
+    @Test
+    fun predictionNeedsThreeCharsAndAUniqueContinuation() {
+        val h = UserHistory()
+        h.learn("おつかれさまです", segs("おつかれさまです", "お疲れ様です"), segs("おつかれさまです", "お疲れ様です"), t0)
+        assertNull(h.predict("おつ"))
+        assertEquals("おつかれさまです" to "お疲れ様です", h.predict("おつか"))
+        h.learn("おつかいいく", segs("おつかい|いく", "お使い|行く"), segs("おつかい|いく", "お使い|行く"), t0 + 1000)
+        // おつか → おつかれ… と おつかい… の 2 通り → 出さない。1 字進めば 1 通り。
+        assertNull(h.predict("おつか"))
+        assertNotNull(h.predict("おつかれ"))
+    }
+
+    @Test
+    fun ignoredPredictionsStopAfterThreeTimes() {
+        val h = UserHistory()
+        h.learn("ありがとう", segs("ありがとう", "ありがとう"), segs("ありがとう", "ありがとう"), t0)
+        repeat(3) {
+            assertNotNull(h.predict("ありが"))
+            h.predictionIgnored("ありがとう", "ありがとう")
+        }
+        assertNull(h.predict("ありが"))
+    }
+
+    @Test
+    fun lruCapacityDropsOldestItems() {
+        val h = UserHistory(itemCapacity = 8)
+        for (i in 0 until 10) {
+            val r = "かがく" + "あいうえおかきくけこ"[i]
+            h.learn(r, segs("かがく|" + r.last(), "科学|" + r.last()), segs("かがく|" + r.last(), "化学|" + r.last()), t0 + i)
+        }
+        assertEquals(8, h.itemCount)
+    }
+}
