@@ -136,6 +136,8 @@ object SumireLmGate {
         }
         if (numberGuard) keepLatticeNumber(pool, order)?.let { order = it }
         if (oddReadingGuard) avoidIntroducedOddReading(inputs.map { it.tokens }, inputs.map { it.readings }, order)?.let { order = it }
+        // 識別学習の並べ替え段（2026-12-10、[DiscRerank]）: 表が無ければ何もしない。歯止めが 1 位を替えた文には使わない。
+        DiscRerank.apply(pool.map { it.string }, inputs.map { it.tokens }, inputs.map { it.readings }, scores, order)?.let { order = it }
         debugSink?.invoke(pool, inputs, feats, scores, order)
         val margin = if (order.size > 1) scores[order[0]] - scores[order[1]] else null
         return Decision(top = pool[order[0]], margin = margin, ranked = order.map { pool[it] }, scores = order.map { scores[it] })

@@ -85,6 +85,15 @@ internal object ConversionKnobs {
                 com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.DependencyCue.weight = value.toDouble() / 100.0
                 System.getenv("NK_DEPCUE")?.takeIf { it.isNotBlank() }?.let { p -> java.io.File(p).inputStream().use { com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.DependencyCue.load(it) } }
             }
+            "disc" -> {
+                // disc=0 で切る、disc=<百分の一> でマージン。表は NK_DISC（dv.i8 と dv.tsv のある dir）。
+                val d = com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.DiscRerank
+                d.enabled = value != "0"
+                if (value != "0" && value != "1") d.margin = value.toDouble() / 100.0
+                System.getenv("NK_DISC")?.takeIf { it.isNotBlank() }?.let { p ->
+                    java.io.File(p, "dv.i8").inputStream().use { t -> java.io.File(p, "dv.tsv").inputStream().use { m -> d.load(t, m) } }
+                }
+            }
             "lms" -> DialectInflectionNodes.lmStemEnabled = value == "1"
             "tp" -> TsugihagiKanaRepair.position = value.toInt()
             "tc" -> TsugihagiKanaRepair.minWordCost = value.toInt()

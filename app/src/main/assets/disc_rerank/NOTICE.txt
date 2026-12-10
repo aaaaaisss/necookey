@@ -1,0 +1,9 @@
+dv.i8 / dv.tsv — 識別学習の並べ替え段の重み（2026-12-10）
+2^20 個の INT8 の重みだけを含む（素性の文字列は CRC32 でハッシュした位置としてだけ使い、表に文字列は無い）。コーパスの本文は含まない。
+数えた元（train 分割のみ）:
+- おーぷん2ちゃんねる対話コーパス https://github.com/1never/open2ch-dialogue-corpus （Apache-2.0 表示。投稿本文の権利は投稿者・おーぷん2ちゃんねる）
+- RealPersonaChat https://github.com/nu-dialogue/real-persona-chat （CC BY-SA 4.0）
+- Multi-Relational Multi-Party Chat Corpus https://github.com/nu-dialogue/multi-relational-multi-party-chat-corpus （CC BY-SA 4.0）
+- CPJD https://sites.google.com/site/shinnosuketakamichi/research-topics/cpjd_corpus （CC BY-SA 4.0）
+- CC-100 ja https://data.statmt.org/cc-100/ （Common Crawl 由来）
+形態素解析: UniDic-lite（fugashi）。
