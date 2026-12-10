@@ -51,12 +51,4 @@
         <item>@string/ng_word_match_mode_partial</item>
         <item>@string/ng_word_match_mode_exact</item>
     </string-array>
-    <string-array name="s9_mode_entries">
-        <item>迷った文節だけ S9（既定）</item>
-        <item>S9 の 1 位を先頭（従来）</item>
-    </string-array>
-    <string-array name="s9_mode_values" translatable="false">
-        <item>hybrid</item>
-        <item>top</item>
-    </string-array>
 </resources>

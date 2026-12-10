@@ -1,7 +1,5 @@
 package com.kazumaproject.markdownhelperkeyboard.converter.quality
 
-import com.kazumaproject.markdownhelperkeyboard.converter.hybrid.HybridChunkSelector
-import com.kazumaproject.markdownhelperkeyboard.converter.hybrid.ScoredPath
 import com.kazumaproject.markdownhelperkeyboard.converter.hybrid.ScreenPairSelector
 import com.kazumaproject.markdownhelperkeyboard.converter.TestEngineFactory
 import com.kazumaproject.markdownhelperkeyboard.converter.candidate.BunsetsuCandidateResult
@@ -121,21 +119,6 @@ class SumireNbestDumpTest {
         val outPool = File("$outPath.pool").bufferedWriter()
         val outLegacy = if (legacyOn) File("$outPath.legacy").bufferedWriter() else null
         val outRr = reranker?.let { File("$outPath.rerank").bufferedWriter() }
-        // 選び分けの段（HybridChunkSelector）: NK_S9_PATHS = S9 の上位経路の表（/workspace/work/ov/s9p_2.tsv の形:
-        // セット名 \t id \t 差 \t 上位の表記 \t cost|end:表記\u001fend:表記 ...）。セット名は出力先のディレクトリ名。
-        val setName = File(outPath).parentFile?.name.orEmpty()
-        val s9Paths: Map<String, List<ScoredPath>> = System.getenv("NK_S9_PATHS")?.takeIf { it.isNotBlank() }?.let { p ->
-            File(p).readLines().mapNotNull { l ->
-                val f = l.split('\t')
-                if (f.size < 5 || f[0] != setName) return@mapNotNull null
-                f[1] to f.drop(4).mapNotNull { col ->
-                    val cost = col.substringBefore('|').toDoubleOrNull() ?: return@mapNotNull null
-                    ScoredPath(cost, col.substringAfter('|').split('\u001F').map { w ->
-                        ScoredPath.Seg(w.substringBefore(':').toInt(), w.substringAfter(':'))
-                    })
-                }
-            }.toMap()
-        }.orEmpty()
         val screenOn = System.getenv("NK_SCREEN") == "1"
         // NK_FEAT=1: 並べ替えの特徴量（プール先頭＝ラティス 1 位と並べ替え後の上位 5）を .feat に（歯止め・手がかり表の評価用）
         val outFeat = if (reranker != null && System.getenv("NK_FEAT") == "1") File("$outPath.feat").bufferedWriter() else null
@@ -155,7 +138,8 @@ class SumireNbestDumpTest {
                 outFeat.newLine()
             }
         }
-        val outHy = if (reranker != null && System.getenv("NK_S9_PATHS") != null) File("$outPath.hybrid").bufferedWriter() else null
+        // NK_SCREEN=1: 画面文脈の同音の対の段（ScreenPairSelector）の後の 1 位を .hybrid に（id \t 表記 \t 替えた語）
+        val outHy = if (screenOn) File("$outPath.hybrid").bufferedWriter() else null
         var n = 0
         val t0 = System.nanoTime()
 
@@ -195,7 +179,7 @@ class SumireNbestDumpTest {
             dc.useNgram = ngramOn
             featId = id
             // NK_SCREEN=1: 列 6（c[5]）の文を画面の文（ユーザー補助が読んだもの）として、実機と同じ ScreenContextStore → ContextLexicon で
-            // ラティスに入れ、並べ替えの守り（isContextWord）と選び分けの守り（protect）にも渡す（2026-12-08、eval/sets/screen1208.tsv）。
+            // ラティスに入れ、並べ替えの守り（isContextWord）と同音の対の段にも渡す（2026-12-08、eval/sets/screen1208.tsv）。
             var ctxWord: ((String) -> Boolean)? = null
             var ctxLex: ContextLexicon? = null
             if (screenOn) {
@@ -229,53 +213,26 @@ class SumireNbestDumpTest {
                 val d = SumireLmGate.rerank(reranker, reading, leftContext, poolRes.candidates, { cand -> segPool[cand.string].orEmpty() }, isContextWord = ctxWord)
                 if (d != null) write(outRr!!, id, reading, d.ranked, segPool, SumireLmGate.POOL_SIZE) { r -> "%.4f".format(d.scores.getOrElse(r) { Double.NaN }) }
                 else write(outRr!!, id, reading, poolRes.candidates, segPool, SumireLmGate.POOL_SIZE)
-                // 選び分けの段（実機と同じく、並べ替えが走り学習/ユーザー辞書で守られていないときだけ）
+                // 画面文脈の同音の対の段（実機と同じく、並べ替えが走り学習/ユーザー辞書で守られていないときだけ）
                 if (outHy != null) {
-                    val paths = s9Paths[id]
-                    val lat = devTop
-                    val top = if (d != null && paths != null && lat != null && d.top.string != lat.string &&
-                        S9AcceptsReading(reading) && HybridChunkSelector.agreesWithLattice(lat.string, paths, rerankTop = d.top.string)
-                    ) lat else d?.top
-                    val merged = if (top != null && paths != null && S9AcceptsReading(reading)) {
-                        val seen = HashSet<String>()
-                        val poolEntries = poolRes.candidates.asSequence()
-                            .filter { it.length.toInt() == reading.length && seen.add(it.string) }
-                            .take(SumireLmGate.POOL_SIZE)
-                            .mapNotNull { c -> segPool[c.string].orEmpty().ifEmpty { c.conversionSegments }.takeIf { it.isNotEmpty() }?.let { HybridChunkSelector.PoolEntry(c.score, it) } }
-                            .toList()
-                        HybridChunkSelector.select(reading, segPool[top.string].orEmpty().ifEmpty { segDev[top.string].orEmpty() }.ifEmpty { top.conversionSegments }, poolEntries, paths, 2000.0, protect = ctxWord)
-                    } else null
-                    var fin = merged?.string ?: top?.string ?: poolRes.candidates.firstOrNull { it.length.toInt() == reading.length }?.string.orEmpty()
-                    var note = merged?.replaced?.joinToString(" ") { "${it.classical}/${it.other}" }.orEmpty()
-                    val finSegs = merged?.segments ?: top?.let { t -> segPool[t.string].orEmpty().ifEmpty { segDev[t.string].orEmpty() }.ifEmpty { t.conversionSegments } }
-                    var curSegs = finSegs
-                    screenPair(ctxLex, paths, fin, finSegs, poolRes.candidates, segPool, reading)?.let { fin = it.string; curSegs = it.segments; note += " scr:" + it.replaced.joinToString(" ") { r -> "${r.from}/${r.to}" } }
-                    kanaRestore(paths, curSegs, poolRes.candidates, segPool, reading)?.let { fin = it.string; note += " tsg:" + it.replaced.joinToString(" ") { r -> r.other } }
+                    val top = d?.top
+                    var fin = top?.string ?: poolRes.candidates.firstOrNull { it.length.toInt() == reading.length }?.string.orEmpty()
+                    var note = ""
+                    val finSegs = top?.let { t -> segPool[t.string].orEmpty().ifEmpty { segDev[t.string].orEmpty() }.ifEmpty { t.conversionSegments } }
+                    screenPair(ctxLex, fin, finSegs, poolRes.candidates, segPool, reading)?.let { fin = it.string; note = "scr:" + it.replaced.joinToString(" ") { r -> "${r.from}/${r.to}" } }
                     outHy.write(listOf(id, fin, note).joinToString("\t")); outHy.newLine()
                 }
             }
-            // 3b) 並べ替えをしない長い読み（33 字以上）: 古典の 1 位（実機上段の先頭）のまま文節ごとの選び分けだけ（実機と同じ）
+            // 3b) 並べ替えをしない長い読み（33 字以上）: 古典の 1 位（実機上段の先頭）のまま同音の対の段だけ（実機と同じ）
             if (outHy != null && poolRes != null && reading.length > NecookeyCandidateBarConfig.DEFAULT.maxRerankInputLength) {
                 val lat = devTop
-                val paths = s9Paths[id]
                 val first = poolRes.candidates.firstOrNull { it.length.toInt() == reading.length }
                 val protectedTop = first == null || first.type == com.kazumaproject.markdownhelperkeyboard.converter.candidate.CANDIDATE_TYPE_USER_DICTIONARY ||
                     first.type == com.kazumaproject.markdownhelperkeyboard.converter.candidate.CANDIDATE_TYPE_LEARNED_DICTIONARY
-                val merged = if (lat != null && paths != null && !protectedTop && S9AcceptsReading(reading)) {
-                    val seen = HashSet<String>()
-                    val poolEntries = poolRes.candidates.asSequence()
-                        .filter { it.length.toInt() == reading.length && seen.add(it.string) }
-                        .take(SumireLmGate.POOL_SIZE)
-                        .mapNotNull { c -> segPool[c.string].orEmpty().ifEmpty { c.conversionSegments }.takeIf { it.isNotEmpty() }?.let { HybridChunkSelector.PoolEntry(c.score, it) } }
-                        .toList()
-                    HybridChunkSelector.select(reading, segPool[lat.string].orEmpty().ifEmpty { segDev[lat.string].orEmpty() }.ifEmpty { lat.conversionSegments }, poolEntries, paths, 2000.0, protect = ctxWord)
-                } else null
-                var fin = merged?.string ?: lat?.string.orEmpty()
-                var note = merged?.replaced?.joinToString(" ") { "${it.classical}/${it.other}" }.orEmpty()
-                val finSegs = merged?.segments ?: lat?.let { t -> segPool[t.string].orEmpty().ifEmpty { segDev[t.string].orEmpty() }.ifEmpty { t.conversionSegments } }
-                var curSegs = finSegs
-                if (!protectedTop) screenPair(ctxLex, paths, fin, finSegs, poolRes.candidates, segPool, reading)?.let { fin = it.string; curSegs = it.segments; note += " scr:" + it.replaced.joinToString(" ") { r -> "${r.from}/${r.to}" } }
-                if (!protectedTop) kanaRestore(paths, curSegs, poolRes.candidates, segPool, reading)?.let { fin = it.string; note += " tsg:" + it.replaced.joinToString(" ") { r -> r.other } }
+                var fin = lat?.string.orEmpty()
+                var note = ""
+                val finSegs = lat?.let { t -> segPool[t.string].orEmpty().ifEmpty { segDev[t.string].orEmpty() }.ifEmpty { t.conversionSegments } }
+                if (!protectedTop) screenPair(ctxLex, fin, finSegs, poolRes.candidates, segPool, reading)?.let { fin = it.string; note = "scr:" + it.replaced.joinToString(" ") { r -> "${r.from}/${r.to}" } }
                 outHy.write(listOf(id, fin, note).joinToString("\t")); outHy.newLine()
             }
             // 4) 旧ハーネス相当
@@ -310,14 +267,13 @@ class SumireNbestDumpTest {
 /** 実機の IMEService.screenPairMerge と同じ（学習辞書なし）。 */
 internal fun screenPair(
     lex: ContextLexicon?,
-    paths: List<ScoredPath>?,
     fin: String,
     finSegs: List<CandidateConversionSegment>?,
     poolCands: List<Candidate>,
     segPool: Map<String, List<CandidateConversionSegment>>,
     reading: String,
 ): ScreenPairSelector.Result? {
-    if (lex == null || paths.isNullOrEmpty() || finSegs.isNullOrEmpty() || !S9AcceptsReading(reading)) return null
+    if (lex == null || finSegs.isNullOrEmpty() || !screenPairEligible(reading)) return null
     val seen = HashSet<String>()
     var topCost: Int? = null
     val pool = poolCands.asSequence()
@@ -325,29 +281,14 @@ internal fun screenPair(
         .take(SumireLmGate.POOL_SIZE)
         .mapNotNull { c ->
             if (c.string == fin) topCost = c.score
-            segPool[c.string].orEmpty().ifEmpty { c.conversionSegments }.takeIf { it.isNotEmpty() }?.let { HybridChunkSelector.PoolEntry(c.score, it) }
+            segPool[c.string].orEmpty().ifEmpty { c.conversionSegments }.takeIf { it.isNotEmpty() }?.let { ScreenPairSelector.PoolEntry(c.score, it) }
         }.toList()
-    return ScreenPairSelector.select(finSegs, topCost, pool, { t, prev -> lex.pairToken(t, prev) }, paths)
+    return ScreenPairSelector.select(finSegs, topCost, pool, { t, prev -> lex.pairToken(t, prev) })
 }
 
-/** 実機の IMEService.kanaRepairRestore と同じ。 */
-internal fun kanaRestore(
-    paths: List<ScoredPath>?,
-    finSegs: List<CandidateConversionSegment>?,
-    poolCands: List<Candidate>,
-    segPool: Map<String, List<CandidateConversionSegment>>,
-    reading: String,
-): HybridChunkSelector.Result? {
-    if (paths.isNullOrEmpty() || finSegs.isNullOrEmpty() || !S9AcceptsReading(reading)) return null
-    val lat = poolCands.firstOrNull { it.length.toInt() == reading.length } ?: return null
-    val latSegs = segPool[lat.string].orEmpty().ifEmpty { lat.conversionSegments }
-    if (latSegs.isEmpty()) return null
-    return HybridChunkSelector.restoreKanaRepair(reading, finSegs, latSegs, paths)
-}
-
-/** S9Engine.acceptsReading と同じ（かなと 、。！？「」・ だけ、60 字以下）。テストは Android の S9Engine を読み込まない。 */
-internal fun S9AcceptsReading(reading: String): Boolean {
-    if (reading.isEmpty() || reading.length > 60) return false
+/** 同音の対の段の対象の読み（2 字以上、かなと 、。！？「」・ だけ。実機の isHybridEligible に近い）。 */
+internal fun screenPairEligible(reading: String): Boolean {
+    if (reading.length < 2) return false
     var kana = 0
     for (c in reading) {
         when {

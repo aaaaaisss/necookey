@@ -3,9 +3,9 @@ package com.kazumaproject.markdownhelperkeyboard.converter.hybrid
 import com.kazumaproject.markdownhelperkeyboard.converter.candidate.CandidateConversionSegment
 
 /**
- * 古典の 1 位の語のうち、生きている学習の行（読み・表記とも同じ）に当たる語の区間（選び分けで替えない、[HybridChunkSelector] の
- * protectSpan 用）。学習は文節単位（きかいを → 機械を）で入るが、古典の経路は語（機械|を）で持つことがあるので、続いた語の並び
- * （最大 [maxWords] 語）が学習の行に当たれば、その語を全部守る（2026-12-08、直しても S9 が 機会 に戻す穴）。
+ * 古典の 1 位の語のうち、生きている学習の行（読み・表記とも同じ）に当たる語の区間（画面文脈の同音の対の段で替えない、
+ * [ScreenPairSelector] の protect 用）。学習は文節単位（きかいを → 機械を）で入るが、古典の経路は語（機械|を）で持つことがあるので、続いた語の並び
+ * （最大 [maxWords] 語）が学習の行に当たれば、その語を全部守る（2026-12-08、直しても後段が 機会 に戻す穴）。
  * [isLearned] は読みと表記で生きている学習の行があるか（呼び出し側で引く。同じ読みを何度も引かないようにキャッシュしてよい）。
  */
 object LearnedSpanMatcher {

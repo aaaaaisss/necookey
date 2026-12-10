@@ -6,12 +6,12 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
-/** 選び分け（S9）で替えた文節のチップは、替える前の表記を候補の 2 番目に必ず持つ（2026-12-08）。 */
+/** 後段（画面文脈の同音の対）で替えた文節のチップは、替える前の表記を候補の 2 番目に必ず持つ（2026-12-08）。 */
 class ChipClassicalSurfaceTest {
 
     private fun seg(s: Int, e: Int, o: String) = CandidateConversionSegment(inputStart = s, inputEnd = e, output = o)
 
-    // このきかいを（この|機会|を ← S9 が替えた、替える前は この|機械|を）
+    // このきかいを（この|機会|を ← 後段が替えた、替える前は この|機械|を）
     private val reading = "このきかいを"
     private val hybridSegs = listOf(seg(0, 2, "この"), seg(2, 5, "機会"), seg(5, 6, "を"))
     private val classicSegs = listOf(seg(0, 2, "この"), seg(2, 5, "機械"), seg(5, 6, "を"))

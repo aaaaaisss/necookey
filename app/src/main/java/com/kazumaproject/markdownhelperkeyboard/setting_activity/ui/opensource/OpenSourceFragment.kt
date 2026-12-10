@@ -21,7 +21,6 @@ import com.kazumaproject.markdownhelperkeyboard.databinding.FragmentOpenSourceBi
 import com.kazumaproject.markdownhelperkeyboard.setting_activity.other.LicenseDialogLicense
 import com.kazumaproject.markdownhelperkeyboard.setting_activity.other.MozcLicense
 import com.kazumaproject.markdownhelperkeyboard.setting_activity.other.NeologdLicense
-import com.kazumaproject.markdownhelperkeyboard.setting_activity.other.ShuntorgeLicense
 import com.kazumaproject.markdownhelperkeyboard.setting_activity.other.WikiLicense
 import com.kazumaproject.markdownhelperkeyboard.setting_activity.other.WikiTextLicense
 import com.kazumaproject.markdownhelperkeyboard.setting_activity.ui.setting.SettingsListCardDecoration
@@ -223,30 +222,6 @@ class OpenSourceFragment : Fragment() {
                     )
                 )
             }
-        }
-
-        entries += LicenseEntry("shuntelligence S9（変換モデル・推論エンジン）") {
-            showLicenseDialog(
-                title = "MIT License",
-                notice = Notice(
-                    "shuntelligence S9（shunti IME）",
-                    "https://github.com/shuntilettuce/Japanese-IME-for-HarmonyOS-next",
-                    "Copyright (c) 2026 shuntilettuce",
-                    MITLicense()
-                )
-            )
-        }
-
-        entries += LicenseEntry("shuntorge（S9 の辞書）: CC BY-SA 4.0") {
-            showLicenseDialog(
-                title = "shuntorge: CC BY-SA 4.0",
-                notice = Notice(
-                    "shuntorge（kkc_lex.bin）",
-                    "https://github.com/shuntilettuce/Japanese-IME-for-HarmonyOS-next/blob/main/DATA_SOURCES.md",
-                    "shuntilettuce; Wikipedia contributors, Japanese Wikipedia; Electronic Dictionary Research and Development Group (JMdict/EDICT)",
-                    ShuntorgeLicense()
-                )
-            )
         }
 
         return entries

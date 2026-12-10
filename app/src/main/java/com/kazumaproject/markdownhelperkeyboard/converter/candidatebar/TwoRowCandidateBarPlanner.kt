@@ -11,7 +11,7 @@ data class TwoRowCandidateBar(
     /** Bottom row: prediction candidates not already shown in the top row. */
     val predictions: List<Candidate>,
     /**
-     * The pre-chunk-selection primary when it was shown right after the override (the S9 chunk selection changed the
+     * The pre-chunk-selection primary when it was shown right after the override (the screen-pair stage changed the
      * primary). The chip bar keeps its spelling as the 2nd candidate of the chips the selection changed (2026-12-08).
      */
     val fallback: Candidate? = null,
@@ -46,7 +46,7 @@ object TwoRowCandidateBarPlanner {
         config: NecookeyCandidateBarConfig = NecookeyCandidateBarConfig.DEFAULT,
         isActionCandidate: (Candidate) -> Boolean = { false },
         /**
-         * The primary the override was built from, when a later stage (the S9 chunk selection) changed it. Shown right
+         * The primary the override was built from, when a later stage (the screen-pair stage) changed it. Shown right
          * after the override so the user can undo that stage with one tap (2026-12-08).
          */
         primaryFallback: Candidate? = null,

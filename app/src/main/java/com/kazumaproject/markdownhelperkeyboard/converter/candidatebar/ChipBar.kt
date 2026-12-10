@@ -31,7 +31,7 @@ data class ChipConversion(
     val paths: List<ChipPath>,
     val partials: List<ChipWord> = emptyList(),
     /**
-     * 選び分け（S9）で替える前の 1 位の経路（替えていなければ null）。替えた文節のチップでは、この経路の同じ範囲の
+     * 画面文脈の同音の対の段で替える前の 1 位の経路（替えていなければ null）。替えた文節のチップでは、この経路の同じ範囲の
      * 表記を候補の 2 番目に必ず置く（古典の表記に 1 タップで戻せる。2026-12-08）。
      */
     val classical: ChipPath? = null,
