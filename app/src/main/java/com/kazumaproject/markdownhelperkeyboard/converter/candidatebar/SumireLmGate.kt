@@ -1,5 +1,6 @@
 package com.kazumaproject.markdownhelperkeyboard.converter.candidatebar
 
+import com.kazumaproject.markdownhelperkeyboard.converter.candidate.ExactInputCandidatePromotionPolicy
 import com.kazumaproject.markdownhelperkeyboard.converter.candidate.CANDIDATE_TYPE_LEARNED_DICTIONARY
 import com.kazumaproject.markdownhelperkeyboard.converter.candidate.CANDIDATE_TYPE_USER_DICTIONARY
 
@@ -70,6 +71,9 @@ object SumireLmGate {
         // ユーザー辞書・学習辞書の語を含む経路が先頭なら守る（学習はラティスの中で効くので、学習した文は Sumire 自身の
         // 1 位になる。ここで差し替えると、直した変換が次も LM の好みに戻されて学習が効かない）。
         if (pool.isEmpty() || pool[0].type == CANDIDATE_TYPE_USER_DICTIONARY || pool[0].type == CANDIDATE_TYPE_LEARNED_DICTIONARY) return null
+        // 入力そのもの（はい 等、ExactInputCandidatePromotionPolicy の対象）が先頭なら並べ替えない。本家 #1442 は左文脈で
+        // はい→肺 に替わるのを、並べ替えの後に先頭へ戻して防いだ。ここでは並べ替え自体をしない。
+        if (pool[0].string == input && ExactInputCandidatePromotionPolicy.isPromotedInput(input)) return null
         val inputs = pool.mapIndexed { rank, c ->
             val segs = segmentsOf(c)
             SumireLmReranker.Input(

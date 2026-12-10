@@ -73,11 +73,13 @@ internal class ExactInputCandidatePromoter(
 }
 
 internal object ExactInputCandidatePromotionPolicy {
-    private val promoter = ExactInputCandidatePromoter(
+    private val promotedInputs: Set<String> =
         hashSetOf(
             "ての",
             "か？",
             "なにこれ？",
+            // 本家 #1442: はい は 肺 より前（入力全体が はい のときだけ。肺がん・入る には効かない）
+            "はい",
             "え",
             "き",
             "く",
@@ -112,8 +114,12 @@ internal object ExactInputCandidatePromotionPolicy {
             "ぼ",
             "ぴ",
             "ぷ",
-        ),
-    )
+        )
+
+    private val promoter = ExactInputCandidatePromoter(promotedInputs)
+
+    /** 入力そのものを先頭に出す対象の入力か（並べ替え [SumireLmGate] も、これが先頭ならそのままにする）。 */
+    fun isPromotedInput(input: String): Boolean = input in promotedInputs
 
     fun promote(
         input: String,

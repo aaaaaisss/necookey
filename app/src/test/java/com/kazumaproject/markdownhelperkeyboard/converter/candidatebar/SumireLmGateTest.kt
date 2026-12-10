@@ -216,4 +216,13 @@ class SumireLmGateTest {
         val pool2 = listOf(c("この機会は", 5, 3000), c("この機械は", 5, 3100))
         assertNull(SumireLmGate.keepLatticeNumber(pool2, listOf(1, 0)))
     }
+
+    @Test
+    fun promotedExactInputTopIsKept() {
+        // 本家 #1442: はい が先頭なら、左文脈があっても 肺 に替えない。対象外の入力（はいる）は従来どおり。
+        val reranker = SumireLmReranker.load(syntheticTables())!!
+        assertNull(SumireLmGate.rerank(reranker, "はい", "あと、", listOf(c("はい", 2, 3000), c("肺", 2, 1000)), { emptyList() }))
+        val d = SumireLmGate.rerank(reranker, "はいる", "", listOf(c("はいる", 3, 3000), c("入る", 3, 1000)), { emptyList() })!!
+        assertEquals("入る", d.top.string)
+    }
 }
