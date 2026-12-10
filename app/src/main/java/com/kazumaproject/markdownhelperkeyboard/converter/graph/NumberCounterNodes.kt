@@ -219,7 +219,33 @@ internal object NumberCounterNodes {
                 }
             }
         }
+        addDegreeMinute(out, str, i, existing, ends)
         return out
+    }
+
+    /**
+     * 体温・角度の「N度M分」を 1 語で（2026-12-10 訂正ログ: くどろくぶ → くど6部、くどいちぶ → くど一部）。
+     * 数＋ど＋1 桁の数＋ぶ で、ぶ の後ろが終わりか助詞・記号（[FOLLOW_OK]）のときだけ。M の読み よ（よぶ = 呼ぶ）は使わない。
+     * いちぶ・ごぶ（一部・五分）は単独なら慣用で作らないが、N度 の直後なら分。くど＋いちぶ は くどい が先まで続いても 1 語なので作れる。
+     */
+    private fun addDegreeMinute(out: MutableList<Made>, str: String, i: Int, existing: List<Node>, ends: Set<Int>) {
+        for (numEnd in i + 1..minOf(str.length - 3, i + MAX_NUMERAL_LEN)) {
+            if (str[numEnd] != 'ど') continue
+            val n1 = str.substring(i, numEnd)
+            val v1 = parseNumeral(n1) ?: continue
+            val allowed = SHORT_NUMERAL_COUNTERS[n1]
+            if (allowed != null && "ど" !in allowed) continue
+            if (n1 + "ど" in IDIOMS) continue
+            val m0 = numEnd + 1
+            for ((n2, v2) in SINGLE) {
+                if (v2 !in 1L..9L || n2 == "よ" || n2.endsWith("っ") || !str.startsWith(n2 + "ぶ", m0)) continue
+                val end = m0 + n2.length + 1
+                if (end < str.length && str[end] !in FOLLOW_OK) continue
+                val k1 = NumberReadingNodes.toKanji(v1)
+                val k2 = NumberReadingNodes.toKanji(v2)
+                addCounted(out, str, i, end, "${v1}度${v2}分", "${k1}度${k2}分", existing, ends + end)
+            }
+        }
     }
 
     /** str[i..) から始まる、かなの数＋助数詞・和語のつ・日数＋前後 の終わりの位置（作れるかどうかの下見）。 */
