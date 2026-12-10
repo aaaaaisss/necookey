@@ -14,6 +14,9 @@ internal object SupplementLexicon {
     private const val NOUN: Short = 1851 // 名詞,一般
     private const val SAHEN: Short = 1841 // 名詞,サ変接続
     private const val ADVERB: Short = 12 // 副詞,一般
+    private const val ORG: Short = 1929 // 名詞,固有名詞,組織
+    private const val KEIDOU: Short = 1931 // 名詞,形容動詞語幹
+    private const val GODAN_TA_CONN: Short = 841 // 動詞,自立,五段動詞,連用タ接続
 
     /** 足す語（辞書に無いか、あっても経路に乗らない語）。 */
     val ENTRIES: List<Entry> = listOf(
@@ -24,6 +27,24 @@ internal object SupplementLexicon {
         Entry("でこーでぃんぐ", "デコーディング", SAHEN, SAHEN, 4500),
         // 一から（最初から）の副詞。算用数字（ユーザー方針）。位置から・市から に負けていた
         Entry("いちから", "1から", ADVERB, ADVERB, 3000, arabic = true),
+        // --- 2026-12-10 absent-1210: 正解が N-best（50）に一度も出なかった語（語が辞書に無い・読みが無い）---
+        // クレカ（クレジットカードの略）: 辞書に無く 呉か・暮か・呉家 になっていた
+        Entry("くれか", "クレカ", NOUN, NOUN, 5000),
+        // 進研（ベネッセの 進研模試・進研ゼミ）: 辞書には人名（姓）の 進研 しか無く 一般の変換に出なかった。
+        // 単独は 親権（5319）・真剣（3308）より高く、複合語は 1 語で置く
+        Entry("しんけん", "進研", ORG, ORG, 5600),
+        Entry("しんけんもし", "進研模試", NOUN, NOUN, 5000),
+        Entry("しんけんぜみ", "進研ゼミ", ORG, ORG, 5000),
+        // 明部（写真・画像の明るい部分、暗部 の対）: 辞書の めいぶ は メイブ（7921）だけ
+        Entry("めいぶ", "明部", NOUN, NOUN, 6200),
+        // チャリ（自転車の口語）・ガチ（本気の口語、ガチで・ガチな）: 辞書はひらがなの ちゃり と 接尾 がち だけ
+        Entry("ちゃり", "チャリ", NOUN, NOUN, 6000),
+        Entry("がち", "ガチ", KEIDOU, KEIDOU, 5000),
+        // だいじょぶ（大丈夫 の口語）: 辞書はカタカナの ダイジョブ だけで、ひらがなの だいじょぶ が候補に無かった
+        Entry("だいじょぶ", "だいじょぶ", KEIDOU, KEIDOU, 6000),
+        // 怒っ（五段 連用タ接続）: 怒る の活用形のうち おこっ だけが無く 怒った・怒って・怒ってる が一度も候補に出なかった
+        // （2026-11-19 fix-1118 T5 から移植）。起こっ（2775）より少し高く、文脈のない おこった は 起こった のまま
+        Entry("おこっ", "怒っ", GODAN_TA_CONN, GODAN_TA_CONN, 2800),
     )
 
     private val BY_FIRST: Map<Char, List<Entry>> = ENTRIES.groupBy { it.yomi[0] }

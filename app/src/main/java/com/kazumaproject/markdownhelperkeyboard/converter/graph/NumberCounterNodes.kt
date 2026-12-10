@@ -27,6 +27,9 @@ internal object NumberCounterNodes {
     /** 左 = 数詞（名詞,数,漢数字）、右 = 助数詞（名詞,接尾,助数詞）。 */
     const val NUMBER_ID: Short = 2046
     const val COUNTER_ID: Short = 2011
+    /** 名詞,固有名詞,人名,名 / 姓。 */
+    private const val PERSON_MEI: Short = 1922
+    private const val PERSON_SEI: Short = 1923
     /** 読み「数＋助数詞」の合成ノードの語コスト（算用数字）。漢数字はこれに [KANJI_EXTRA_COST]。 */
     const val BASE_COST = 2000
     const val KANJI_EXTRA_COST = 600
@@ -91,6 +94,8 @@ internal object NumberCounterNodes {
         "さい" to listOf("歳", "才"),
         "えん" to listOf("円"),
         "ばい" to listOf("倍"),
+        // 羽（鳥）・話（回）: にわにわとり → 2羽鶏。同じ読みの 庭・二輪 などは数でない語として [NON_NUMERIC_MARGIN] で先に残る
+        "わ" to listOf("羽", "話"),
         "さつ" to listOf("冊"),
         "ひき" to listOf("匹"), "びき" to listOf("匹"), "ぴき" to listOf("匹"),
         "とう" to listOf("頭", "等"),
@@ -217,9 +222,35 @@ internal object NumberCounterNodes {
                 surfaces.forEachIndexed { k, s ->
                     addCounted(out, str, i, end, value.toString() + s, kanjiNum + s, existing, ends, extra = k * KANJI_EXTRA_COST, synthExtra = shortExtra)
                 }
+                // 度＋分（体温・気温の小数、くどろくぶ = 9度6分）と 時＋分（ごじななふん = 5時7分）は 2 つの数をまとめて 1 語にする
+                PAIRED_MINOR[reading]?.let { minor -> addPaired(out, str, end, i, value, s0 = surfaces[0], minor = minor) }
             }
         }
         return out
+    }
+
+    /** 2 つ目の数を伴う助数詞: 前の助数詞の読み → (後の助数詞の読み → 後の数の上限)。表記はどちらも 分。 */
+    private val PAIRED_MINOR: Map<String, Map<String, Long>> = mapOf(
+        "ど" to mapOf("ぶ" to 9L),
+        "じ" to mapOf("ふん" to 59L, "ぷん" to 59L),
+    )
+
+    /**
+     * 「数＋度＋数＋分（ぶ）」「数＋時＋数＋分（ふん/ぷん）」を 1 語（9度6分・5時7分、次点に漢数字）にする。
+     * 1 語ずつだと 九度・六分 の間で くど（諄い）・誤字・二部 などの数でない語に割り込まれ、正解の並びが N-best に出なかった
+     * （2026-12-10 監査: くどろくぶ → くど六分、さんじゅうはちどにぶ → 三十八度二部、ごじななふん → 誤字七分）。
+     * 後の数は 1..[minor] の値（度の後の ぶ は 1 桁 = 小数第 1 位）。読みが数でなければ作らない。
+     */
+    private fun addPaired(out: MutableList<Made>, str: String, start: Int, i: Int, major: Long, s0: String, minor: Map<String, Long>) {
+        for (numEnd in start + 1..minOf(str.length - 1, start + MAX_NUMERAL_LEN)) {
+            val v = parseNumeral(str.substring(start, numEnd)) ?: continue
+            for ((reading, max) in minor) {
+                if (v < 1 || v > max || !str.startsWith(reading, numEnd)) continue
+                val end = numEnd + reading.length
+                out += Made(end, "${major}${s0}${v}分", BASE_COST, NUMBER_ID, COUNTER_ID)
+                out += Made(end, NumberReadingNodes.toKanji(major) + s0 + NumberReadingNodes.toKanji(v) + "分", BASE_COST + KANJI_EXTRA_COST, NUMBER_ID, COUNTER_ID)
+            }
+        }
     }
 
     /** str[i..) から始まる、かなの数＋助数詞・和語のつ・日数＋前後 の終わりの位置（作れるかどうかの下見）。 */
@@ -264,7 +295,10 @@ internal object NumberCounterNodes {
         // ただし辞書が数詞で始まる語として持つ「この数＋助数詞＋…」の語（三年ぶり・三人組・一回戦: 左 ID が数詞、表記が漢数字の形で始まる）は
         // 数の語なので止めず、その語の算用数字の双子（3年ぶり、同じ品詞・コスト − 1）も置く。
         // （止めていたため さんねんぶり では 3年 が作られず 三年ぶり だけが残っていた。六本木・百人一首 は左 ID が数詞でないので対象外）
-        val longer = existing.filter { it.len > len && it.candidateSource == CandidateSource.SYSTEM && (i + it.len) !in ends }
+        // 人名（姓・名）の長い語（余島・与島 ← よじま）は止めない（よじまえ → 4時前 が作られず 四時前 だけになっていた、2026-12-10）
+        val longer = existing.filter {
+            it.len > len && it.candidateSource == CandidateSource.SYSTEM && (i + it.len) !in ends && it.l != PERSON_SEI && it.l != PERSON_MEI
+        }
         val numericCompounds = longer.filter { it.l == NUMBER_ID && it.tango.length > kanji.length && it.tango.startsWith(kanji) }
         for (w in numericCompounds) {
             out += Made(i + w.len, arabic + w.tango.substring(kanji.length), w.score - 1 + extra, w.l, w.r)

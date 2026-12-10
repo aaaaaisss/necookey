@@ -33,6 +33,14 @@ internal object DialectInflectionNodes {
     @JvmStatic
     var plainNegativeEnabled: Boolean = true
 
+    /**
+     * サ変 せ（未然ヌ接続、語コスト 0）に付けた語尾の追加コスト。せ＋ん（2763）＋と の経路より安くしすぎると
+     * せんといけん が せんと＋意見 に割れる（ラティス LM が語幹 せ で引くため）。
+     */
+    @Volatile
+    @JvmStatic
+    var nuExtraCost: Int = 1500
+
     /** 語尾 1 つあたりの追加コスト（語幹の語コストに足す）。 */
     @Volatile
     @JvmStatic
@@ -54,6 +62,7 @@ internal object DialectInflectionNodes {
     const val RENYOU = 2  // 連用形: 待ち・食べ・し・き
     const val TE_STEM = 4 // て/で が付く形: 連用タ接続（待っ・運ん・書い）＋一段/サ変/カ変の連用形
     const val MIZEN_U = 8 // 未然ウ接続: 行こ・入ろ・食べよ・しよ・こよ（う が付く形）
+    const val MIZEN_NU = 16 // 未然ヌ接続: せ（せん・せず・せぬ の せ。否定の ん が付くサ変の形）
 
     // 動詞,自立 の 未然形 / 連用形 / 連用タ接続（＋一段・サ変・カ変の連用形）の左 ID（id.def から生成）
     private val MIZEN_IDS = intArrayOf(
@@ -73,6 +82,8 @@ internal object DialectInflectionNodes {
         592, 593, 611, 612, 623, 634, 687, 688, 689, 690, 691, 692, 693, 714, 724, 732, 740, 767, 768, 769, 770, 792,
         800, 817, 818, 819, 820, 838,
     )
+    // 動詞,自立 の 未然ヌ接続（サ変・スル せ 635）。否定 ん の付く形なので 否定＋と・否定過去 の語尾だけを付ける
+    private val MIZEN_NU_IDS = intArrayOf(635)
     private const val VERB_FIRST = 577
     private const val VERB_LAST = 856
 
@@ -81,6 +92,7 @@ internal object DialectInflectionNodes {
         for (id in RENYOU_IDS) a[id - VERB_FIRST] = (a[id - VERB_FIRST].toInt() or RENYOU).toByte()
         for (id in TE_IDS) a[id - VERB_FIRST] = (a[id - VERB_FIRST].toInt() or TE_STEM).toByte()
         for (id in MIZEN_U_IDS) a[id - VERB_FIRST] = (a[id - VERB_FIRST].toInt() or MIZEN_U).toByte()
+        for (id in MIZEN_NU_IDS) a[id - VERB_FIRST] = (a[id - VERB_FIRST].toInt() or MIZEN_NU).toByte()
     }
 
     /**
@@ -100,7 +112,9 @@ internal object DialectInflectionNodes {
 
     val SUFFIXES: List<Suffix> = buildList {
         // 否定過去（広島・西日本）: 言えんかった・行かんかった。関西の へん/ひん（行かへん・見ひん）
-        add(Suffix("んかった", MIZEN, TA))
+        // サ変 せ（未然ヌ接続 635）にも付ける: せんかった・せんと。辞書の サ変 の 未然形 は し（637）だけで、
+        // せ は 未然ヌ接続 なので 否定 の語尾が付かず、きれいにせんと が セント・遷都 にしかならなかった（2026-11-08 端末、2026-12-10 監査）
+        add(Suffix("んかった", MIZEN or MIZEN_NU, TA))
         for (s in listOf("へん", "ひん")) {
             add(Suffix(s, MIZEN, N))
             add(Suffix(s + "かった", MIZEN, TA))
@@ -109,7 +123,7 @@ internal object DialectInflectionNodes {
         // （2026-11-07 端末: あんまはなさんとこ・そうはいえん）。1 ノードにして経路に残す。
         add(Suffix("ん", MIZEN, N))
         // 否定 ん＋と（〜しないと、西日本）: せんと・行かんと・食べんと。せ＋ん＋と がカタカナ語 セント に取られていた（2026-11-08 端末）
-        add(Suffix("んと", MIZEN, TO))
+        add(Suffix("んと", MIZEN or MIZEN_NU, TO))
         // 可能の否定（広島・西日本、ら抜き＋ん）: 言えれん・食べれん・来れんかった（語幹 = 可能動詞/一段の未然形 言え・食べ）
         add(Suffix("れん", MIZEN, N))
         add(Suffix("れんかった", MIZEN, TA))

@@ -746,7 +746,7 @@ class GraphBuilder {
                             val sfxEnd = e + sfx.reading.length
                             if (sfxEnd <= reusablePrefixLength) continue
                             val yomi = stemYomi + sfx.reading
-                            val c = stemCost + dialectSuffixCost
+                            val c = stemCost + dialectSuffixCost + (if (stemClass == DialectInflectionNodes.MIZEN_NU) DialectInflectionNodes.nuExtraCost else 0)
                             addOrUpdateNode(
                                 graph, sfxEnd,
                                 Node(
