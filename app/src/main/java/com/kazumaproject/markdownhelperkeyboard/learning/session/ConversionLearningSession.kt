@@ -67,7 +67,8 @@ class ConversionLearningSession {
 
         val learnable = recorded.filter {
             (learnFirstCandidate || it.explicitlySelected || it.candidateIndex != 0) &&
-                (!it.unsplitWhole || it.reading.length <= MAX_PHRASE_READING_LENGTH)
+                (!it.unsplitWhole || it.reading.length <= MAX_PHRASE_READING_LENGTH) &&
+                !(it.isUnconvertedKana() && !it.explicitlySelected && it.candidateIndex == 0)
         }
         if (learnable.isEmpty()) return emptyList()
 
@@ -87,10 +88,12 @@ class ConversionLearningSession {
             val phraseFragments = recorded.take(lastIndex + 1)
             val phraseReading = phraseFragments.joinToString(separator = "") { it.reading }
             if (phraseReading.length > MAX_PHRASE_READING_LENGTH) return@mapNotNull null
+            if (phraseFragments.size > maxPhraseBunsetsu) return@mapNotNull null
             val containsLearnableSelection = phraseFragments.any {
                 learnFirstCandidate || it.explicitlySelected || it.candidateIndex != 0
             }
             if (!containsLearnableSelection) return@mapNotNull null
+            if (phraseFragments.all { it.isUnconvertedKana() && !it.explicitlySelected && it.candidateIndex == 0 }) return@mapNotNull null
             LearnEntity(
                 input = phraseReading,
                 out = phraseFragments.joinToString(separator = "") { it.output },
@@ -102,7 +105,10 @@ class ConversionLearningSession {
                 isPhrase = true,
             )
         }
-        val completeEntry = if (reading.length <= MAX_PHRASE_READING_LENGTH) {
+        val completeEntry = if (
+            reading.length <= MAX_PHRASE_READING_LENGTH && recorded.size <= maxPhraseBunsetsu &&
+            !recorded.all { it.isUnconvertedKana() && !it.explicitlySelected && it.candidateIndex == 0 }
+        ) {
             LearnEntity(
                 input = reading,
                 out = recorded.joinToString(separator = "") { it.output },
@@ -128,6 +134,10 @@ class ConversionLearningSession {
         consistent = true
     }
 
+    /** 変換しなかったひらがな（読みと表記が同じ）。本家 #1466: 先頭のまま確定したものは自動では覚えない。 */
+    private fun LearningFragment.isUnconvertedKana(): Boolean =
+        output == reading && reading.all { it in '\u3041'..'\u3096' || it == 'ー' }
+
     private fun LearningFragment.toEntity(timestamp: Long, isPhrase: Boolean) = LearnEntity(
         input = reading,
         out = output,
@@ -151,6 +161,13 @@ class ConversionLearningSession {
         @Volatile
         @JvmStatic
         var stemLearning: Boolean = true
+
+        /**
+         * 句・文全体として覚える文節数の上限（本家 #1466 は 3 文節・16 字）。評価で比べるための切り替え（[Int.MAX_VALUE] = 上限なし）。
+         */
+        @Volatile
+        @JvmStatic
+        var maxPhraseBunsetsu: Int = 3
 
         /** Longest reading learned as one multi-bunsetsu phrase / whole commit. */
         const val MAX_PHRASE_READING_LENGTH = 12

@@ -154,6 +154,44 @@ class ConversionLearningSessionTest {
         assertEquals(listOf("きょう" to "今日"), entries.map { it.input to it.out })
     }
 
+    @Test
+    fun unconvertedKanaAtTopIsNotAutoLearnedButChosenKanaIs() {
+        val auto = ConversionLearningSession()
+        auto.beginIfNeeded("ちょけてた")
+        auto.record(fragment("ちょけてた", "ちょけてた", index = 0))
+        assertTrue(auto.finish(learnFirstCandidate = true).isEmpty())
+
+        val chosen = ConversionLearningSession()
+        chosen.beginIfNeeded("ちょけてた")
+        chosen.record(fragment("ちょけてた", "ちょけてた", index = 2))
+        assertTrue(chosen.finish(learnFirstCandidate = true).any { it.input == "ちょけてた" && it.out == "ちょけてた" })
+
+        val kanjiTop = ConversionLearningSession()
+        kanjiTop.beginIfNeeded("かわに")
+        kanjiTop.record(fragment("かわに", "川に", index = 0))
+        assertTrue(kanjiTop.finish(learnFirstCandidate = true).any { it.input == "かわに" && it.out == "川に" })
+    }
+
+    @Test
+    fun phraseBunsetsuCapLimitsPhraseEntries() {
+        val saved = ConversionLearningSession.maxPhraseBunsetsu
+        try {
+            ConversionLearningSession.maxPhraseBunsetsu = 3
+            val session = ConversionLearningSession()
+            session.beginIfNeeded("あかいはなさく")
+            session.record(fragment("あか", "赤", index = 1))
+            session.record(fragment("い", "い", index = 0))
+            session.record(fragment("はな", "花", index = 1))
+            session.record(fragment("さく", "咲く", index = 1))
+            val entries = session.finish(learnFirstCandidate = false)
+            assertTrue(entries.any { it.input == "あかいはな" && it.out == "赤い花" })
+            assertTrue(entries.none { it.input == "あかいはなさく" })
+            assertTrue(entries.any { it.input == "さく" && it.out == "咲く" })
+        } finally {
+            ConversionLearningSession.maxPhraseBunsetsu = saved
+        }
+    }
+
     private fun fragment(reading: String, output: String, index: Int) = LearningFragment(
         reading = reading,
         output = output,

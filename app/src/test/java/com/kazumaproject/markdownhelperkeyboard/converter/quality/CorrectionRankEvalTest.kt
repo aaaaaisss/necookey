@@ -86,6 +86,8 @@ class CorrectionRankEvalTest {
             val kv = mode.substringAfter(':', "").split(',').filter { '=' in it }.associate { it.substringBefore('=') to it.substringAfter('=') }
             LearnedSingleCharPolicy.allowInLongerInput = kv["1c"]?.let { it == "1" } ?: false
             ConversionLearningSession.stemLearning = kv["stem"]?.let { it == "1" } ?: true
+            val pcapDefault = ConversionLearningSession.maxPhraseBunsetsu
+            kv["pcap"]?.toIntOrNull()?.let { ConversionLearningSession.maxPhraseBunsetsu = if (it <= 0) Int.MAX_VALUE else it }
             // 2) replay
             val replayRank = IntArray(n)
             val replayFinal = Array(n) { "" }
@@ -139,6 +141,7 @@ class CorrectionRankEvalTest {
             println("CORRECTION EVAL [$mname] no-learning ${counts(baseRank)}")
             println("CORRECTION EVAL [$mname] replay ${counts(replayRank)}")
             println("CORRECTION EVAL [$mname] leave-one-out ${counts(looRank)}")
+            ConversionLearningSession.maxPhraseBunsetsu = pcapDefault
             if (reranker != null) {
                 println("CORRECTION EVAL [$mname] final(=correct) no-learning ${rows.indices.count { base[it].final == rows[it].correct }} replay ${rows.indices.count { replayFinal[it] == rows[it].correct }} loo ${rows.indices.count { looFinal[it] == rows[it].correct }}")
             }
