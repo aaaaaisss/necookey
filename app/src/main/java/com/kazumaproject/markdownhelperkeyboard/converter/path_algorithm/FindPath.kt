@@ -951,6 +951,28 @@ class FindPath(
         }
     }
 
+    /** 複数ノードの候補の右 ID は末尾の実ノードの r（本家 #1435）。先頭ノードの r だと学習語・句の後ろの接続がずれる。 */
+    private fun lastRealNodeFromPath(path: PathQueueElement): Node? {
+        var lastReal: Node? = null
+        var current: PathQueueElement? = path
+        while (current != null) {
+            val node = current.node
+            if (node.tango != "BOS" && node.tango != "EOS") lastReal = node
+            current = current.next
+        }
+        return lastReal
+    }
+
+    private fun lastRealNodeFromNode(start: Node): Node? {
+        var lastReal: Node? = null
+        var current: Node? = start
+        while (current != null) {
+            if (current.tango != "BOS" && current.tango != "EOS") lastReal = current
+            current = current.next
+        }
+        return lastReal
+    }
+
     companion object {
         private val defaultNgramRuleScorer: NgramRuleScorer = NgramRuleScorer.createDefault()
         private val bosNodes: List<Node> = listOf(BOS)
@@ -1113,7 +1135,7 @@ class FindPath(
                         length = length.toUByte(),
                         score = element.priorityCost,
                         leftId = element.next?.node?.l,
-                        rightId = element.next?.node?.r,
+                        rightId = lastRealNodeFromPath(element)?.r ?: element.next?.node?.r,
                     )
                     resultFinal.add(candidate)
                 }
@@ -1744,7 +1766,7 @@ class FindPath(
                         yomi = yomiUsedFromNode,
                         score = totalCost,
                         leftId = element.next?.node?.l,
-                        rightId = element.next?.node?.r,
+                        rightId = lastRealNodeFromPath(element)?.r ?: element.next?.node?.r,
                     )
                     resultFinal.add(candidate)
                 }
@@ -1929,7 +1951,7 @@ class FindPath(
                             node.second
                         },
                         leftId = node.first.next?.l,
-                        rightId = node.first.next?.r,
+                        rightId = lastRealNodeFromNode(node.first)?.r ?: node.first.next?.r,
                     )
                     resultFinal.add(candidate)
                 }
