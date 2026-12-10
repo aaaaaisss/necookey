@@ -211,6 +211,9 @@ internal object NumberCounterNodes {
                 if (allowed != null && reading !in allowed) continue
                 val end = numEnd + reading.length
                 val yomi = numeral + reading
+                // 度＋分（体温・気温の小数、くどろくぶ = 9度6分）と 時＋分（ごじななふん = 5時7分）は 2 つの数をまとめて 1 語にする。
+                // 後ろに分の数が続けば数の語なので、慣用語の読み（いちじ 一時・いちど 一度）でも作る
+                PAIRED_MINOR[reading]?.let { minor -> addPaired(out, str, end, value, s0 = surfaces[0], minor = minor) }
                 if (yomi in IDIOMS) continue
                 val followers = IDIOM_FOLLOWERS[yomi]
                 if (followers != null && followers.any { str.startsWith(it, end) }) continue
@@ -220,8 +223,6 @@ internal object NumberCounterNodes {
                 surfaces.forEachIndexed { k, s ->
                     addCounted(out, str, i, end, value.toString() + s, kanjiNum + s, existing, ends, extra = k * KANJI_EXTRA_COST, synthExtra = shortExtra)
                 }
-                // 度＋分（体温・気温の小数、くどろくぶ = 9度6分）と 時＋分（ごじななふん = 5時7分）は 2 つの数をまとめて 1 語にする
-                PAIRED_MINOR[reading]?.let { minor -> addPaired(out, str, end, i, value, s0 = surfaces[0], minor = minor) }
             }
         }
         return out
@@ -239,7 +240,7 @@ internal object NumberCounterNodes {
      * （2026-12-10 監査: くどろくぶ → くど六分、さんじゅうはちどにぶ → 三十八度二部、ごじななふん → 誤字七分）。
      * 後の数は 1..[minor] の値（度の後の ぶ は 1 桁 = 小数第 1 位）。読みが数でなければ作らない。
      */
-    private fun addPaired(out: MutableList<Made>, str: String, start: Int, i: Int, major: Long, s0: String, minor: Map<String, Long>) {
+    private fun addPaired(out: MutableList<Made>, str: String, start: Int, major: Long, s0: String, minor: Map<String, Long>) {
         for (numEnd in start + 1..minOf(str.length - 1, start + MAX_NUMERAL_LEN)) {
             val v = parseNumeral(str.substring(start, numEnd)) ?: continue
             for ((reading, max) in minor) {
