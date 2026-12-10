@@ -51,6 +51,17 @@ class DialectInflectionNodesTest {
         assertTrue(DialectInflectionNodes.suffixesAt("まっとく", 2, ta).any { it.reading == "とく" })
         assertTrue(DialectInflectionNodes.suffixesAt("まちとく", 2, renyou).isEmpty())
         assertTrue(DialectInflectionNodes.suffixesAt("いえんと", 2, mizen).any { it.reading == "んと" })
+        // サ変 せ（未然ヌ接続 635）: せんと・せんかった は付く、れん（せれん）・へん は付かない（2026-12-10）
+        val nu = DialectInflectionNodes.stemClass(635)
+        assertTrue(DialectInflectionNodes.suffixesAt("せんと", 1, nu).any { it.reading == "んと" })
+        assertTrue(DialectInflectionNodes.suffixesAt("せんかった", 1, nu).any { it.reading == "んかった" })
+        assertTrue(DialectInflectionNodes.suffixesAt("せれん", 1, nu).isEmpty())
+        assertTrue(DialectInflectionNodes.suffixesAt("せん", 1, nu).none { it.reading == "ん" })
+        // 次の語の LM 文脈は語尾の標準形の末尾の語（せんと → と、言えんかった → た、待っとる → いる）
+        assertEquals("と", DialectInflectionNodes.lmTail("せんと"))
+        assertEquals("た", DialectInflectionNodes.lmTail("言えんかった"))
+        assertEquals("いる", DialectInflectionNodes.lmTail("待っとる"))
+        assertEquals(null, DialectInflectionNodes.lmTail("待つ"))
         // 活用形が合わなければ付けない（待ち＋とる、待っ＋んさい）、名詞（1851）には付けない
         assertTrue(DialectInflectionNodes.suffixesAt("まちとる", 2, renyou).isEmpty())
         assertTrue(DialectInflectionNodes.suffixesAt("まっんさい", 2, ta).isEmpty())

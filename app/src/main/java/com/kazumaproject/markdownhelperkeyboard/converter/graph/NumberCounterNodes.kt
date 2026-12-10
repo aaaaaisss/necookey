@@ -94,8 +94,6 @@ internal object NumberCounterNodes {
         "さい" to listOf("歳", "才"),
         "えん" to listOf("円"),
         "ばい" to listOf("倍"),
-        // 羽（鳥）・話（回）: にわにわとり → 2羽鶏。同じ読みの 庭・二輪 などは数でない語として [NON_NUMERIC_MARGIN] で先に残る
-        "わ" to listOf("羽", "話"),
         "さつ" to listOf("冊"),
         "ひき" to listOf("匹"), "びき" to listOf("匹"), "ぴき" to listOf("匹"),
         "とう" to listOf("頭", "等"),

@@ -160,6 +160,39 @@ internal object DialectInflectionNodes {
     private val byFirst: Map<Char, List<Suffix>> = SUFFIXES.groupBy { it.reading[0] }
     private val longestFirst: List<String> = SUFFIXES.map { it.reading }.distinct().sortedByDescending { it.length }
 
+    /**
+     * 次の語をラティス LM で引くときの直前の語を、語幹ではなく語尾の標準形の末尾の語にする（せんと → と、言えんかった → た）。
+     * 語幹で引くと せんと＋いけん が 語幹 せ の後の いけん として引かれ、と の後の いけない の文脈が効かず 意見 に負けた（2026-12-10）。
+     */
+    @Volatile
+    @JvmStatic
+    var lmTailEnabled: Boolean = true
+
+    /** 語尾の読み → その標準形の末尾の語（ラティス LM の文脈語）。 */
+    private val TAIL_WORD: Map<String, String> = buildMap {
+        put("んかった", "た"); put("へん", "ん"); put("ひん", "ん"); put("へんかった", "た"); put("ひんかった", "た")
+        put("ん", "ん"); put("んと", "と"); put("れん", "ん"); put("れんかった", "た"); put("っか", "か"); put("んさい", "なさい")
+        for (t in listOf("て", "で")) {
+            for (s in listOf("もうた", "しもうた", "もた", "しもた")) put(t + s, "た")
+            for (s in listOf("もうて", "しもうて")) put(t + s, "て")
+        }
+        for (s in listOf("とる", "どる", "ちょる")) put(s, "いる")
+        for (s in listOf("とった", "どった", "ちょった")) put(s, "た")
+        for (s in listOf("とらん", "どらん", "ちょらん")) { put(s, "ん"); put(s + "かった", "た") }
+        for (s in listOf("とって", "どって")) put(s, "て")
+        for (s in listOf("とく", "どく")) put(s, "おく")
+        for (s in listOf("といて", "どいて")) put(s, "て")
+        for (s in listOf("といた", "どいた")) put(s, "た")
+        for (t in listOf("た", "だ")) { put(t + "げる", "あげる"); put(t + "げた", "た"); put(t + "げて", "て") }
+    }
+
+    /** 合成ノードの表記の語尾の標準形の末尾の語（次の語を LM で引く文脈）。語尾で終わらなければ null。 */
+    fun lmTail(tango: String): String? {
+        if (!lmTailEnabled) return null
+        for (s in longestFirst) if (tango.length > s.length && tango.endsWith(s)) return TAIL_WORD[s]
+        return null
+    }
+
     /** 合成ノードの表記から語尾を外した語幹の表記（ラティス LM 用）。語尾で終わらなければそのまま。 */
     fun lmStem(tango: String): String {
         if (!lmStemEnabled) return tango

@@ -66,6 +66,7 @@ internal object ConversionKnobs {
             "dinf" -> DialectInflectionNodes.enabled = value == "1"
             "dcost" -> DialectInflectionNodes.suffixCost = value.toInt()
             "nucost" -> DialectInflectionNodes.nuExtraCost = value.toInt()
+            "lmtail" -> DialectInflectionNodes.lmTailEnabled = value == "1"
             "kdia" -> KanaDialectNodes.enabled = value == "1"
             "kpen" -> KanaDialectNodes.penalty = value.toInt()
             "ha" -> PosPairPenalty.haMergePenalty = value.toInt()

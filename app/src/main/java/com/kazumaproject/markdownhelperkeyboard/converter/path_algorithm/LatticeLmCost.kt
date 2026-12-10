@@ -68,7 +68,7 @@ object LatticeLmCost {
         val t = table ?: return 0
         if (node.mozcNodeType == MozcNodeType.EOS || node.tango == "EOS") return 0
         val bos = prev.mozcNodeType == MozcNodeType.BOS || prev.tango == "BOS"
-        val c = t.correction(if (bos) leftWord(t) else lmWord(prev).let { if (oovSplit != 0) t.contextWord(it) else it }, lmWord(node))
+        val c = t.correction(if (bos) leftWord(t) else lmContextWord(prev).let { if (oovSplit != 0) t.contextWord(it) else it }, lmWord(node))
         var pen = 0
         if (rareMode == 3) {
             // 短い珍しい漢字語（征矢＝そや、死体＝したい）が助詞・語尾をのみ込むのを抑える（2026-12-07）
@@ -83,6 +83,10 @@ object LatticeLmCost {
     /** 診断用: ノードを表で引くときの語。 */
     @JvmStatic
     fun probeLmWord(node: Node): String = lmWord(node)
+
+    /** 直前の語として引く語。方言の活用語尾の合成ノードは語尾の標準形の末尾（せんと → と）、ほかは [lmWord]。 */
+    private fun lmContextWord(node: Node): String =
+        if ((node.mozcAttributes and MozcNodeAttributes.DIALECT_INFLECTION) != 0) DialectInflectionNodes.lmTail(node.tango) ?: lmWord(node) else lmWord(node)
 
     /** 方言の活用語尾の合成ノード（言えんかった・撮っとる）は語幹（言え・撮っ）で引く（合成語は表に無く、文脈が効かなくなるため）。 */
     private fun lmWord(node: Node): String = when {

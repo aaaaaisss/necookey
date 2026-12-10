@@ -114,4 +114,29 @@ class NumberCounterNodesTest {
         assertEquals("二代目の社長", NumberCounterNodes.kanjiForm("2代目の社長"))
         assertEquals("いつか", NumberCounterNodes.kanjiForm("いつか"))
     }
+
+    @Test
+    fun pairedDegreeAndMinute() {
+        // 度＋分（小数第 1 位の ぶ）・時＋分（ふん/ぷん）は 2 つの数をまとめた 1 語（2026-12-10）
+        assertEquals("9度6分", whole("くどろくぶ").first())
+        assertTrue("九度六分" in whole("くどろくぶ"))
+        assertEquals("38度2分", whole("さんじゅうはちどにぶ").first())
+        assertEquals("37度5分", whole("さんじゅうななどごぶ").first())
+        assertEquals("5時7分", whole("ごじななふん").first())
+        assertEquals("1時20分", whole("いちじにじゅっぷん").first())
+        // 分 の数の上限（度の後の ぶ は 1 桁、時の後は 59 まで）
+        assertTrue(whole("さんじゅうはちどじゅうにぶ").none { it == "38度12分" })
+        assertTrue(whole("ごじななじゅうふん").none { it == "5時70分" })
+    }
+
+    @Test
+    fun personNameDoesNotBlockNumber() {
+        // 余島（よじま、姓）が よじ＋まえ の 4時 を止めていた
+        val sei = node("よじま", "余島", 6713, l = 1923, r = 1923)
+        val made = NumberCounterNodes.build("よじまえ", 0, listOf(sei, node("よじ", "四時", 5497, l = 2046, r = 2015)))
+        assertTrue(made.any { it.end == 2 && it.tango == "4時" })
+        // 一般語の長い語（くどい）は今まで通り止める
+        assertTrue(NumberCounterNodes.build("くどい", 0, listOf(node("くどい", "くどい", 3000, l = 2425, r = 2425))).none { it.tango == "9度" })
+    }
+
 }

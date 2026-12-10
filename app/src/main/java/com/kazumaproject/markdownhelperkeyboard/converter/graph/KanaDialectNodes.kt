@@ -8,7 +8,7 @@ package com.kazumaproject.markdownhelperkeyboard.converter.graph
  * ノードの左 ID = 先頭の構成語、右 ID = 末尾の構成語、コスト = 各構成語のシステム辞書での最小語コスト（その品詞 ID の語、表記は問わない）の和
  * ＋ [penalty]（全語共通）。表記 = 読みそのまま（ひらがな）。品詞 ID は assets/id.def。構成語が辞書に無い語は足さない。辞書・表は使わない（追加サイズ 0）。
  * 既定オン（P=1000）: held 5 セットで exact/lenient の低下なし（方言 held exact .557→.561、daily held -1 文 = 文頭 ねん→年 の 1 件）。
- * 除外（誤変換が多い/標準語と衝突）: いけん こんなん わし よる ゆう へん や やろう とる とった（取る/撮る がかなに崩れる） ってゆう（言うたり→ゆうたり）。
+ * 除外（誤変換が多い/標準語と衝突）: いけん（〜んと・〜いと の後の文末・終助詞の前だけは置く） こんなん わし よる ゆう へん や やろう とる とった（取る/撮る がかなに崩れる） ってゆう（言うたり→ゆうたり）。
  */
 internal object KanaDialectNodes {
     const val DEFAULT_PENALTY = 1000
@@ -41,6 +41,10 @@ internal object KanaDialectNodes {
         val after: String? = null,
         /** 文末（入力の終わり、または直後が 。！？ー〜 など）だけ。 */
         val final: Boolean = false,
+        /** != null なら直前の読みがこのどれかで終わるときだけ（いけん: 〜んと・〜いと の後）。 */
+        val before: List<String>? = null,
+        /** != null なら入力の終わりか、直後の字がこのどれかのときだけ。 */
+        val follow: String? = null,
     )
 
     // 品詞 ID（assets/id.def）
@@ -85,8 +89,17 @@ internal object KanaDialectNodes {
     private const val FINAL_FOLLOW = "。！？!?ー～〜…、.,"
 
     private fun p(y: String, id: Short) = Part(y, id)
-    private fun e(r: String, vararg parts: Part, afterTe: Boolean = false, after: String? = null, final: Boolean = false) =
-        Entry(r, parts.toList(), afterTe, after, final)
+    private fun e(
+        r: String,
+        vararg parts: Part,
+        afterTe: Boolean = false,
+        after: String? = null,
+        final: Boolean = false,
+        before: List<String>? = null,
+        follow: String? = null,
+    ) = Entry(r, parts.toList(), afterTe, after, final, before, follow)
+
+    private const val IKE_AUX: Short = 1165 // いけ 動詞 非自立 一段 未然形 いける（いけない の いけ）
 
     /** ねん の直前に許す字（用言・助動詞の語尾）。文頭・名詞の直後（年とともに・きねん・きょねん）では出さない。 */
     const val NEN_AFTER = "んいうやるえたす"
@@ -144,6 +157,9 @@ internal object KanaDialectNodes {
         // 文末の やろうね/やろうな（= だろうね、西日本）。野郎＋ね に崩れていた（2026-11-08 端末）。やろう 単独は標準語と衝突するので文末の ね/な 付きだけ
         add(e("やろうね", p("だろ", DARO), p("う", U), p("ね", NE), final = true))
         add(e("やろうな", p("だろ", DARO), p("う", U), p("な", NA), final = true))
+        // 〜んといけん / 〜ないといけん（= 〜ないといけない、中国・九州）。直前が んと・いと のときだけ、文末か終助詞の前だけ
+        // （辞書の いけない は いけ[非自立 1165]＋ない。と＋意見 に負けていた、2026-12-10。彼と意見が合う は が が続くので対象外）
+        add(e("いけん", p("いけ", IKE_AUX), p("ん", N), before = listOf("んと", "いと"), follow = FINAL_FOLLOW + "けよなねわぞじし"))
     }
 
     private val byFirst: Map<Char, List<Entry>> = ENTRIES.groupBy { it.reading[0] }
@@ -158,7 +174,9 @@ internal object KanaDialectNodes {
                 str.startsWith(en.reading, start) &&
                 (!en.afterTe || (start > 0 && (str[start - 1] == 'て' || str[start - 1] == 'で'))) &&
                 (en.after == null || (start > 0 && str[start - 1] in en.after)) &&
-                (!en.final || start + en.reading.length == str.length || str[start + en.reading.length] in FINAL_FOLLOW)
+                (!en.final || start + en.reading.length == str.length || str[start + en.reading.length] in FINAL_FOLLOW) &&
+                (en.before == null || en.before.any { b -> start >= b.length && str.startsWith(b, start - b.length) }) &&
+                (en.follow == null || start + en.reading.length == str.length || str[start + en.reading.length] in en.follow)
         }
     }
 }
