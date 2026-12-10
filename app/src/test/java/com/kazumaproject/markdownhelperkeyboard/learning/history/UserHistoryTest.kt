@@ -145,26 +145,27 @@ class UserHistoryTest {
     }
 
     @Test
-    fun predictionNeedsThreeCharsAndAUniqueContinuation() {
+    fun predictionNeedsFourCharsAndAUniqueContinuation() {
         val h = UserHistory()
         h.learn("おつかれさまです", segs("おつかれさまです", "お疲れ様です"), segs("おつかれさまです", "お疲れ様です"), t0)
-        assertNull(h.predict("おつ"))
-        assertEquals("おつかれさまです" to "お疲れ様です", h.predict("おつか"))
-        h.learn("おつかいいく", segs("おつかい|いく", "お使い|行く"), segs("おつかい|いく", "お使い|行く"), t0 + 1000)
-        // おつか → おつかれ… と おつかい… の 2 通り → 出さない。1 字進めば 1 通り。
         assertNull(h.predict("おつか"))
-        assertNotNull(h.predict("おつかれ"))
+        assertEquals("おつかれさまです" to "お疲れ様です", h.predict("おつかれ"))
+        h.learn("おつかれさんでした", segs("おつかれさん|でした", "お疲れさん|でした"), segs("おつかれさん|でした", "お疲れさん|でした"), t0 + 1000)
+        // おつかれ → おつかれさま… と おつかれさん… の 2 通り → 出さない。2 字進めば 1 通り。
+        assertNull(h.predict("おつかれ"))
+        assertEquals("おつかれさまです" to "お疲れ様です", h.predict("おつかれさま"))
     }
 
     @Test
-    fun ignoredPredictionsStopAfterThreeTimes() {
+    fun ignoredPredictionStopsUntilUsedAgain() {
         val h = UserHistory()
-        h.learn("ありがとう", segs("ありがとう", "ありがとう"), segs("ありがとう", "ありがとう"), t0)
-        repeat(3) {
-            assertNotNull(h.predict("ありが"))
-            h.predictionIgnored("ありがとう", "ありがとう")
-        }
-        assertNull(h.predict("ありが"))
+        val r = "ありがとうございます"
+        h.learn(r, segs(r, "ありがとうございます"), segs(r, "ありがとうございます"), t0)
+        assertNotNull(h.predict("ありがと"))
+        h.predictionIgnored(r, "ありがとうございます")
+        assertNull(h.predict("ありがと"))
+        h.learn(r, segs(r, "ありがとうございます"), segs(r, "ありがとうございます"), t0 + 1000)
+        assertNotNull(h.predict("ありがと"))
     }
 
     @Test

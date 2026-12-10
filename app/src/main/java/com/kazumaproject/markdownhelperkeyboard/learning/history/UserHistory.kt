@@ -140,21 +140,20 @@ class UserHistory(
 
     private fun substitutions(reading: String, top: Cand): List<Cand> {
         val bm = boundsMap(top.segs) ?: return emptyList()
+        val pos = bm.keys.sorted()
         val out = ArrayList<Cand>()
-        for ((r, keys) in byReading) {
-            var from = 0
-            while (true) {
-                val a = reading.indexOf(r, from)
-                if (a < 0) break
-                from = a + 1
-                val b = a + r.length
-                val x = bm[a] ?: continue
-                val y = bm[b] ?: continue
-                for (o in keys.mapTo(LinkedHashSet()) { it.surface }) {
-                    if (top.surface.substring(x, y) == o) continue
-                    val segs = top.segs.filter { it.end <= a } + Seg(a, b, o) + top.segs.filter { it.start >= b }
-                    out += Cand(top.surface.substring(0, x) + o + top.surface.substring(y), segs)
-                }
+        // 先頭の境目の組ごとに覚えた読みを引く（覚えた項目の数に依らず、境目の数の 2 乗で済む）。
+        for (i in pos.indices) for (k in i + 1 until pos.size) {
+            val a = pos[i]
+            val b = pos[k]
+            if (b - a > MAX_ITEM_READING) break
+            val keys = byReading[reading.substring(a, b)] ?: continue
+            val x = bm[a]!!
+            val y = bm[b]!!
+            for (o in keys.mapTo(LinkedHashSet()) { it.surface }) {
+                if (top.surface.substring(x, y) == o) continue
+                val segs = top.segs.filter { it.end <= a } + Seg(a, b, o) + top.segs.filter { it.start >= b }
+                out += Cand(top.surface.substring(0, x) + o + top.surface.substring(y), segs)
             }
         }
         return out
@@ -409,7 +408,7 @@ class UserHistory(
         return best
     }
 
-    /** 出した予測が使われなかった（別の確定をした）。[PREDICTION_MAX_UNUSED] 回を超えたら出さない。 */
+    /** 出した予測が使われなかった（別の確定をした）。[PREDICTION_MAX_UNUSED] 回を超えたら出さない（次に同じものを確定すれば戻る）。 */
     fun predictionIgnored(reading: String, surface: String) {
         predictions[reading to surface]?.let { it.unused += 1 }
     }
@@ -476,10 +475,10 @@ class UserHistory(
         const val MAX_COUNT = 1_000
         const val POOL = 50
         const val SUBSTITUTION_RANK = 10_000
-        const val PREDICTION_MIN_PREFIX = 3
+        const val PREDICTION_MIN_PREFIX = 4
         const val PREDICTION_MIN_REST = 2
         const val PREDICTION_MIN_CHUNK = 2
-        const val PREDICTION_MAX_UNUSED = 2
+        const val PREDICTION_MAX_UNUSED = 0
         const val BOS = "^"
         const val EOS = "$"
 
