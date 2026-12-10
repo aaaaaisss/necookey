@@ -81,6 +81,10 @@ internal object ConversionKnobs {
                 SystemDictionaryErrata.oddPenalty = value.toInt()
                 System.getenv("NK_ODDREAD")?.takeIf { it.isNotBlank() }?.let { p -> java.io.File(p).inputStream().use { SystemDictionaryErrata.loadOdd(it) } }
             }
+            "dep" -> {
+                com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.DependencyCue.weight = value.toDouble() / 100.0
+                System.getenv("NK_DEPCUE")?.takeIf { it.isNotBlank() }?.let { p -> java.io.File(p).inputStream().use { com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.DependencyCue.load(it) } }
+            }
             "lms" -> DialectInflectionNodes.lmStemEnabled = value == "1"
             "tp" -> TsugihagiKanaRepair.position = value.toInt()
             "tc" -> TsugihagiKanaRepair.minWordCost = value.toInt()

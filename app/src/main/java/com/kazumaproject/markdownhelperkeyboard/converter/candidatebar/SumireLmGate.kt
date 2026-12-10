@@ -53,6 +53,10 @@ object SumireLmGate {
     @Volatile
     var numberGuard: Boolean = true
 
+    /** 係り受けの決め手（[DependencyCue]）。評価用に切り替え可能。 */
+    @Volatile
+    var dependencyCue: Boolean = true
+
     fun rerank(
         reranker: CandidateReranker,
         input: String,
@@ -100,6 +104,8 @@ object SumireLmGate {
             for (k in scores.indices) scores[k] += add[k]
             bonusApplied = add.any { it > 0.0 }
         }
+        // 係り受けの決め手（2026-12-10）: 同じ読みで漢字だけ違う候補どうしだけ、名詞＋格助詞→用言 の PPMI で加点（表が無ければ何もしない）。
+        if (dependencyCue) DependencyCue.promote(inputs.map { it.tokens }, inputs.map { it.readings }, scores)
         // 同点は Sumire の順を保つ。
         var order = pool.indices.sortedWith(compareByDescending<Int> { scores[it] }.thenBy { it })
         if (blocksRareSingleKanji(input, pool, order[0])) {

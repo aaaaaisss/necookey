@@ -8514,6 +8514,10 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                     SystemDictionaryErrata.oddPenalty = 3000
                     SystemDictionaryErrata.oddKana = 300
                 } catch (e: java.io.FileNotFoundException) { }
+                // 係り受けの決め手の表（名詞＋格助詞→用言の PPMI、2026-12-10）。あれば並べ替えで同音の漢字どうしにだけ使う。
+                try {
+                    assets.open("dep_cue/dep_cue.tsv").use { com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.DependencyCue.load(it) }
+                } catch (e: java.io.FileNotFoundException) { }
                 // 辞書の不良項目（人名で登録した一般語・読み違い・安すぎる異体字、2026-12-09）。
                 try {
                     assets.open("reading_fix/entry_drop.tsv").use { SystemDictionaryErrata.loadEntryDrops(it) }
