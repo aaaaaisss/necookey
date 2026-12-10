@@ -36,26 +36,29 @@ object CorrectionLog {
          * 2026-12-10 より前の行には、削除した別の変換器の段の値（hy・veto・tsg など）が残ることがある。
          */
         val src: String = "",
+        /** 記録した時の画面の文の末尾（約 100 字、タブ・改行は空白。2026-12-10）。画面文脈オフ・無しなら空。古い行は空。 */
+        val scr: String = "",
     ) {
-        fun toLine(): String = listOf(time.toString(), clean(reading), clean(shown), clean(chosen), kind, if (ctx) "1" else "0", ctxLayers, src)
+        fun toLine(): String = listOf(time.toString(), clean(reading), clean(shown), clean(chosen), kind, if (ctx) "1" else "0", ctxLayers, src, clean(scr))
             .joinToString("\t")
 
         /** コピー用の 1 行: 読み TAB 最初の表記 TAB 確定 TAB 直し方 TAB ctx=0/1（TAB ctxl=ECS の 0/1、ある行だけ）。 */
         fun toCopyLine(): String = "${clean(reading)}\t${clean(shown)}\t${clean(chosen)}\t$kind\tctx=${if (ctx) 1 else 0}" +
             (if (ctxLayers.isNotEmpty()) "\tctxl=$ctxLayers" else "") +
-            (if (src.isNotEmpty()) "\tsrc=$src" else "")
+            (if (src.isNotEmpty()) "\tsrc=$src" else "") +
+            (if (scr.isNotEmpty()) "\tscr=${clean(scr)}" else "")
 
         companion object {
             fun parse(line: String): Entry? {
                 val c = line.split('\t')
                 if (c.size < 5) return null
                 val t = c[0].toLongOrNull() ?: return null
-                return Entry(t, c[1], c[2], c[3], c[4], c.getOrNull(5) == "1", c.getOrNull(6).orEmpty(), c.getOrNull(7).orEmpty())
+                return Entry(t, c[1], c[2], c[3], c[4], c.getOrNull(5) == "1", c.getOrNull(6).orEmpty(), c.getOrNull(7).orEmpty(), c.getOrNull(8).orEmpty())
             }
         }
     }
 
-    private fun clean(s: String) = s.replace('\t', ' ').replace('\n', ' ')
+    private fun clean(s: String) = s.replace('\t', ' ').replace('\n', ' ').replace('\r', ' ')
 
     /**
      * 直し方（[initialBounds] / [initialText] = 最初に出したチップの区切りと表記、[bounds] / [text] = 確定するチップ）。

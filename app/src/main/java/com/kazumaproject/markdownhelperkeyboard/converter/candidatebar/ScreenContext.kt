@@ -91,6 +91,7 @@ object ScreenContextStore {
             for (w in extractWords(t)) if (words.add(w)) chars += w.length + 1
         }
         lastCapture = CaptureNote(now, pkg, "ok", words.count { !it.endsWith(STEM_MARK) && !it.endsWith(SINGLE_MARK) })
+        lastScreenRaw = Entry(pkg + "\u0000" + texts.joinToString(" ").takeLast(SCREEN_TAIL_KEEP), now)
         synchronized(lock) {
             val joined = words.joinToString("\n")
             val prev = screens.remove(pkg)
@@ -98,6 +99,19 @@ object ScreenContextStore {
             if (words.isNotEmpty()) screens[pkg] = Entry(joined, now)
             while (screens.size > MAX_APPS) screens.remove(screens.keys.first())
         }
+    }
+
+    /** 直近に読んだ画面の文の末尾（アプリ名 \u0000 文、メモリだけ）。変換ミスの記録の scr= 列用（2026-12-10）。 */
+    @Volatile private var lastScreenRaw: Entry? = null
+    private const val SCREEN_TAIL_KEEP = 400
+
+    /** [pkg] の画面の文の末尾 [n] 字（タブ・改行は空白に）。古い・別のアプリ・無しなら ""。 */
+    fun screenTextTail(pkg: String, now: Long, n: Int = 100): String {
+        val e = lastScreenRaw ?: return ""
+        if (now - e.time > SCREEN_TTL_MS) return ""
+        val p = e.text.substringBefore('\u0000')
+        if (p != pkg) return ""
+        return e.text.substringAfter('\u0000').replace('\t', ' ').replace('\n', ' ').replace('\r', ' ').takeLast(n)
     }
 
     // ---- 確認用（設定「画面の文脈の状態」。キーボードが隠れても残す。語そのものは残さない） ----

@@ -14594,6 +14594,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             ctx = ScreenContextStore.contextAppliedFor(state.reading),
             ctxLayers = ScreenContextStore.contextLayersFor(screenContextPackage(), initial.joinToString("") { it.output }, text, System.currentTimeMillis()),
             src = stageSourceFor(state.reading, initial.joinToString("") { it.output }),
+            scr = if (screenContextAllowed()) ScreenContextStore.screenTextTail(screenContextPackage(), System.currentTimeMillis()) else "",
         )
         ioScope.launch {
             try {
@@ -14632,6 +14633,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             ctx = ScreenContextStore.contextAppliedFor(insertString),
             ctxLayers = ScreenContextStore.contextLayersFor(screenContextPackage(), shown, candidate.string, System.currentTimeMillis()),
             src = stageSourceFor(insertString, shown),
+            scr = if (screenContextAllowed()) ScreenContextStore.screenTextTail(screenContextPackage(), System.currentTimeMillis()) else "",
         )
         ioScope.launch {
             try {
