@@ -433,6 +433,10 @@ class GraphBuilder {
             } ?: emptyList()
             if (learnedWords.isNotEmpty()) foundInAnyDictionary = true
             learnedWords.forEach { learnedWord ->
+                // 読み 1 字の学習語（は→ハ・か→化・く→苦）は、入力がその 1 字だけのときにしか使わない（2026-12-09 訂正ログ:
+                // は→ハ を一度選んだ後、はいります！！ が ハいります！！ になった）。1 字の読みは助詞・語の一部と重なり、文の中では
+                // 選んだときの文脈（文節を 1 字ずつ選び直した）と無関係に効いてしまう。
+                if (learnedWord.input.length == 1 && str.length > 1 && !LearnedSingleCharPolicy.allowInLongerInput) return@forEach
                 val endIndex = i + learnedWord.input.length
                 // 学習直後は強く、半減期で弱まる単語コスト（読み出し時に計算、LearningScorePolicy）。
                 val learnedCost = LearningScorePolicy.conversionCost(
@@ -1267,6 +1271,57 @@ class GraphBuilder {
                 // 未知語は重複を考慮せずそのまま追加する
                 graph.computeIfAbsent(endIndex) { mutableListOf() }.add(unknownNode)
                 graphNodeTrace?.add(unknownNode.toTrace(str, endIndex, "UNKNOWN", "ADDED"))
+            }
+        }
+        // 画面の人名・地名（ScreenNames、2026-12-09）: 読める区間を探し、辞書に無い表記ならノードを足す。区間は最終の 1 位の段が使う。
+        val screenNameList = if (ScreenNames.enabled) lexicon?.names.orEmpty() else emptyList()
+        if (screenNameList.isEmpty()) {
+            ScreenNames.forget(str)
+        } else {
+            val matches = ScreenNames.findMatches(
+                input = str,
+                names = screenNameList,
+                nodesAt = { p ->
+                    nodesStartingAt(graph, str, p).filter { it.candidateSource != CandidateSource.UNKNOWN }
+                        .map { ScreenNames.Piece(it.tango, it.len.toInt(), it.l) }
+                },
+                rendakuAt = { p ->
+                    val c = ScreenNames.devoice(str[p])
+                    if (c == null) emptyList() else {
+                        val mod = str.substring(0, p) + c + str.substring(p + 1)
+                        val out = ArrayList<ScreenNames.Piece>()
+                        val res = yomiTrie.commonPrefixSearchWithProgress(str = mod, start = p, succinctBitVector = succinctBitVectorLBSYomi).results
+                        for (r in res) {
+                            if (r.nodeIndex <= 0 || r.yomi.length > 4) continue
+                            val termId = yomiTrie.getTermId(r.nodeIndex, succinctBitVectorIsLeafYomi)
+                            tokenArray.forEachDictionaryByYomiTermId(termId, succinctBitVectorTokenArray) { posTableIndex, _, tokenNodeId ->
+                                if (tokenNodeId < 0) return@forEachDictionaryByYomiTermId
+                                val tango = tangoTrie.getLetter(tokenNodeId, succinctBitVector = succinctBitVectorTangoLBS)
+                                if (tango.length == 1 && ScreenNames.isKanji(tango[0])) {
+                                    out += ScreenNames.Piece(tango, r.yomi.length, tokenArray.leftIds[posTableIndex.toInt()])
+                                }
+                            }
+                        }
+                        out
+                    }
+                },
+            )
+            ScreenNames.record(str, matches)
+            for (m in matches) {
+                if (m.dictName) continue
+                val exists = graph[m.end]?.any { it.sPos == m.start && it.tango == m.surface } == true
+                if (exists) continue
+                val pos = if (m.kind == ScreenNames.KIND_PLACE) ScreenNames.PLACE_POS else ScreenNames.PERSON_POS
+                val yomi = str.substring(m.start, m.end)
+                addOrUpdateNode(
+                    graph, m.end,
+                    Node(
+                        l = pos, r = pos, score = ScreenNames.NODE_COST, f = ScreenNames.NODE_COST, g = ScreenNames.NODE_COST,
+                        tango = m.surface, yomiUsed = yomi, len = yomi.length.toShort(), sPos = m.start,
+                        mozcAttributes = mozcAttributesFor(pos),
+                    ),
+                    graphNodeDedupMode, graphNodeTrace, str, CONTEXT_SOURCE,
+                )
             }
         }
         val updatedCache = CachedGraph(

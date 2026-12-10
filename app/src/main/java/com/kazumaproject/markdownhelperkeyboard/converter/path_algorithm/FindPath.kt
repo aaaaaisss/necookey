@@ -54,6 +54,7 @@ class FindPath(
         var next: PathQueueElement? = null
         var outputPathId: Int = 0
         var sourceMask: Int = 0
+        var insertionOrder: Long = 0
 
         fun set(
             node: Node,
@@ -170,6 +171,7 @@ class FindPath(
 
     internal class PathPriorityQueue(initialCapacity: Int = 256) {
         private var elements = arrayOfNulls<PathQueueElement>(initialCapacity.coerceAtLeast(1))
+        private var nextInsertionOrder = 0L
         var size: Int = 0
             private set
 
@@ -178,9 +180,11 @@ class FindPath(
         fun clear() {
             for (index in 0 until size) elements[index] = null
             size = 0
+            nextInsertionOrder = 0L
         }
 
         fun add(element: PathQueueElement) {
+            element.insertionOrder = nextInsertionOrder++
             if (size == elements.size) elements = elements.copyOf(elements.size * 2)
             var index = size++
             while (index > 0) {
@@ -226,10 +230,11 @@ class FindPath(
             var comparison = first.priorityCost.compareTo(second.priorityCost)
             if (comparison == 0) comparison = first.node.sPos.compareTo(second.node.sPos)
             if (comparison == 0) comparison = first.node.len.compareTo(second.node.len)
-            if (comparison == 0) {
-                comparison = System.identityHashCode(first.node)
-                    .compareTo(System.identityHashCode(second.node))
+            if (comparison == 0 && first.node !== second.node) {
+                comparison = tiedNodeOrder.compare(first.node, second.node)
             }
+            // 同じノードを通る同点の経路は積んだ順（本家 #1389）。
+            if (comparison == 0) comparison = first.insertionOrder.compareTo(second.insertionOrder)
             return comparison
         }
     }
@@ -951,7 +956,39 @@ class FindPath(
         }
     }
 
+    /** 複数ノードの候補の右 ID は末尾の実ノードの r（本家 #1435）。先頭ノードの r だと学習語・句の後ろの接続がずれる。 */
+    private fun lastRealNodeFromPath(path: PathQueueElement): Node? {
+        var lastReal: Node? = null
+        var current: PathQueueElement? = path
+        while (current != null) {
+            val node = current.node
+            if (node.tango != "BOS" && node.tango != "EOS") lastReal = node
+            current = current.next
+        }
+        return lastReal
+    }
+
+    private fun lastRealNodeFromNode(start: Node): Node? {
+        var lastReal: Node? = null
+        var current: Node? = start
+        while (current != null) {
+            if (current.tango != "BOS" && current.tango != "EOS") lastReal = current
+            current = current.next
+        }
+        return lastReal
+    }
+
     companion object {
+        /** 探索コスト・位置・長さが同じときだけ使う順序（本家 #1389。identityHashCode だと実行ごとに順が変わる）。 */
+        private val tiedNodeOrder = compareBy<Node> { it.yomiUsed }
+            .thenBy { it.tango }
+            .thenBy { it.l }
+            .thenBy { it.r }
+            .thenBy { it.score }
+            .thenBy { it.candidateSource }
+            .thenBy { it.mozcNodeType }
+            .thenBy { it.mozcAttributes }
+
         private val defaultNgramRuleScorer: NgramRuleScorer = NgramRuleScorer.createDefault()
         private val bosNodes: List<Node> = listOf(BOS)
         private const val MAX_BUNSETSU_SPLIT_PATTERNS = 4
@@ -1113,7 +1150,7 @@ class FindPath(
                         length = length.toUByte(),
                         score = element.priorityCost,
                         leftId = element.next?.node?.l,
-                        rightId = element.next?.node?.r,
+                        rightId = lastRealNodeFromPath(element)?.r ?: element.next?.node?.r,
                     )
                     resultFinal.add(candidate)
                 }
@@ -1744,7 +1781,7 @@ class FindPath(
                         yomi = yomiUsedFromNode,
                         score = totalCost,
                         leftId = element.next?.node?.l,
-                        rightId = element.next?.node?.r,
+                        rightId = lastRealNodeFromPath(element)?.r ?: element.next?.node?.r,
                     )
                     resultFinal.add(candidate)
                 }
@@ -1890,7 +1927,7 @@ class FindPath(
                 compareBy<Pair<Node, Int>> { it.second }
                     .thenBy { it.first.sPos }
                     .thenBy { it.first.len }
-                    .thenBy { System.identityHashCode(it.first) },
+                    .thenBy(tiedNodeOrder) { it.first },
             )
 
         graph[length + 1]?.get(0)?.let { pQueue.add(Pair(it, 0)) }
@@ -1929,7 +1966,7 @@ class FindPath(
                             node.second
                         },
                         leftId = node.first.next?.l,
-                        rightId = node.first.next?.r,
+                        rightId = lastRealNodeFromNode(node.first)?.r ?: node.first.next?.r,
                     )
                     resultFinal.add(candidate)
                 }

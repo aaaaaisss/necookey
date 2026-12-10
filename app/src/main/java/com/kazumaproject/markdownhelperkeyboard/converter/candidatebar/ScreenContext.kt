@@ -1,6 +1,7 @@
 package com.kazumaproject.markdownhelperkeyboard.converter.candidatebar
 
 import com.kazumaproject.markdownhelperkeyboard.converter.graph.ContextLexicon
+import com.kazumaproject.markdownhelperkeyboard.converter.graph.ScreenNames
 
 /**
  * 画面文脈（ユーザー承認 2026-11-03）。すべてメモリだけで保存しない・送らない（アプリにネットワーク権限なし）。
@@ -89,8 +90,10 @@ object ScreenContextStore {
         for (t in texts) {
             if (chars >= MAX_SCREEN_CHARS) break
             for (w in extractWords(t)) if (words.add(w)) chars += w.length + 1
+            // 画面の人名・地名（ScreenNames、2026-12-09）: 漢字の並び全体と敬称・印の種類だけ（文は残さない）
+            if (ScreenNames.enabled) for (n in ScreenNames.extract(t)) if (words.add(ScreenNames.encode(n))) chars += n.surface.length + 3
         }
-        lastCapture = CaptureNote(now, pkg, "ok", words.count { !it.endsWith(STEM_MARK) && !it.endsWith(SINGLE_MARK) })
+        lastCapture = CaptureNote(now, pkg, "ok", words.count { isPlainWordLine(it) })
         lastScreenRaw = Entry(pkg + "\u0000" + texts.joinToString(" ").takeLast(SCREEN_TAIL_KEEP), now)
         synchronized(lock) {
             val joined = words.joinToString("\n")
@@ -196,7 +199,7 @@ object ScreenContextStore {
     )
 
     fun stats(now: Long): Stats = synchronized(lock) {
-        val sc = screens.values.filter { now - it.time <= SCREEN_TTL_MS }.sumOf { e -> e.text.split('\n').count { it.isNotEmpty() && !it.endsWith(STEM_MARK) && !it.endsWith(SINGLE_MARK) } }
+        val sc = screens.values.filter { now - it.time <= SCREEN_TTL_MS }.sumOf { e -> e.text.split('\n').count { it.isNotEmpty() && isPlainWordLine(it) } }
         val ed = editor?.takeIf { now - it.time <= EDITOR_TTL_MS }?.let { extractWords(it.text).size } ?: 0
         val cm = commits.values.sumOf { q -> q.count { now - it.time <= COMMIT_TTL_MS } }
         Stats(serviceConnected, keyboardVisible, sc, ed, cm, recent.size, recentApplied)
@@ -225,6 +228,10 @@ object ScreenContextStore {
         for (k in ContextLexicon.isolatedSinglesOf(text)) out.add(k + SINGLE_MARK)
         return out
     }
+
+    /** 語の行（活用語の漢字部・独立 1 字・人名地名の行でない）。 */
+    private fun isPlainWordLine(line: String): Boolean =
+        !line.endsWith(STEM_MARK) && !line.endsWith(SINGLE_MARK) && !ScreenNames.isEncoded(line)
 
     /** 独立した漢字 1 字の印（[ContextLexicon.isolatedSinglesOf]、2026-12-08）。 */
     const val SINGLE_MARK = '\uE000'
@@ -306,14 +313,16 @@ object ScreenContextStore {
         }
         var screenStems: List<String> = emptyList()
         var screenSingles: List<String> = emptyList()
+        var screenNames: List<ScreenNames.Name> = emptyList()
         scEntry?.takeIf { now - it.time <= SCREEN_TTL_MS }?.let { e ->
             val lines = e.text.split('\n')
-            texts[ContextLexicon.LAYER_SCREEN] = lines.filter { !it.endsWith(STEM_MARK) && !it.endsWith(SINGLE_MARK) }.joinToString("\n")
+            texts[ContextLexicon.LAYER_SCREEN] = lines.filter { isPlainWordLine(it) }.joinToString("\n")
+            screenNames = lines.mapNotNull { ScreenNames.decode(it) }
             screenStems = lines.filter { it.endsWith(STEM_MARK) }.map { it.dropLast(1) }
             screenSingles = lines.filter { it.endsWith(SINGLE_MARK) }.map { it.dropLast(1) }
             expires = minOf(expires, e.time + SCREEN_TTL_MS)
         }
-        val built = ContextLexicon.build(revision, expires, texts, screenStems, screenSingles)
+        val built = ContextLexicon.build(revision, expires, texts, screenStems, screenSingles, screenNames)
         lexiconCache = built
         lexiconPkg = pkg
         built.takeIf { !it.isEmpty }

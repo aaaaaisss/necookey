@@ -10,6 +10,7 @@ import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.NecookeyC
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.ScreenContextStore
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.SumireLmGate
 import com.kazumaproject.markdownhelperkeyboard.converter.graph.ContextLexicon
+import com.kazumaproject.markdownhelperkeyboard.converter.graph.ScreenNames
 import com.kazumaproject.markdownhelperkeyboard.converter.engine.KanaKanjiEngine
 import com.kazumaproject.markdownhelperkeyboard.converter.ngram.EmptySystemNgramDictionary
 import com.kazumaproject.markdownhelperkeyboard.converter.ngram.SystemNgramDictionary
@@ -120,17 +121,35 @@ class SumireNbestDumpTest {
         val outLegacy = if (legacyOn) File("$outPath.legacy").bufferedWriter() else null
         val outRr = reranker?.let { File("$outPath.rerank").bufferedWriter() }
         val screenOn = System.getenv("NK_SCREEN") == "1"
+        // NK_NAMES=1: 画面の人名・地名（ScreenNames）を入れ、古典の最終 1 位に当てた結果を .names に（id, 最終, 替えた区間, 見つけた区間）
+        ScreenNames.enabled = System.getenv("NK_NAMES") == "1"
+        ScreenNames.clearRecent()
+        val outNames = if (ScreenNames.enabled) File("$outPath.names").bufferedWriter() else null
+        // NK_SCREEN_FIXED: 画面の列が空の行にも、この文を画面の文として入れる（名前だらけの画面で既存セットが壊れないかの確認）
+        val fixedScreen = System.getenv("NK_SCREEN_FIXED").orEmpty()
         // NK_FEAT=1: 並べ替えの特徴量（プール先頭＝ラティス 1 位と並べ替え後の上位 5）を .feat に（歯止め・手がかり表の評価用）
         val outFeat = if (reranker != null && System.getenv("NK_FEAT") == "1") File("$outPath.feat").bufferedWriter() else null
         var featId = ""
         val outPsc = if (outFeat != null) File("$outPath.psc").bufferedWriter() else null
+        // NK_FEAT_ALL=1（識別学習用、2026-12-10）: プール全候補の特徴量を .fall（バイナリ: id UTF, n int, n×K float、キー順は .fall.keys）。
+        // セット名が tr で始まるときは学習モード: 実機上段・.pool・.rerank・.feat を書かない（速さ）。
+        val setName = File(outPath).parentFile?.name.orEmpty()  // セット名は出力先のディレクトリ名（S9 の経路表と一緒に消えていたので学習モード用に戻す）
+        val trainMode = setName.startsWith("tr")
+        val outAll = if (outFeat != null && System.getenv("NK_FEAT_ALL") == "1")
+            java.io.DataOutputStream(java.io.BufferedOutputStream(java.io.FileOutputStream("$outPath.fall"), 1 shl 16)) else null
+        var allKeys: List<String>? = null
         SumireLmGate.debugSink = if (outFeat == null) null else { pool, inputs, feats, scores, order ->
             for (k in pool.indices) {
                 outPsc!!.write(listOf(featId, k, order.indexOf(k), pool[k].string, pool[k].score, "%.4f".format(scores[k]),
                     inputs[k].tokens.joinToString("|"), inputs[k].readings.joinToString("|")).joinToString("\t"))
                 outPsc.newLine()
             }
-            val idx = (listOf(0) + order.take(5)).distinct()
+            if (outAll != null && feats != null) {
+                val ks = allKeys ?: feats.firstOrNull()?.keys?.sorted()?.also { allKeys = it; File("$outPath.fall.keys").writeText(it.joinToString("\n") + "\n") } ?: emptyList()
+                outAll.writeUTF(featId); outAll.writeInt(pool.size); outAll.writeInt(ks.size)
+                for (k in pool.indices) { val f = feats.getOrNull(k).orEmpty(); for (key in ks) outAll.writeFloat((f[key] ?: 0.0).toFloat()) }
+            }
+            val idx = if (trainMode) emptyList() else (listOf(0) + order.take(5)).distinct()
             for (k in idx) {
                 val f = feats?.getOrNull(k).orEmpty()
                 outFeat.write(listOf(featId, k, order.indexOf(k), pool[k].string, inputs[k].tokens.joinToString("|"), inputs[k].readings.joinToString("|"),
@@ -184,7 +203,7 @@ class SumireNbestDumpTest {
             var ctxLex: ContextLexicon? = null
             if (screenOn) {
                 ScreenContextStore.clear()
-                val sc = c.getOrNull(5).orEmpty()
+                val sc = c.getOrNull(5).orEmpty().ifEmpty { fixedScreen }
                 val now = System.currentTimeMillis()
                 val lex = if (sc.isNotEmpty()) {
                     ScreenContextStore.onKeyboardShown("eval")
@@ -199,7 +218,7 @@ class SumireNbestDumpTest {
             // 1) 実機上段（CONVERSION, n=8）
             val segDev = LinkedHashMap<String, List<CandidateConversionSegment>>()
             var devTop: Candidate? = null
-            call(id, reading) { e -> dc.conversion(e, reading, deviceN, segDev) }?.let { res ->
+            if (!trainMode) call(id, reading) { e -> dc.conversion(e, reading, deviceN, segDev) }?.let { res ->
                 val promoted = ExactInputCandidatePromotionPolicy.promote(input = reading, candidates = res.candidates)
                 devTop = promoted.firstOrNull { it.length.toInt() == reading.length }
                 write(outDev, id, reading, promoted, segDev, deviceN)
@@ -207,12 +226,14 @@ class SumireNbestDumpTest {
             // 2) リランカープール（n=50）
             val segPool = LinkedHashMap<String, List<CandidateConversionSegment>>()
             val poolRes = call(id, reading) { e -> dc.conversion(e, reading, SumireLmGate.POOL_SIZE, segPool) }
-            poolRes?.let { write(outPool, id, reading, it.candidates, segPool, SumireLmGate.POOL_SIZE) }
+            if (!trainMode) poolRes?.let { write(outPool, id, reading, it.candidates, segPool, SumireLmGate.POOL_SIZE) }
+            var clsTop: Candidate? = devTop
             // 3) リランカー（表があれば。実機の適用条件: 2〜32 文字・ひらがな(+記号)のみ）
             if (reranker != null && poolRes != null && reading.length in 2..NecookeyCandidateBarConfig.DEFAULT.maxRerankInputLength) {
                 val d = SumireLmGate.rerank(reranker, reading, leftContext, poolRes.candidates, { cand -> segPool[cand.string].orEmpty() }, isContextWord = ctxWord)
-                if (d != null) write(outRr!!, id, reading, d.ranked, segPool, SumireLmGate.POOL_SIZE) { r -> "%.4f".format(d.scores.getOrElse(r) { Double.NaN }) }
+                if (trainMode) Unit else if (d != null) write(outRr!!, id, reading, d.ranked, segPool, SumireLmGate.POOL_SIZE) { r -> "%.4f".format(d.scores.getOrElse(r) { Double.NaN }) }
                 else write(outRr!!, id, reading, poolRes.candidates, segPool, SumireLmGate.POOL_SIZE)
+                clsTop = d?.top ?: poolRes.candidates.firstOrNull { it.length.toInt() == reading.length } ?: devTop
                 // 画面文脈の同音の対の段（実機と同じく、並べ替えが走り学習/ユーザー辞書で守られていないときだけ）
                 if (outHy != null) {
                     val top = d?.top
@@ -235,6 +256,22 @@ class SumireNbestDumpTest {
                 if (!protectedTop) screenPair(ctxLex, fin, finSegs, poolRes.candidates, segPool, reading)?.let { fin = it.string; note = "scr:" + it.replaced.joinToString(" ") { r -> "${r.from}/${r.to}" } }
                 outHy.write(listOf(id, fin, note).joinToString("\t")); outHy.newLine()
             }
+            // 3c) 画面の人名・地名（古典の最終 1 位に当てる）
+            if (outNames != null) {
+                val cls = clsTop
+                val ms = ScreenNames.matchesFor(reading)
+                var fin = cls?.string.orEmpty()
+                var note = ""
+                if (cls != null) {
+                    val segs = segPool[cls.string].orEmpty().ifEmpty { segDev[cls.string].orEmpty() }.ifEmpty { cls.conversionSegments }
+                    ScreenNames.select(reading, segs, ms, isScreenWord = { t -> (ctxLex?.wordBonus(t) ?: 0) > 0 })?.let { r ->
+                        fin = r.string
+                        note = r.replaced.joinToString(" ") { "${it.from}/${it.to}" }
+                    }
+                }
+                val dbg = ms.joinToString(" ") { m -> "${m.start}-${m.end}:${m.surface}:${m.kind}:${if (m.dictName) 1 else 0}:${m.common.joinToString(",")}" }
+                outNames.write(listOf(id, fin, note, dbg).joinToString("\t")); outNames.newLine()
+            }
             // 4) 旧ハーネス相当
             if (outLegacy != null) {
                 dc.useNgram = false
@@ -251,12 +288,16 @@ class SumireNbestDumpTest {
                 dc.useNgram = ngramOn
             }
             n++
+            // userDict は mockito の mock で、呼び出しを全部（引数の候補・グラフごと）記録して溜める → 数万文で GC 詰まり（2026-12-10）
+            if (n % 200 == 0) org.mockito.Mockito.clearInvocations(userDict)
             if (n % 20 == 0) {
-                listOfNotNull(outDev, outPool, outLegacy, outRr, outHy).forEach { it.flush() }
+                listOfNotNull(outDev, outPool, outLegacy, outRr, outHy, outNames).forEach { it.flush() }
                 println("dumped $n in ${(System.nanoTime() - t0) / 1_000_000_000}s")
             }
         }
-        listOfNotNull(outDev, outPool, outLegacy, outRr, outHy, outFeat, outPsc).forEach { it.close() }
+        listOfNotNull(outDev, outPool, outLegacy, outRr, outHy, outFeat, outPsc, outNames).forEach { it.close() }
+        outAll?.close()
+        ScreenNames.enabled = ScreenNames.DEFAULT_ON
         SumireLmGate.debugSink = null
         LatticeLmCost.table = null
         if (screenOn) { ContextLexicon.provider = null; ScreenContextStore.clear() }

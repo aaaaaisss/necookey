@@ -125,6 +125,11 @@
                 android:key="screen_context_accessibility_preference"
                 android:summary="@string/st_screen_context_accessibility_summary"
                 android:title="@string/st_screen_context_accessibility" />
+            <SwitchPreferenceCompat
+                android:defaultValue="true"
+                android:key="screen_names_exact_preference"
+                android:summary="@string/st_screen_names_exact_summary"
+                android:title="@string/st_screen_names_exact" />
         </PreferenceCategory>
         <PreferenceCategory
             android:key="group_correction_log"

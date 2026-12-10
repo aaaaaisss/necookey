@@ -187,6 +187,7 @@ import com.kazumaproject.markdownhelperkeyboard.converter.candidate.BunsetsuCand
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.SumireLmGate
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.CorrectionLog
 import com.kazumaproject.markdownhelperkeyboard.converter.graph.ContextLexicon
+import com.kazumaproject.markdownhelperkeyboard.converter.graph.ScreenNames
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.ScreenContextStore
 import com.kazumaproject.markdownhelperkeyboard.converter.sumirelm.CandidateReranker
 import com.kazumaproject.markdownhelperkeyboard.converter.sumirelm.CandidateRerankers
@@ -305,6 +306,7 @@ import com.kazumaproject.markdownhelperkeyboard.learning.database.LearnEntity
 import com.kazumaproject.markdownhelperkeyboard.learning.database.LearningScorePolicy
 import com.kazumaproject.markdownhelperkeyboard.learning.nextword.NextWordEntity
 import com.kazumaproject.markdownhelperkeyboard.learning.nextword.NextWordPolicy
+import com.kazumaproject.markdownhelperkeyboard.learning.nextword.NextWordHomophonePolicy
 import com.kazumaproject.markdownhelperkeyboard.learning.nextword.NextWordRepository
 import com.kazumaproject.markdownhelperkeyboard.learning.session.ConversionLearningSession
 import com.kazumaproject.markdownhelperkeyboard.learning.session.LearningFragment
@@ -2730,6 +2732,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
     }
 
     override fun onStartInputView(editorInfo: EditorInfo?, restarting: Boolean) {
+        ScreenNames.enabled = PreferenceManager.getDefaultSharedPreferences(this).getBoolean(ScreenNames.PREF_KEY, ScreenNames.DEFAULT_ON)
         super.onStartInputView(editorInfo, restarting)
         FreezeWatchdog.onImeInputViewShown(true)
         // 画面の文脈（ユーザー補助）はキーボードが出ている間、いま入力しているアプリだけ読む。パスワード・学習しない欄では読まない。
@@ -8514,6 +8517,14 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                     SystemDictionaryErrata.oddPenalty = 3000
                     SystemDictionaryErrata.oddKana = 300
                 } catch (e: java.io.FileNotFoundException) { }
+                // 係り受けの決め手の表（名詞＋格助詞→用言の PPMI、2026-12-10）。あれば並べ替えで同音の漢字どうしにだけ使う。
+                try {
+                    assets.open("dep_cue/dep_cue.tsv").use { com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.DependencyCue.load(it) }
+                } catch (e: java.io.FileNotFoundException) { }
+                // 識別学習の並べ替え段の重み（口語コーパスで学んだハッシュ素性、2026-12-10）。あれば並べ替えの最後に使う。
+                try {
+                    assets.open("disc_rerank/dv.i8").use { t -> assets.open("disc_rerank/dv.tsv").use { m -> com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.DiscRerank.load(t, m) } }
+                } catch (e: java.io.FileNotFoundException) { }
                 // 辞書の不良項目（人名で登録した一般語・読み違い・安すぎる異体字、2026-12-09）。
                 try {
                     assets.open("reading_fix/entry_drop.tsv").use { SystemDictionaryErrata.loadEntryDrops(it) }
@@ -8713,6 +8724,13 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 }
                 lastStageSource = if (scr != null) Triple(insertString, top.string, "scr") else null
             }
+            // 画面の人名・地名（ScreenNames、2026-12-09）: 名前の読みの区間が語の境目でちょうど区切られていれば画面の表記に
+            if (!protectedTop) {
+                screenNameMerge(insertString, top, poolSegments)?.let {
+                    if (beforeHybrid == null) beforeHybrid = top
+                    top = it
+                }
+            }
         }
         sumireLmLastTop = topKey to top
         Timber.d(
@@ -8764,6 +8782,30 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             Timber.d("screen-pair: input=[%s] top=[%s] merged=[%s] pairs=%s", insertString, top.string, r.string, r.replaced)
             top.copy(string = r.string, commitText = r.string, conversionSegments = r.segments)
         }
+    }
+
+    /**
+     * 画面の人名・地名（[ScreenNames]）: ラティスで見つけた名前の区間が 1 位の語の境目とちょうど重なり、表記が画面の名前と違えば
+     * 画面の表記に替えた候補（無ければ null）。学習・ユーザー辞書の 1 位と、学習辞書に生きている区間は替えない。
+     */
+    private suspend fun screenNameMerge(
+        insertString: String,
+        top: Candidate,
+        poolSegments: Map<String, List<CandidateConversionSegment>>,
+    ): Candidate? {
+        if (!ScreenNames.enabled) return null
+        if (top.type == CANDIDATE_TYPE_LEARNED_DICTIONARY || top.type == CANDIDATE_TYPE_USER_DICTIONARY) return null
+        val ms = ScreenNames.matchesFor(insertString)
+        if (ms.isEmpty()) return null
+        val segs = top.conversionSegments.ifEmpty { poolSegments[top.string].orEmpty() }
+        if (segs.isEmpty()) return null
+        val lex = screenContextLexicon()
+        val learned = learnedSpans(insertString, segs)
+        val r = ScreenNames.select(insertString, segs, ms, { t -> (lex?.wordBonus(t) ?: 0) > 0 }) { a, b ->
+            learned.any { (st, en) -> st < b && a < en }
+        } ?: return null
+        Timber.d("screen-names: input=[%s] top=[%s] names=[%s] %s", insertString, top.string, r.string, r.replaced)
+        return top.copy(string = r.string, commitText = r.string, conversionSegments = r.segments)
     }
 
     /**
@@ -13957,17 +13999,35 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         )
         necookeyShownNextWords = merged.backedBy
         val barPredictions = merged.candidates
+        // 左文脈で前に選んだ同音（本家 #1437 の考え方、NextWordHomophonePolicy）: 後続語の表で読みが入力全体と同じ表記を先頭に。
+        // 使ったときは並べ替え（SUMIRE-LM）を走らせない（利用者の文脈を LM の好みで戻さない）。確定履歴の後段（historyPick）より優先（文脈つきの方が狭い）。
+        val contextHomophone = NextWordHomophonePolicy.pick(
+            input = insertString,
+            conversion = conversion,
+            textOf = { it.string },
+            readingLengthOf = { it.length.toInt() },
+            nextWords = nextWords,
+            now = System.currentTimeMillis(),
+            currentTop = (cachedOverride ?: sumireTop ?: conversion.firstOrNull())?.string,
+        )
         val bar = TwoRowCandidateBarPlanner.plan(
             input = insertString,
             conversionCandidates = conversion,
             analysis = baseAnalysis,
-            primaryOverride = cachedOverride,
+            primaryOverride = contextHomophone ?: cachedOverride,
             predictionCandidates = barPredictions,
             config = necookeyCandidateBarConfig,
             isActionCandidate = ::isNecookeyActionCandidate,
-            primaryFallback = cached?.fallback,
+            primaryFallback = if (contextHomophone != null) null else cached?.fallback,
         )
         publishNecookeyTwoRowBar(insertString, bar, token, applyLiveConversion = true)
+
+        if (contextHomophone != null) {
+            necookeyRerankJob?.cancel()
+            necookeyRerankJob = null
+            necookeyRerankJobKey = null
+            return
+        }
 
         // Keep a running rerank for exactly this context/reading/draft; anything else is superseded.
         val keepRunning = cacheKey != null && necookeyRerankJobKey == cacheKey && necookeyRerankJob?.isActive == true

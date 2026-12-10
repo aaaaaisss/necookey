@@ -246,6 +246,12 @@ internal object NumberCounterNodes {
             for ((reading, max) in minor) {
                 if (v < 1 || v > max || !str.startsWith(reading, numEnd)) continue
                 val end = numEnd + reading.length
+                // 度の後の ぶ（nk-port-1210 の N度M分 の歯止め）: M の読み よ（よぶ = 呼ぶ）・促音の数は使わず、ぶ の後ろは終わりか助詞・記号だけ
+                if (reading == "ぶ") {
+                    val n2 = str.substring(start, numEnd)
+                    if (n2 == "よ" || n2.endsWith("っ")) continue
+                    if (end < str.length && str[end] !in FOLLOW_OK) continue
+                }
                 out += Made(end, "${major}${s0}${v}分", BASE_COST, NUMBER_ID, COUNTER_ID)
                 out += Made(end, NumberReadingNodes.toKanji(major) + s0 + NumberReadingNodes.toKanji(v) + "分", BASE_COST + KANJI_EXTRA_COST, NUMBER_ID, COUNTER_ID)
             }

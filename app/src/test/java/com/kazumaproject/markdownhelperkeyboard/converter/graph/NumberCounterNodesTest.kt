@@ -33,6 +33,18 @@ class NumberCounterNodesTest {
     }
 
     @Test
+    fun degreeAndMinuteIsOneWord() {
+        assertEquals(listOf("9度6分", "九度六分"), whole("くどろくぶ").take(2))
+        // くどい が先まで続いても N度M分 は 1 語として作る
+        assertEquals("9度1分", whole("くどいちぶ", listOf(node("くどい", "くどい", 3000))).first())
+        assertEquals("37度5分", whole("さんじゅうななどごぶ").first())
+        // ぶ の後ろが続く読み（ぶん）・よぶ（呼ぶ）は作らない。
+        // 慣用語の読み（いちど 一度）の後でも 数＋ぶ が続けば作る（learn-1211 の 度+分/時+分 の対と合わせた、2026-12-11）
+        assertTrue(NumberCounterNodes.build("くどろくぶんの", 0, emptyList()).none { it.tango == "9度6分" })
+        assertTrue(NumberCounterNodes.build("にどよぶ", 0, emptyList()).none { it.tango.endsWith("分") })
+    }
+
+    @Test
     fun typedDigitsPlusCounter() {
         assertEquals("200台", whole("200だい").first())
         assertEquals("1255台", whole("1255だい").first())

@@ -1,0 +1,108 @@
+package com.kazumaproject.markdownhelperkeyboard.converter.candidatebar
+
+import java.io.InputStream
+import java.util.zip.CRC32
+
+/**
+ * 識別学習の並べ替え段（2026-12-10）: 口語コーパス 28 万文で「h56 の点＋ハッシュ素性の重み」の 1 位が正解になるよう学んだ重み
+ * （assets の disc_rerank/dv.i8: 2^20 個の INT8、素性 = 語 / 読み+語 / 語対 / 語対+読み を CRC32 でハッシュしたもの。本文は含まない）で、
+ * 並べ替えの 1 位を替えるかを決める。壊しを抑えるため、替えるのは次をすべて満たす候補だけ:
+ * 並べ替えの点の上位 [TOPK]（＋ラティス 1 位）にある・読みの区切りが 1 位と同じ・漢字の数もカタカナの数も 1 位以上（かな化しない）・
+ * 点＋素性の和が 1 位より大きい・素性の和の差が [margin] 以上。歯止めが 1 位を替えた文には使わない。
+ * オフライン近似（dev/in/held で選択）: held 直し 262 壊し 9（53.9→55.2%）、in/reg/dia/dev/画面/名前 0/0、conv +2/−0。
+ */
+object DiscRerank {
+    const val TOPK = 16
+
+    @Volatile
+    var weights: ByteArray? = null
+
+    @Volatile
+    var scale: Double = 0.0
+
+    @Volatile
+    var bits: Int = 20
+
+    /** 素性の和の差の下限（h56 の点の単位）。 */
+    @Volatile
+    var margin: Double = 2.0
+
+    @Volatile
+    var enabled: Boolean = true
+
+    /** 確認用（メモリだけ）: 1 位を替えた回数。 */
+    @Volatile
+    var promoted: Int = 0
+
+    /** [table] = dv.i8（2^bits バイト）、[meta] = dv.tsv（bits・scale）。 */
+    fun load(table: InputStream, meta: InputStream) {
+        val m = meta.bufferedReader(Charsets.UTF_8).readLines().filter { '\t' in it && !it.startsWith("#") }
+            .associate { it.substringBefore('\t') to it.substringAfter('\t') }
+        val b = m["bits"]?.toIntOrNull() ?: return
+        val s = m["scale"]?.toDoubleOrNull() ?: return
+        val w = table.readBytes()
+        if (w.size != (1 shl b)) return
+        bits = b; scale = s; weights = w
+    }
+
+    private fun isKanji(c: Char) = c in '\u4e00'..'\u9fff' || c == '々' || c == '〆' || c == 'ヶ'
+    private fun isKatakana(c: Char) = c in '\u30a1'..'\u30fa'
+
+    /** 1 候補の素性の和（重み × scale）。学習側 hf.feats(kinds=u,r,b,br) と同じ文字列。 */
+    internal fun featureSum(tokens: List<String>, readings: List<String>, w: ByteArray, crc: CRC32): Double {
+        val mask = (1 shl bits) - 1
+        var sum = 0
+        fun add(s: String) {
+            crc.reset(); crc.update(s.toByteArray(Charsets.UTF_8))
+            sum += w[(crc.value and mask.toLong()).toInt()]
+        }
+        var prev = "<s>"
+        for (k in tokens.indices) {
+            val t = tokens[k]; val y = readings.getOrElse(k) { "" }
+            add("u\u0001$t")
+            add("r\u0001$y\u0001$t")
+            add("b\u0001$prev\u0001$t")
+            add("c\u0001$prev\u0001$y\u0001$t")
+            prev = t
+        }
+        add("b\u0001$prev\u0001</s>")
+        return sum * scale
+    }
+
+    private fun segSig(readings: List<String>): List<Int> {
+        var acc = 0
+        return readings.map { acc += it.length; acc }
+    }
+
+    /**
+     * [order] の 1 位が点の 1 位（歯止めが替えていない）ときだけ、替える候補を探す。替えるなら新しい順、替えないなら null。
+     */
+    fun apply(surfaces: List<String>, tokens: List<List<String>>, readings: List<List<String>>, scores: DoubleArray, order: List<Int>): List<Int>? {
+        val w = weights ?: return null
+        if (!enabled || order.size < 2) return null
+        val byScore = scores.indices.sortedWith(compareByDescending<Int> { scores[it] }.thenBy { it })
+        val top = byScore[0]
+        if (order[0] != top) return null
+        val cands = byScore.take(TOPK).toMutableList()
+        if (0 !in cands) cands.add(0)
+        val crc = CRC32()
+        val dv = cands.map { featureSum(tokens[it], readings[it], w, crc) }
+        val sig0 = segSig(readings[top])
+        val kan0 = surfaces[top].count(::isKanji)
+        val kat0 = surfaces[top].count(::isKatakana)
+        val s0 = scores[top] + dv[0]
+        var best = -1
+        var bestS = Double.NEGATIVE_INFINITY
+        for (i in 1 until cands.size) {
+            val c = cands[i]
+            val s = scores[c] + dv[i]
+            if (s <= s0 || dv[i] - dv[0] < margin || s <= bestS) continue
+            if (surfaces[c].count(::isKanji) < kan0 || surfaces[c].count(::isKatakana) < kat0) continue
+            if (segSig(readings[c]) != sig0) continue
+            best = c; bestS = s
+        }
+        if (best < 0) return null
+        promoted++
+        return listOf(best) + order.filter { it != best }
+    }
+}

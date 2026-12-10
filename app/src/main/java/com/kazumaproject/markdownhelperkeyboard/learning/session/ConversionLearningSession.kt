@@ -67,12 +67,20 @@ class ConversionLearningSession {
 
         val learnable = recorded.filter {
             (learnFirstCandidate || it.explicitlySelected || it.candidateIndex != 0) &&
-                (!it.unsplitWhole || it.reading.length <= MAX_PHRASE_READING_LENGTH)
+                (!it.unsplitWhole || it.reading.length <= MAX_PHRASE_READING_LENGTH) &&
+                !(it.isUnconvertedKana() && !it.explicitlySelected && it.candidateIndex == 0)
         }
         if (learnable.isEmpty()) return emptyList()
 
-        val segmentEntries = learnable.map { fragment ->
-            fragment.toEntity(timestamp = timestamp, isPhrase = false)
+        val segmentEntries = learnable.flatMap { fragment ->
+            val entry = fragment.toEntity(timestamp = timestamp, isPhrase = false)
+            // 文節の語幹（革に → 革）も覚える（2026-12-09）。文節ごとの学習は助詞まで含めて覚えるので、かわに→革に を直しても
+            // かわを は 川を のままだった。語幹が漢字・カタカナだけの名詞で、後ろが助詞だけのときに限る。
+            val stem = if (stemLearning) LearnedStem.of(fragment.reading, fragment.output) else null
+            if (stem == null) listOf(entry) else listOf(
+                entry,
+                entry.copy(input = stem.first, out = stem.second, rightId = fragment.leftId),
+            )
         }
         if (!isConsistent) return segmentEntries.distinctBy { it.input to it.out }
 
@@ -80,10 +88,12 @@ class ConversionLearningSession {
             val phraseFragments = recorded.take(lastIndex + 1)
             val phraseReading = phraseFragments.joinToString(separator = "") { it.reading }
             if (phraseReading.length > MAX_PHRASE_READING_LENGTH) return@mapNotNull null
+            if (phraseFragments.size > maxPhraseBunsetsu) return@mapNotNull null
             val containsLearnableSelection = phraseFragments.any {
                 learnFirstCandidate || it.explicitlySelected || it.candidateIndex != 0
             }
             if (!containsLearnableSelection) return@mapNotNull null
+            if (phraseFragments.all { it.isUnconvertedKana() && !it.explicitlySelected && it.candidateIndex == 0 }) return@mapNotNull null
             LearnEntity(
                 input = phraseReading,
                 out = phraseFragments.joinToString(separator = "") { it.output },
@@ -95,7 +105,10 @@ class ConversionLearningSession {
                 isPhrase = true,
             )
         }
-        val completeEntry = if (reading.length <= MAX_PHRASE_READING_LENGTH) {
+        val completeEntry = if (
+            reading.length <= MAX_PHRASE_READING_LENGTH && recorded.size <= maxPhraseBunsetsu &&
+            !recorded.all { it.isUnconvertedKana() && !it.explicitlySelected && it.candidateIndex == 0 }
+        ) {
             LearnEntity(
                 input = reading,
                 out = recorded.joinToString(separator = "") { it.output },
@@ -121,6 +134,10 @@ class ConversionLearningSession {
         consistent = true
     }
 
+    /** 変換しなかったひらがな（読みと表記が同じ）。本家 #1466: 先頭のまま確定したものは自動では覚えない。 */
+    private fun LearningFragment.isUnconvertedKana(): Boolean =
+        output == reading && reading.all { it in '\u3041'..'\u3096' || it == 'ー' }
+
     private fun LearningFragment.toEntity(timestamp: Long, isPhrase: Boolean) = LearnEntity(
         input = reading,
         out = output,
@@ -140,6 +157,18 @@ class ConversionLearningSession {
         )
 
     companion object {
+        /** 文節の語幹も覚えるか（[LearnedStem]）。評価で従来と比べるための切り替え。 */
+        @Volatile
+        @JvmStatic
+        var stemLearning: Boolean = true
+
+        /**
+         * 句・文全体として覚える文節数の上限（本家 #1466 は 3 文節・16 字）。評価で比べるための切り替え（[Int.MAX_VALUE] = 上限なし）。
+         */
+        @Volatile
+        @JvmStatic
+        var maxPhraseBunsetsu: Int = 3
+
         /** Longest reading learned as one multi-bunsetsu phrase / whole commit. */
         const val MAX_PHRASE_READING_LENGTH = 12
     }

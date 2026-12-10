@@ -1,5 +1,6 @@
 package com.kazumaproject.markdownhelperkeyboard.converter.candidatebar
 
+import com.kazumaproject.markdownhelperkeyboard.converter.candidate.ExactInputCandidatePromotionPolicy
 import com.kazumaproject.markdownhelperkeyboard.converter.candidate.CANDIDATE_TYPE_LEARNED_DICTIONARY
 import com.kazumaproject.markdownhelperkeyboard.converter.candidate.CANDIDATE_TYPE_USER_DICTIONARY
 
@@ -52,6 +53,10 @@ object SumireLmGate {
     @Volatile
     var numberGuard: Boolean = true
 
+    /** 係り受けの決め手（[DependencyCue]）。評価用に切り替え可能。 */
+    @Volatile
+    var dependencyCue: Boolean = true
+
     fun rerank(
         reranker: CandidateReranker,
         input: String,
@@ -70,6 +75,9 @@ object SumireLmGate {
         // ユーザー辞書・学習辞書の語を含む経路が先頭なら守る（学習はラティスの中で効くので、学習した文は Sumire 自身の
         // 1 位になる。ここで差し替えると、直した変換が次も LM の好みに戻されて学習が効かない）。
         if (pool.isEmpty() || pool[0].type == CANDIDATE_TYPE_USER_DICTIONARY || pool[0].type == CANDIDATE_TYPE_LEARNED_DICTIONARY) return null
+        // 入力そのもの（はい 等、ExactInputCandidatePromotionPolicy の対象）が先頭なら並べ替えない。本家 #1442 は左文脈で
+        // はい→肺 に替わるのを、並べ替えの後に先頭へ戻して防いだ。ここでは並べ替え自体をしない。
+        if (pool[0].string == input && ExactInputCandidatePromotionPolicy.isPromotedInput(input)) return null
         val inputs = pool.mapIndexed { rank, c ->
             val segs = segmentsOf(c)
             SumireLmReranker.Input(
@@ -96,6 +104,8 @@ object SumireLmGate {
             for (k in scores.indices) scores[k] += add[k]
             bonusApplied = add.any { it > 0.0 }
         }
+        // 係り受けの決め手（2026-12-10）: 同じ読みで漢字だけ違う候補どうしだけ、名詞＋格助詞→用言 の PPMI で加点（表が無ければ何もしない）。
+        if (dependencyCue) DependencyCue.promote(inputs.map { it.tokens }, inputs.map { it.readings }, scores)
         // 同点は Sumire の順を保つ。
         var order = pool.indices.sortedWith(compareByDescending<Int> { scores[it] }.thenBy { it })
         if (blocksRareSingleKanji(input, pool, order[0])) {
@@ -125,9 +135,39 @@ object SumireLmGate {
             ScreenContextStore.noteConversion(input, bonusApplied, bonusApplied && topWithoutBonus >= 0 && withBonusTop != topWithoutBonus)
         }
         if (numberGuard) keepLatticeNumber(pool, order)?.let { order = it }
+        if (oddReadingGuard) avoidIntroducedOddReading(inputs.map { it.tokens }, inputs.map { it.readings }, order)?.let { order = it }
+        // 識別学習の並べ替え段（2026-12-10、[DiscRerank]）: 表が無ければ何もしない。歯止めが 1 位を替えた文には使わない。
+        DiscRerank.apply(pool.map { it.string }, inputs.map { it.tokens }, inputs.map { it.readings }, scores, order)?.let { order = it }
         debugSink?.invoke(pool, inputs, feats, scores, order)
         val margin = if (order.size > 1) scores[order[0]] - scores[order[1]] else null
         return Decision(top = pool[order[0]], margin = margin, ranked = order.map { pool[it] }, scores = order.map { scores[it] })
+    }
+
+    /**
+     * 変な読みの歯止め（2026-12-09 訂正ログ）: 並べ替えが、ラティス 1 位に無い「変な読みの語」（odd_a/odd_b の 読み・表記の組:
+     * 文＝かざり・木＝すなお・器町 など、ラティスでは罰を受けている名前読み）を持ち込むなら、持ち込まない最上位の候補を 1 位にする。
+     * ラティスは odd 表で罰を足しているのに、リランカーは表を知らずに戻していた（端末: もちろんかざりにはしない → もちろん文にはしない、
+     * すなお！ → 木！）。表が読み込まれていなければ（oddCost が常に 0）何もしない。変えないなら null。
+     */
+    @Volatile
+    var oddReadingGuard: Boolean = true
+
+    internal fun avoidIntroducedOddReading(tokens: List<List<String>>, readings: List<List<String>>, order: List<Int>): List<Int>? {
+        if (order.isEmpty() || order[0] == 0) return null
+        val lattice = HashSet<String>()
+        for (k in tokens[0].indices) lattice += readings[0].getOrElse(k) { "" } + "\t" + tokens[0][k]
+        fun introducesOdd(c: Int): Boolean {
+            val t = tokens[c]; val r = readings[c]
+            for (k in t.indices) {
+                val y = r.getOrElse(k) { "" }
+                if (y.isEmpty() || (y + "\t" + t[k]) in lattice) continue
+                if (com.kazumaproject.markdownhelperkeyboard.converter.graph.SystemDictionaryErrata.oddCost(y, t[k]) > 0) return true
+            }
+            return false
+        }
+        if (!introducesOdd(order[0])) return null
+        val keep = order.firstOrNull { !introducesOdd(it) } ?: return null
+        return listOf(keep) + order.filter { it != keep }
     }
 
     private fun isDigitChar(c: Char) = c in '0'..'9' || c in '０'..'９'
