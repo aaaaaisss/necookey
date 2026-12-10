@@ -160,6 +160,8 @@ class ChipLearningReproductionTest {
         @JvmStatic
         @BeforeClass
         fun setUpClass() {
+            // 旧来のラティス注入の学習を確かめる試験。確定履歴の後段（learning/history）を切ってラティスに学習語を入れる。
+            com.kazumaproject.markdownhelperkeyboard.learning.history.UserHistoryStage.enabled = false
             LatticeLmCost.table = DeviceConfigConversion.latticeTableFile()?.inputStream()?.use { LatticeLmCost.load(it) }
             dc = DeviceConfigConversion()
             engine = dc.newEngine()
@@ -168,6 +170,7 @@ class ChipLearningReproductionTest {
         @JvmStatic
         @AfterClass
         fun tearDownClass() {
+            com.kazumaproject.markdownhelperkeyboard.learning.history.UserHistoryStage.enabled = true
             LatticeLmCost.table = null
         }
     }

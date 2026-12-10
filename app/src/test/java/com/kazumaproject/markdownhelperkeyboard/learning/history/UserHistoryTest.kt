@@ -34,6 +34,19 @@ class UserHistoryTest {
     }
 
     @Test
+    fun movedBoundaryIsReproducedWithItsChips() {
+        // 区切りを動かして直した文（読み 15 字）: 次は同じ表記・同じ区切りで出る（チップが 1 つにならない）。
+        val h = UserHistory()
+        val r = "ここではきものをぬいでください"
+        val shown = segs("ここでは|きものを|ぬいで|ください", "ここでは|着物を|脱いで|ください")
+        val committed = segs("ここで|はきものを|ぬいで|ください", "ここで|履物を|脱いで|ください")
+        h.learn(r, shown, committed, t0)
+        val pick = h.rewrite(r, listOf(Cand("ここでは着物を脱いでください", shown)), t0 + 5 * day)
+        assertEquals("ここで履物を脱いでください", pick?.surface)
+        assertEquals(committed, pick?.segs)
+    }
+
+    @Test
     fun dialectChoiceDoesNotLeakIntoOtherSentences() {
         // こんなん（方言）を直して覚えても、「それはこんなんです」「本買ってきた」は変えない（guards）。
         val h = UserHistory()

@@ -36,11 +36,14 @@ class UserHistory(
 
     class PredStat(var time: Long, var count: Int, var unused: Int)
 
+    /** 全文の記憶: 表記・時刻・確定した区間（区切りもそのまま再現する）。 */
+    data class Whole(val surface: String, val time: Long, val segs: List<Seg>)
+
     private val items = LinkedHashMap<Item, Stat>()
     private val byReading = HashMap<String, MutableSet<Item>>()
     /** 読み → 確定で使われた表記 → 最後の時刻（競合の証拠）。 */
     private val accepted = LinkedHashMap<String, HashMap<String, Long>>()
-    private val whole = LinkedHashMap<String, Pair<String, Long>>()
+    private val whole = LinkedHashMap<String, Whole>()
     private val symbolPicks = LinkedHashMap<Pair<String, String>, Int>()
     private val predictions = LinkedHashMap<Pair<String, String>, PredStat>()
 
@@ -66,9 +69,10 @@ class UserHistory(
             else Cand(c.surface, listOf(Seg(0, reading.length, c.surface)))
         }
         val top = cands.first()
-        whole[reading]?.let { (surface, _) ->
-            if (surface == top.surface) return null
-            return cands.firstOrNull { it.surface == surface } ?: Cand(surface, listOf(Seg(0, reading.length, surface)))
+        whole[reading]?.let { w ->
+            if (w.surface == top.surface) return null
+            return cands.firstOrNull { it.surface == w.surface }
+                ?: Cand(w.surface, w.segs.takeIf { covers(reading, it) } ?: listOf(Seg(0, reading.length, w.surface)))
         }
         if (byReading.isEmpty()) return null
         val pool = ArrayList<Pair<Cand, Int>>()
@@ -187,7 +191,7 @@ class UserHistory(
             val k = reading to g
             val n = (symbolPicks[k] ?: 0) + 1
             jPut(symbolPicks, k, n)
-            if (n >= SYMBOL_MIN_PICKS) jPut(whole, reading, g to now)
+            if (n >= SYMBOL_MIN_PICKS) jPut(whole, reading, Whole(g, now, committed))
             return
         }
         if (explicit) {
@@ -218,7 +222,7 @@ class UserHistory(
                     if (fits) jRemoveItem(key)
                 }
             }
-            whole[reading]?.let { if (it.first != g) jRemove(whole, reading) }
+            whole[reading]?.let { if (it.surface != g) jRemove(whole, reading) }
             val cb = boundsMap(committed)!!
             for (rg in regs) {
                 val x = cb[rg.start]!!
@@ -231,9 +235,9 @@ class UserHistory(
                 }
                 acceptedPut(rg.reading, o, now)
             }
-            if (reading.length <= MAX_WHOLE_READING) jPut(whole, reading, g to now)
+            if (reading.length <= MAX_WHOLE_READING) jPut(whole, reading, Whole(g, now, committed))
         } else {
-            whole[reading]?.let { if (it.first == g) jPut(whole, reading, g to now) }
+            whole[reading]?.let { if (it.surface == g) jPut(whole, reading, Whole(g, now, committed)) }
         }
         // 覚えている読みが（直していない区間で）確定された: 競合の証拠を書き、同じ表記の項目は新しくする。
         val cb = boundsMap(committed)!!
@@ -341,13 +345,13 @@ class UserHistory(
     /** 長押しの「学習を消す」: この読み・表記の項目・全文・予測をすべて消す。 */
     fun forget(reading: String, surface: String) {
         for (key in byReading[reading].orEmpty().toList()) if (key.surface == surface) removeItemRaw(key)
-        if (whole[reading]?.first == surface) whole.remove(reading)
+        if (whole[reading]?.surface == surface) whole.remove(reading)
         predictions.remove(reading to surface)
         accepted[reading]?.remove(surface)
     }
 
     fun knows(reading: String, surface: String): Boolean =
-        byReading[reading]?.any { it.surface == surface } == true || whole[reading]?.first == surface ||
+        byReading[reading]?.any { it.surface == surface } == true || whole[reading]?.surface == surface ||
             predictions.containsKey(reading to surface)
 
     fun clear() {
@@ -415,7 +419,7 @@ class UserHistory(
     fun serialize(): String = buildString {
         for ((k, v) in items) appendLine(listOf("I", k.reading, k.surface, k.left.orEmpty(), k.right.orEmpty(), v.time, v.count).joinToString("\t"))
         for ((r, m) in accepted) for ((o, t) in m) appendLine(listOf("A", r, o, t).joinToString("\t"))
-        for ((r, v) in whole) appendLine(listOf("W", r, v.first, v.second).joinToString("\t"))
+        for ((r, v) in whole) appendLine(listOf("W", r, v.surface, v.time, v.segs.joinToString("\u001F") { "${it.start}:${it.end}:${it.surface}" }).joinToString("\t"))
         for ((k, n) in symbolPicks) appendLine(listOf("S", k.first, k.second, n).joinToString("\t"))
         for ((k, v) in predictions) appendLine(listOf("P", k.first, k.second, v.time, v.count, v.unused).joinToString("\t"))
     }
@@ -432,7 +436,13 @@ class UserHistory(
                         byReading.getOrPut(key.reading) { HashSet() } += key
                     }
                     "A" -> if (c.size >= 4) accepted.getOrPut(c[1]) { HashMap() }[c[2]] = c[3].toLong()
-                    "W" -> if (c.size >= 4) whole[c[1]] = c[2] to c[3].toLong()
+                    "W" -> if (c.size >= 4) {
+                        val segs = c.getOrNull(4)?.takeIf { it.isNotEmpty() }?.split('\u001F')?.map { p ->
+                            val q = p.split(':', limit = 3)
+                            Seg(q[0].toInt(), q[1].toInt(), q[2])
+                        } ?: listOf(Seg(0, c[1].length, c[2]))
+                        whole[c[1]] = Whole(c[2], c[3].toLong(), segs)
+                    }
                     "S" -> if (c.size >= 4) symbolPicks[c[1] to c[2]] = c[3].toInt()
                     "P" -> if (c.size >= 6) predictions[c[1] to c[2]] = PredStat(c[3].toLong(), c[4].toInt(), c[5].toInt())
                 }
