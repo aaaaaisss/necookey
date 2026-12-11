@@ -14,6 +14,8 @@ import com.kazumaproject.markdownhelperkeyboard.converter.graph.ContextLexicon
 import com.kazumaproject.markdownhelperkeyboard.converter.graph.LearnedSingleCharPolicy
 import com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.LatticeLmCost
 import com.kazumaproject.markdownhelperkeyboard.learning.database.LearningScorePolicy
+import com.kazumaproject.markdownhelperkeyboard.learning.history.UserHistory
+import com.kazumaproject.markdownhelperkeyboard.learning.history.UserHistoryStage
 import com.kazumaproject.markdownhelperkeyboard.learning.session.ConversionLearningSession
 import com.kazumaproject.markdownhelperkeyboard.learning.session.LearningFragment
 import com.kazumaproject.markdownhelperkeyboard.repository.LearnRepository
@@ -148,6 +150,27 @@ class CorrectionRankEvalTest {
             }
             LearnedSingleCharPolicy.allowInLongerInput = false
             ConversionLearningSession.stemLearning = true
+            // 4) 確定履歴の後段（UserHistory、2026-12-11）。端末では UserHistoryStage が有効だと自動学習の行はラティスに入らないので、
+            // 2)/3) の学習辞書の replay/leave-one-out は効かない。後段はラティスの後なので、学習なしの測定（base）だけから再生できる。
+            // uhw = 後段の比較を語の区切りで（2026-12-11 までの端末と同じ）、uhb = 文節（チップ）の区切りで。学習はどちらもチップの区切り。
+            if (UserHistoryStage.enabled) {
+                for (bun in listOf(false, true)) {
+                    val name = if (bun) "uhb" else "uhw"
+                    val (rep, loo) = userHistoryEval(rows, base, bun, ::timeOf, chrono)
+                    fun c3(r: List<Pair<Int, String>>): String {
+                        val rk = r.map { it.first }
+                        return "rank1=${rk.count { it == 0 }} top3=${rk.count { it in 0..2 }} top10=${rk.count { it in 0..9 }} final=${rows.indices.count { r[it].second == rows[it].correct }}"
+                    }
+                    println("CORRECTION EVAL [$name] replay ${c3(rep)}")
+                    println("CORRECTION EVAL [$name] leave-one-out ${c3(loo)}")
+                    fun rs(idx: Int) = if (idx < 0) "NF" else (idx + 1).toString()
+                    val sbu = StringBuilder("reading\tcorrect\tnolearn\treplay\tloo\tkind\tfinal_nolearn\tfinal_replay\tfinal_loo\n")
+                    for (i in 0 until n) {
+                        sbu.append("${rows[i].reading}\t${rows[i].correct}\t${rs(base[i].rank(rows[i].correct))}\t${rs(rep[i].first)}\t${rs(loo[i].first)}\t${rows[i].kind}\t${base[i].final.orEmpty()}\t${rep[i].second}\t${loo[i].second}\n")
+                    }
+                    File(outDir, "corrections-rank-learn-$tag-$name.tsv").writeText(sbu.toString())
+                }
+            }
         } finally {
             LearningScorePolicy.clock = savedClock
             LatticeLmCost.table = null
@@ -173,6 +196,76 @@ class CorrectionRankEvalTest {
             }
         }
         return Measured(list, segs, res.splitPatternByCandidateString, final)
+    }
+
+    /** 候補 [s] の区間（語、または [bun] なら文節＝チップの区切り）。表記を綴っていない・読みを覆っていなければ null。 */
+    private fun uhSegs(m: Measured, s: String, reading: String, bun: Boolean): List<UserHistory.Seg>? {
+        val w = m.segs[s] ?: return null
+        val out = if (bun) {
+            BunsetsuAnalyzer.spansOf(reading.length, w, m.split[s].orEmpty())?.map { UserHistory.Seg(it.start, it.end, it.output) }
+        } else {
+            w.map { UserHistory.Seg(it.inputStart, it.inputEnd, it.output) }
+        }
+        return out?.takeIf { UserHistory.covers(reading, it) && it.joinToString("") { x -> x.surface } == s }
+    }
+
+    /** 端末の後段に渡る候補: 並べ替えの 1 位 → 変換候補の順。区切りの分からない先頭は 1 区間、ほかは外す（UserHistoryStage と同じ）。 */
+    private fun uhCands(m: Measured, reading: String, bun: Boolean): Pair<List<UserHistory.Cand>, List<String>> {
+        val order = LinkedHashSet<String>()
+        m.final?.let { order += it }
+        order += m.strings
+        val out = ArrayList<UserHistory.Cand>()
+        order.forEachIndexed { k, s ->
+            val sg = uhSegs(m, s, reading, bun)
+            if (sg != null) out += UserHistory.Cand(s, sg) else if (k == 0) out += UserHistory.Cand(s, listOf(UserHistory.Seg(0, reading.length, s)))
+        }
+        return out to order.toList()
+    }
+
+    /** 確定したチップ: 正解の文節（正解が候補に無い・区切りが分からなければ全体 1 つ）。 */
+    private fun uhGold(row: Row, m: Measured): List<UserHistory.Seg> =
+        uhSegs(m, row.correct, row.reading, true) ?: listOf(UserHistory.Seg(0, row.reading.length, row.correct))
+
+    /** 出したもののチップ（候補のものなら文節、後段が作った候補ならその区間）。 */
+    private fun uhShown(row: Row, m: Measured, c: UserHistory.Cand): List<UserHistory.Seg> =
+        uhSegs(m, c.surface, row.reading, true) ?: c.segs
+
+    /** (後段の後の正解の順位（0 始まり、無ければ -1）, 出した 1 位) を replay と leave-one-out で。 */
+    private fun userHistoryEval(rows: List<Row>, base: List<Measured>, bun: Boolean, timeOf: (Int) -> Long, chrono: List<Int>): Pair<List<Pair<Int, String>>, List<Pair<Int, String>>> {
+        val n = rows.size
+        fun after(i: Int, h: UserHistory, t: Long): Pair<Pair<Int, String>, UserHistory.Cand?> {
+            val (cs, order) = uhCands(base[i], rows[i].reading, bun)
+            if (cs.isEmpty()) return (-1 to "") to null
+            val pick = h.rewrite(rows[i].reading, cs, t)
+            val shown = pick ?: cs.first()
+            val list = listOf(shown.surface) + order.filter { it != shown.surface }
+            return (list.indexOf(rows[i].correct) to shown.surface) to shown
+        }
+        val rep = arrayOfNulls<Pair<Int, String>>(n)
+        run {
+            val h = UserHistory()
+            for (fi in chrono) {
+                val t = timeOf(fi)
+                val (res, shown) = after(fi, h, t)
+                rep[fi] = res
+                if (shown == null) continue
+                val committed = if (shown.surface == rows[fi].correct) uhShown(rows[fi], base[fi], shown) else uhGold(rows[fi], base[fi])
+                h.learn(rows[fi].reading, uhShown(rows[fi], base[fi], shown), committed, t)
+            }
+        }
+        val loo = arrayOfNulls<Pair<Int, String>>(n)
+        val firstShown = (0 until n).map { i -> uhCands(base[i], rows[i].reading, bun).first.firstOrNull() }
+        for (i in 0 until n) {
+            val h = UserHistory()
+            for (fj in chrono) {
+                if (fj == i) continue
+                val shown = firstShown[fj] ?: continue
+                val committed = if (shown.surface == rows[fj].correct) uhShown(rows[fj], base[fj], shown) else uhGold(rows[fj], base[fj])
+                h.learn(rows[fj].reading, uhShown(rows[fj], base[fj], shown), committed, timeOf(fj))
+            }
+            loo[i] = after(i, h, timeOf(i)).first
+        }
+        return rep.map { it!! } to loo.map { it!! }
     }
 
     /** 端末で「正解を選んだ」ときに学習に渡る文節（近似、クラスの説明）。 */
