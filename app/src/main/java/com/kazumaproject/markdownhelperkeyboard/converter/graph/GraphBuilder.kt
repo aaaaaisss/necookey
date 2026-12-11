@@ -27,13 +27,19 @@ class GraphBuilder {
         val input: String,
         val signature: Int,
         val graph: MutableMap<Int, MutableList<Node>>,
+        /** 同じ入力の再利用で構築時の副作用（ScreenNames・文脈加点の状態表示）を再現するための記録（null = forget）。 */
+        val screenNameMatches: List<ScreenNames.Match>? = null,
+        val contextBonusApplied: Boolean = false,
+        val contextBonusWords: List<String> = emptyList(),
     )
 
     internal class IncrementalGraph(
         override var reusedThroughEndIndex: Int,
         override val conversionSignature: Int,
         override var forwardDpReusableThroughEndIndex: Int = reusedThroughEndIndex,
-    ) : LinkedHashMap<Int, MutableList<Node>>(), IncrementalGraphMetadata
+    ) : LinkedHashMap<Int, MutableList<Node>>(), IncrementalGraphMetadata {
+        override var buildToken: Any? = null
+    }
 
     @Volatile
     private var cachedGraph: CachedGraph? = null
@@ -326,6 +332,24 @@ class GraphBuilder {
                 str.substring((it.input.length - 1).coerceAtLeast(0))
                     .windowed(2)
                     .none { pair -> pair[0].isAsciiAlphabet() && pair[1].isAsciiAlphabet() }
+        }
+        // 同じ入力・同じ署名の再構築（2 段バーは 1 打鍵で予測・変換・並べ替えプールの 3 回同じ入力を問い合わせる）は
+        // 構築済みのグラフの写しを返す（全区間の辞書引きを省く。中身は構築した直後と同じ）。2026-12-11 lean
+        val sameInput = cachedGraph?.takeIf {
+            sameInputReuseEnabled && graphNodeTrace == null && it.signature == signature && it.input == str
+        }
+        if (sameInput != null) {
+            val copy = IncrementalGraph(str.length, signature).apply {
+                buildToken = sameInput
+                sameInput.graph.forEach { (endIndex, nodes) ->
+                    put(endIndex, nodes.mapTo(mutableListOf()) { it.copyForGraphBuild() })
+                }
+            }
+            contextBonusApplied = sameInput.contextBonusApplied
+            contextBonusWords.addAll(sameInput.contextBonusWords)
+            val names = sameInput.screenNameMatches
+            if (names == null) ScreenNames.forget(str) else ScreenNames.record(str, names)
+            return finishGraph(copy, str, lexicon, LearningScorePolicy.clock())
         }
         val reusablePrefixLength = reusable?.input?.length ?: -1
 
@@ -1328,8 +1352,22 @@ class GraphBuilder {
             input = str,
             signature = signature,
             graph = graph.deepCopyForGraphBuild(),
+            screenNameMatches = if (screenNameList.isEmpty()) null else ScreenNames.matchesFor(str),
+            contextBonusApplied = contextBonusApplied,
+            contextBonusWords = contextBonusWords.toList(),
         )
         cachedGraph = updatedCache
+        (graph as? IncrementalGraph)?.buildToken = updatedCache
+        return finishGraph(graph, str, lexicon, learnedCostNow)
+    }
+
+    /** 構築後の共通処理（固有名詞の区間・文脈の状態表示・学習した区切り）。新規構築と同じ入力の写しの両方で通る。 */
+    private fun finishGraph(
+        graph: MutableMap<Int, MutableList<Node>>,
+        str: String,
+        lexicon: ContextLexicon?,
+        learnedCostNow: Long,
+    ): MutableMap<Int, MutableList<Node>> {
         // 固有名詞だけの語の区間（並べ替えが新しい名前を持ち込むのを止める歯止め用、ProperNounSpans）
         ProperNounSpans.record(str, graph)
         if (lexicon != null) {
@@ -1402,7 +1440,11 @@ class GraphBuilder {
         return result
     }
 
-    private companion object {
+    companion object {
+        /** 同じ入力のグラフ再利用（lean-1211）。false で従来どおり毎回全区間を構築する（評価の比較用）。 */
+        @JvmStatic
+        @Volatile
+        var sameInputReuseEnabled: Boolean = true
         // app/src/main/assets/id.def: 名詞,サ変接続,*,*,*,*,*
         const val MOZC_UNKNOWN_POS_ID: Short = 1841
         const val MOZC_MAX_WORD_COST = 32767

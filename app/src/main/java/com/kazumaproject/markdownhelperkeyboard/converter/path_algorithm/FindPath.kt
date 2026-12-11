@@ -42,6 +42,8 @@ class FindPath(
         val connectionMatrixIdentity: Int,
         val beamWidth: Int,
         val nodesBeforePreviousEnd: Map<Int, MutableList<Node>>,
+        /** 前向き DP を計算したグラフの構築（[IncrementalGraphMetadata.buildToken]）。もう一方の経路（文節なし）は null。 */
+        val buildToken: Any? = null,
     )
 
     @Volatile
@@ -979,6 +981,11 @@ class FindPath(
     }
 
     companion object {
+        /** 同じ構築の写しで前向き DP を再利用する（lean-1211）。false で毎回最初から計算する（比較用）。 */
+        @JvmStatic
+        @Volatile
+        var sameBuildForwardDpReuseEnabled: Boolean = true
+
         /** 探索コスト・位置・長さが同じときだけ使う順序（本家 #1389。identityHashCode だと実行ごとに順が変わる）。 */
         private val tiedNodeOrder = compareBy<Node> { it.yomiUsed }
             .thenBy { it.tango }
@@ -1606,17 +1613,28 @@ class FindPath(
         val reusableForwardDp = forwardDpCache?.takeIf { cached ->
             forwardDpTrace == null &&
                 incrementalMetadata != null &&
-                incrementalMetadata.forwardDpReusableThroughEndIndex == cached.inputLength &&
                 incrementalMetadata.conversionSignature == cached.conversionSignature &&
-                length == cached.inputLength + 1 &&
+                (
+                    (
+                        incrementalMetadata.forwardDpReusableThroughEndIndex == cached.inputLength &&
+                            length == cached.inputLength + 1
+                    ) || (
+                        // 同じ構築の写し（同じ入力の 2 回目以降の問い合わせ、lean-1211）: 最後の位置だけ計算し直す
+                        sameBuildForwardDpReuseEnabled &&
+                            cached.buildToken != null &&
+                            cached.buildToken === incrementalMetadata.buildToken &&
+                            incrementalMetadata.forwardDpReusableThroughEndIndex == length &&
+                            length == cached.inputLength
+                    )
+                ) &&
                 cached.connectionMatrixIdentity == System.identityHashCode(connectionMatrix) &&
                 cached.beamWidth == effectiveBeamWidth
         }
         val forwardDpStartPosition = if (reusableForwardDp != null) {
             reusableForwardDp.nodesBeforePreviousEnd.forEach { (position, nodes) ->
-                graph[position] = nodes
+                if (position < length) graph[position] = nodes
             }
-            reusableForwardDp.inputLength
+            if (length == reusableForwardDp.inputLength) length else reusableForwardDp.inputLength
         } else {
             1
         }
@@ -1647,6 +1665,7 @@ class FindPath(
                 nodesBeforePreviousEnd = (0 until length).associateWithTo(LinkedHashMap()) { position ->
                     graph[position]?.toMutableList() ?: mutableListOf()
                 },
+                buildToken = incrementalMetadata.buildToken,
             )
         } else {
             null
