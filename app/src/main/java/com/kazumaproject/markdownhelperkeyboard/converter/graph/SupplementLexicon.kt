@@ -17,6 +17,10 @@ internal object SupplementLexicon {
     private const val ORG: Short = 1929 // 名詞,固有名詞,組織
     private const val KEIDOU: Short = 1931 // 名詞,形容動詞語幹
     private const val GODAN_TA_CONN: Short = 841 // 動詞,自立,五段動詞,連用タ接続
+    private const val ICHIDAN_BASE: Short = 680 // 動詞,自立,一段,基本形（ら抜きの可能: 変えれる・出れる・寝れる）
+    private const val ADJ_BASE: Short = 2425 // 形容詞,自立,アウオ段,基本形
+    private const val ADJ_TE: Short = 2454 // 形容詞,自立,アウオ段,連用テ接続
+    private const val ADJ_TA: Short = 2449 // 形容詞,自立,アウオ段,連用タ接続
 
     /** 足す語（辞書に無いか、あっても経路に乗らない語）。 */
     val ENTRIES: List<Entry> = listOf(
@@ -47,6 +51,26 @@ internal object SupplementLexicon {
         // 怒っ（五段 連用タ接続）: 怒る の活用形のうち おこっ だけが無く 怒った・怒って・怒ってる が一度も候補に出なかった
         // （2026-11-19 fix-1118 T5 から移植）。起こっ（2775）より少し高く、文脈のない おこった は 起こった のまま
         Entry("おこっ", "怒っ", GODAN_TA_CONN, GODAN_TA_CONN, 2800),
+        // --- 2026-12-11 辞書の監査 4a: 誤り行と口語コーパス（Open2ch）で多いのに辞書に無い一般語・口語（固有名詞は入れない）---
+        Entry("ばんごはん", "晩ご飯", NOUN, NOUN, 5000),
+        Entry("かえれる", "変えれる", ICHIDAN_BASE, ICHIDAN_BASE, 4300),
+        Entry("しかたない", "仕方ない", ADJ_BASE, ADJ_BASE, 4250),
+        Entry("しかたなく", "仕方なく", ADJ_TE, ADJ_TE, 4350),
+        Entry("しかたなかっ", "仕方なかっ", ADJ_TA, ADJ_TA, 4400),
+        Entry("こみゅ", "コミュ", NOUN, NOUN, 6000),
+        Entry("こみゅしょう", "コミュ障", NOUN, NOUN, 5500),
+        Entry("ふるえごえ", "震え声", NOUN, NOUN, 5500),
+        Entry("のーこん", "ノーコン", NOUN, NOUN, 6000),
+        Entry("しもねた", "下ネタ", NOUN, NOUN, 5000),
+        Entry("なまごみ", "生ゴミ", NOUN, NOUN, 5000),
+        Entry("ばいとさき", "バイト先", NOUN, NOUN, 5000),
+        Entry("もとねた", "元ネタ", NOUN, NOUN, 5000),
+        Entry("かちぐみ", "勝ち組", NOUN, NOUN, 5000),
+        Entry("まけぐみ", "負け組", NOUN, NOUN, 5000),
+        Entry("でれる", "出れる", ICHIDAN_BASE, ICHIDAN_BASE, 4500),
+        Entry("ねれる", "寝れる", ICHIDAN_BASE, ICHIDAN_BASE, 4500),
+        Entry("なげれる", "投げれる", ICHIDAN_BASE, ICHIDAN_BASE, 5000),
+        Entry("みれる", "観れる", ICHIDAN_BASE, ICHIDAN_BASE, 5500),
     )
 
     private val BY_FIRST: Map<Char, List<Entry>> = ENTRIES.groupBy { it.yomi[0] }
