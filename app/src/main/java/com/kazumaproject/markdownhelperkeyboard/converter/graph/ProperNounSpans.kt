@@ -21,6 +21,12 @@ object ProperNounSpans {
 
     fun isProperPos(id: Short): Boolean = id in 1920..1929
 
+    /**
+     * サ変（Mozc 1841 の素の 名詞,サ変接続）に紛れた中黒入りの項目（約 2.7 万: ビル・ゲイツ、ヴャチェスラフ・モロトフ、〜中学校・高等学校）。
+     * 中黒入りの 1841 はほぼ全部が外国人名・作品名・学校名なので、固有名詞と同じに扱う（2026-12-11）。
+     */
+    fun isProperLike(id: Short, tango: String): Boolean = isProperPos(id) || (id.toInt() == 1841 && tango.indexOf('・') >= 0)
+
     private fun key(start: Int, end: Int, tango: String) = "$start\t$end\t$tango"
 
     fun record(input: String, graph: Map<Int, List<Node>>) {
@@ -30,7 +36,7 @@ object ProperNounSpans {
             for (n in list) {
                 if (n.tango.isEmpty()) continue
                 val k = key(n.sPos, end, n.tango)
-                val proper = n.candidateSource == CandidateSource.SYSTEM && isProperPos(n.l)
+                val proper = n.candidateSource == CandidateSource.SYSTEM && isProperLike(n.l, n.tango)
                 val prev = state[k]
                 state[k] = if (prev == null) proper else prev && proper
             }

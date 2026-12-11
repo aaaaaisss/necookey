@@ -45,4 +45,14 @@ class ProperNounGuardTest {
         ProperNounSpans.record(input, nodes.groupBy { it.sPos + it.len })
         assertNull(SumireLmGate.avoidIntroducedProperNoun(input, toks, reads, listOf(2, 0, 1), null))
     }
+
+    @Test
+    fun nakaguroSahenEntryCountsAsProperNoun() {
+        val inp = "びるげいつ"
+        val nodes = listOf(n(0, inp, "ビル・ゲイツ", 1841), n(0, inp, "ビルゲイツ", 1851), n(0, inp, "給料", 1841))
+        ProperNounSpans.record(inp, nodes.groupBy { it.sPos + it.len })
+        assertEquals(true, ProperNounSpans.isProperOnly(inp, 0, 5, "ビル・ゲイツ"))
+        assertEquals(false, ProperNounSpans.isProperOnly(inp, 0, 5, "給料"))
+        assertEquals(false, ProperNounSpans.isProperOnly(inp, 0, 5, "ビルゲイツ"))
+    }
 }
