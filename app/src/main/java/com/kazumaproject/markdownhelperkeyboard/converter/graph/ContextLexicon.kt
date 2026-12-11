@@ -26,6 +26,8 @@ class ContextLexicon private constructor(
     private val singles: Set<String> = emptySet(),
     /** 画面の人名・地名（[ScreenNames]、画面の層だけ）。GraphBuilder が読みを探し、最終の 1 位で画面の表記にする。 */
     val names: List<ScreenNames.Name> = emptyList(),
+    /** 層のビット → 文字列（作ったときの [build] の texts）。雰囲気ベクトル（TopicCue）が文脈の語を取るのに使う。 */
+    val texts: Map<Int, String> = emptyMap(),
 ) {
     /** 画面のカタカナ語 [surface]（読み [reading]、層のビット [layers]）。 */
     class KanaWord(val reading: String, val surface: String, val layers: Int)
@@ -185,7 +187,7 @@ class ContextLexicon private constructor(
                 val reading = toHiragana(surface) ?: continue
                 byFirst.getOrPut(reading[0]) { ArrayList() }.add(KanaWord(reading, surface, layers))
             }
-            return ContextLexicon(revision, expiresAt, words, stems, byFirst, singles, screenNames.take(ScreenNames.MAX_NAMES))
+            return ContextLexicon(revision, expiresAt, words, stems, byFirst, singles, screenNames.take(ScreenNames.MAX_NAMES), texts)
         }
 
         internal fun isKanji(c: Char): Boolean = c in '\u4E00'..'\u9FFF' || c == '々'

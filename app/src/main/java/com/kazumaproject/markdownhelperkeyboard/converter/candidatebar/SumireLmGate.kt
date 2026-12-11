@@ -106,6 +106,11 @@ object SumireLmGate {
         }
         // 係り受けの決め手（2026-12-10）: 同じ読みで漢字だけ違う候補どうしだけ、名詞＋格助詞→用言 の PPMI で加点（表が無ければ何もしない）。
         if (dependencyCue) DependencyCue.promote(inputs.map { it.tokens }, inputs.map { it.readings }, scores)
+        // 雰囲気（話題）ベクトル（2026-12-11、[TopicCue]）: 左文脈・最近の確定・画面の語の話題と、漢字だけ違う候補の語の近さで加点（表が無ければ何もしない）。
+        TopicCue.promote(inputs.map { it.tokens }, inputs.map { it.readings }, scores, leftContext,
+            com.kazumaproject.markdownhelperkeyboard.converter.graph.ContextLexicon.current()) { k ->
+            pool[k].type == CANDIDATE_TYPE_USER_DICTIONARY || pool[k].type == CANDIDATE_TYPE_LEARNED_DICTIONARY
+        }
         // 同点は Sumire の順を保つ。
         var order = pool.indices.sortedWith(compareByDescending<Int> { scores[it] }.thenBy { it })
         if (blocksRareSingleKanji(input, pool, order[0])) {

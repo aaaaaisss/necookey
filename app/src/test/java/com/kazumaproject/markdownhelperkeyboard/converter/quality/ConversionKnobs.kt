@@ -87,6 +87,14 @@ internal object ConversionKnobs {
                 com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.DependencyCue.weight = value.toDouble() / 100.0
                 System.getenv("NK_DEPCUE")?.takeIf { it.isNotBlank() }?.let { p -> java.io.File(p).inputStream().use { com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.DependencyCue.load(it) } }
             }
+            "topic" -> {
+                // topic=0 で切る、topic=<重み×100>。表は NK_TOPIC（words.txt と vec.i8 のある dir）。
+                val t = com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.TopicCue
+                t.weight = value.toDouble() / 100.0
+                System.getenv("NK_TOPIC")?.takeIf { it.isNotBlank() }?.let { p ->
+                    java.io.File(p, "words.txt").inputStream().use { w -> java.io.File(p, "vec.i8").inputStream().use { v -> t.load(w, v) } }
+                }
+            }
             "disc" -> {
                 // disc=0 で切る、disc=<百分の一> でマージン。表は NK_DISC（dv.i8 と dv.tsv のある dir）。
                 val d = com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.DiscRerank

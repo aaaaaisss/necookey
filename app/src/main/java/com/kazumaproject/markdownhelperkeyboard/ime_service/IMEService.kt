@@ -8521,6 +8521,10 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 try {
                     assets.open("dep_cue/dep_cue.tsv").use { com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.DependencyCue.load(it) }
                 } catch (e: java.io.FileNotFoundException) { }
+                // 雰囲気（話題）ベクトル（口語コーパスの語の共起から、2026-12-11）。あれば並べ替えで漢字だけ違う候補どうしに使う。
+                try {
+                    assets.open("topic_vec/words.txt").use { w -> assets.open("topic_vec/vec.i8").use { v -> com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.TopicCue.load(w, v) } }
+                } catch (e: java.io.FileNotFoundException) { }
                 // 識別学習の並べ替え段の重み（口語コーパスで学んだハッシュ素性、2026-12-10）。あれば並べ替えの最後に使う。
                 try {
                     assets.open("disc_rerank/dv.i8").use { t -> assets.open("disc_rerank/dv.tsv").use { m -> com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.DiscRerank.load(t, m) } }
