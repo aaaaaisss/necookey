@@ -122,6 +122,7 @@ internal object ConversionKnobs {
             "rp" -> com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.LatticeLmCost.rarePen = value.toInt()
             "ub" -> com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.LatticeLmCost.uniBeta = value.toFloat()
             "mus" -> com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.LatticeLmCost.muScale = value.toFloat()
+            "udn" -> com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.LatticeLmCost.userDictNeutral = value == "1"
             "oov" -> com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.LatticeLmCost.oovSplit = value.toInt()
             "pd" -> com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.ParticleDropConnection.penalty = value.toInt()
             "pdn" -> com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.ParticleDropConnection.includeNonIndependent = value.toInt()

@@ -47,6 +47,21 @@ object LatticeLmCost {
     /** 既定 1（2026-12-05 古典変換器改造で採用）: 1 なら表に無い漢字を含む複合語を（2 ならかなだけの語も、0 で従来）、表にある部分語の最長一致に分けて見積もる（下限コストで頭打ちにしない）。 */
     @Volatile @JvmStatic var oovSplit: Int = DEFAULT_OOV_SPLIT
 
+    /**
+     * 既定 true（2026-12-11）: ユーザー辞書の語（ユーザーが登録した名前など）には LM の語彙外の扱い（部分語への分割 [oovSplit]・OMEGA）も
+     * 単語の確率も掛けず、1 語ごとの定数 MU だけを足す（[userDictCorrection]）。直後の語の文脈としても分割しない（表に無ければ alpha = 1 の unigram）。
+     * 表に無い名前（悠星・瑠夏）は分割で部分語の LM コストを積まれ、同じ読みのシステム語（優勢・郵政・ルカ）に負けていた。
+     * 学習語（LEARNED_DICTIONARY）は対象外。false で従来どおり。
+     */
+    @Volatile @JvmStatic var userDictNeutral: Boolean = true
+
+    /** ユーザー辞書ノードの補正 = MU（LM 項なし＝その語は文脈から確実に出るとみなす。システム語どうしの差は従来どおり）。 */
+    @JvmStatic
+    fun userDictCorrection(t: Table): Int = Math.round(t.mu * muScale)
+
+    @JvmStatic
+    internal fun isUserDict(node: Node) = node.candidateSource == com.kazumaproject.graph.CandidateSource.USER_DICTIONARY
+
     /** 左文脈（確定済みの直前の文字列、既定 null）。null でなければ BOS からの辺を、その末尾の語（表にある最長の接尾 8 字まで）を前の語として引く。 */
     @Volatile @JvmStatic var leftContext: String? = null
     @Volatile private var ctxCache: Triple<Table, String, String?>? = null
@@ -67,8 +82,9 @@ object LatticeLmCost {
     fun correction(prev: Node, node: Node): Int {
         val t = table ?: return 0
         if (node.mozcNodeType == MozcNodeType.EOS || node.tango == "EOS") return 0
+        if (userDictNeutral && isUserDict(node)) return userDictCorrection(t)
         val bos = prev.mozcNodeType == MozcNodeType.BOS || prev.tango == "BOS"
-        val c = t.correction(if (bos) leftWord(t) else lmContextWord(prev).let { if (oovSplit != 0) t.contextWord(it) else it }, lmWord(node))
+        val c = t.correction(if (bos) leftWord(t) else lmContextWord(prev).let { if (oovSplit != 0 && !(userDictNeutral && isUserDict(prev))) t.contextWord(it) else it }, lmWord(node))
         var pen = 0
         if (rareMode == 3) {
             // 短い珍しい漢字語（征矢＝そや、死体＝したい）が助詞・語尾をのみ込むのを抑える（2026-12-07）

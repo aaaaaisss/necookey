@@ -1,5 +1,6 @@
 package com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm
 
+import com.kazumaproject.graph.CandidateSource
 import com.kazumaproject.graph.MozcNodeType
 import com.kazumaproject.graph.Node
 import com.kazumaproject.markdownhelperkeyboard.converter.Other.BOS
@@ -25,6 +26,7 @@ class LatticeLmCostTest {
     @After
     fun tearDown() {
         LatticeLmCost.table = null
+        LatticeLmCost.userDictNeutral = true
     }
 
     /** 語: 東京(lp1 -58, la -30), に(-34, -40), 行く(-66, -30)。対: (東京, に) = -10。floor -122。 */
@@ -90,6 +92,23 @@ class LatticeLmCostTest {
         assertEquals(0, LatticeLmCost.correction(node("東京"), node("EOS", MozcNodeType.EOS)))
         LatticeLmCost.table = null
         assertEquals(0, LatticeLmCost.correction(node("東京"), node("に")))
+    }
+
+    private fun userNode(tango: String) =
+        Node(l = 1, r = 1, score = 4000, f = 4000, tango = tango, len = 1, yomiUsed = tango, sPos = 0, candidateSource = CandidateSource.USER_DICTIONARY)
+
+    /** ユーザー辞書の語は MU だけ（分割・OMEGA・LM 項なし）。直後の語の文脈としても分割しない（2026-12-11）。 */
+    @Test
+    fun userDictionaryNodeGetsOnlyMu() {
+        LatticeLmCost.table = smallTable()
+        assertEquals(761, LatticeLmCost.correction(BOS, userNode("東京行く")))      // OOV compound: no split
+        assertEquals(761, LatticeLmCost.correction(node("に"), userNode("未知語x"))) // OOV: no floor/OMEGA
+        assertEquals(761, LatticeLmCost.correction(node("に"), userNode("東京")))    // known word too
+        assertEquals(2086, LatticeLmCost.correction(userNode("東京行く"), node("に"))) // context alpha = 1, not split to 行く
+        LatticeLmCost.userDictNeutral = false
+        assertEquals(3256, LatticeLmCost.correction(userNode("東京行く"), node("に"))) // old: context = last part 行く
+        assertEquals(4581, LatticeLmCost.correction(node("に"), userNode("東京")))
+        assertTrue(LatticeLmCost.correction(BOS, userNode("東京行く")) != 761)
     }
 
     @Test
