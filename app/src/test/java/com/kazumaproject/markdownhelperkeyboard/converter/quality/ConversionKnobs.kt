@@ -137,6 +137,7 @@ internal object ConversionKnobs {
             "lm" -> lmPath = value
             "lctx" -> lctx = value == "1"
             "ng" -> com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.SumireLmGate.numberGuard = value == "1"
+            "pg" -> com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.SumireLmGate.properNounGuard = value == "1"
             else -> error("unknown knob $key")
         }
     }

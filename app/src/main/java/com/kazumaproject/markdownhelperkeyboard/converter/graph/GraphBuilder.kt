@@ -1330,6 +1330,8 @@ class GraphBuilder {
             graph = graph.deepCopyForGraphBuild(),
         )
         cachedGraph = updatedCache
+        // 固有名詞だけの語の区間（並べ替えが新しい名前を持ち込むのを止める歯止め用、ProperNounSpans）
+        ProperNounSpans.record(str, graph)
         if (lexicon != null) {
             com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.ScreenContextStore.noteLatticeContext(str, contextBonusApplied, contextBonusWords.toList())
         }

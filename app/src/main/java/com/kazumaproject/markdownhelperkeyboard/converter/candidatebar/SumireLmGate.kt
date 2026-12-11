@@ -143,6 +143,14 @@ object SumireLmGate {
         if (oddReadingGuard) avoidIntroducedOddReading(inputs.map { it.tokens }, inputs.map { it.readings }, order)?.let { order = it }
         // 識別学習の並べ替え段（2026-12-10、[DiscRerank]）: 表が無ければ何もしない。歯止めが 1 位を替えた文には使わない。
         DiscRerank.apply(pool.map { it.string }, inputs.map { it.tokens }, inputs.map { it.readings }, scores, order)?.let { order = it }
+        // 固有名詞の歯止め（2026-12-11）: 最後の 1 位が、ラティス 1 位に無い固有名詞だけの語（鳥羽・保田・宇野）を持ち込むなら、
+        // 持ち込まない最上位の候補を 1 位にする。画面・最近の確定にある語（isContextWord / ContextLexicon）、ユーザー辞書・学習の語は許す。
+        if (properNounGuard) {
+            val ctx = isContextWord ?: com.kazumaproject.markdownhelperkeyboard.converter.graph.ContextLexicon.current()?.let { lex -> { t: String -> lex.wordBonus(t) > 0 } }
+            avoidIntroducedProperNoun(input, inputs.map { it.tokens }, inputs.map { it.readings }, order, ctx) { k ->
+                pool[k].type == CANDIDATE_TYPE_USER_DICTIONARY || pool[k].type == CANDIDATE_TYPE_LEARNED_DICTIONARY
+            }?.let { order = it }
+        }
         debugSink?.invoke(pool, inputs, feats, scores, order)
         val margin = if (order.size > 1) scores[order[0]] - scores[order[1]] else null
         return Decision(top = pool[order[0]], margin = margin, ranked = order.map { pool[it] }, scores = order.map { scores[it] })
@@ -156,6 +164,55 @@ object SumireLmGate {
      */
     @Volatile
     var oddReadingGuard: Boolean = true
+
+    /** 固有名詞の歯止め（[avoidIntroducedProperNoun]）。評価用に切り替え可能。 */
+    @Volatile
+    var properNounGuard: Boolean = true
+
+    /**
+     * 並べ替え後の 1 位が、ラティス 1 位（order 0 = pool 0）に無い「読み区間・表記」の組で、システム辞書では固有名詞だけ
+     * （[com.kazumaproject.markdownhelperkeyboard.converter.graph.ProperNounSpans]）の語を含むなら、含まない最上位の候補を 1 位にする。
+     * 画面文脈の語（[isContextWord]）と、ユーザー辞書・学習の候補（[protectedAt]）は許す。変えないなら null。
+     */
+    internal fun avoidIntroducedProperNoun(
+        input: String,
+        tokens: List<List<String>>,
+        readings: List<List<String>>,
+        order: List<Int>,
+        isContextWord: ((String) -> Boolean)?,
+        protectedAt: (Int) -> Boolean = { false },
+    ): List<Int>? {
+        if (order.isEmpty() || order[0] == 0) return null
+        fun spans(c: Int): List<Triple<Int, Int, String>> {
+            val out = ArrayList<Triple<Int, Int, String>>()
+            var p = 0
+            val r = readings[c]
+            for (k in tokens[c].indices) {
+                val y = r.getOrElse(k) { "" }
+                out += Triple(p, p + y.length, tokens[c][k])
+                p += y.length
+            }
+            return out
+        }
+        val lattice = spans(0).toHashSet()
+        // 画面の名前（ScreenNames）が読める区間は許す（後段の名前の差し替えが、並べ替えの選んだ名前の表記を画面の表記に直す: 西城→西條）
+        val nameSpans = com.kazumaproject.markdownhelperkeyboard.converter.graph.ScreenNames.matchesFor(input).mapTo(HashSet()) { it.start to it.end }
+        fun introduces(c: Int): Boolean {
+            if (c == 0 || protectedAt(c)) return false
+            for (s in spans(c)) {
+                if (s.first == s.second || s in lattice || (s.first to s.second) in nameSpans) continue
+                // ひらがなだけの語（えいが 等、人名の読みだけの項目）は名前の持ち込みとみなさない
+                if (s.third.all { it in '\u3041'..'\u309F' || it == 'ー' }) continue
+                if (!com.kazumaproject.markdownhelperkeyboard.converter.graph.ProperNounSpans.isProperOnly(input, s.first, s.second, s.third)) continue
+                if (isContextWord != null && isContextWord(s.third)) continue
+                return true
+            }
+            return false
+        }
+        if (!introduces(order[0])) return null
+        val keep = order.firstOrNull { !introduces(it) } ?: return null
+        return listOf(keep) + order.filter { it != keep }
+    }
 
     internal fun avoidIntroducedOddReading(tokens: List<List<String>>, readings: List<List<String>>, order: List<Int>): List<Int>? {
         if (order.isEmpty() || order[0] == 0) return null
