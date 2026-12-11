@@ -2,7 +2,6 @@ package com.kazumaproject.markdownhelperkeyboard.ime_service
 
 import com.kazumaproject.markdownhelperkeyboard.converter.graph.SystemDictionaryErrata
 import com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.LatticeLmCost
-import com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.LearnedCost
 import android.annotation.SuppressLint
 import android.Manifest
 import android.content.ClipDescription
@@ -1460,12 +1459,6 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         private const val SUMIRE_LM_RETRY_MS = 30_000L
         /** 案2 ラティス辺コスト表（LatticeLmCost、SLC2）のアセット。ビルド時に lm-data から取得（無ければ従来どおり）。 */
         private const val LATTICE_LM_ASSET = "lattice_lm/lc_np1m.slc"
-        private const val LEARNED_COST_ASSET = "lattice_lm/learned.lrn"
-        private const val LEARNED_LM_ASSET = "lattice_lm/lc_learn.slc"
-        private const val L2_LM_ASSET = "lattice_lm/lc_l2.slc"
-        private const val RARE_MODE = 3
-        private const val RARE_COST = 6000
-        private const val RARE_PEN = 1000
         private const val NEXT_WORD_CANDIDATE_LIMIT = 6
 
         /** 予測の上から何個を「上位に出した」とみなすか（使われなければ弱める）。 */
@@ -2307,6 +2300,11 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         predictionConfig = preferences.predictionConfig
         mozcUTPersonName = preferences.mozcUTPersonName
         mozcUTPlaces = preferences.mozcUTPlaces
+        // 地名辞書は予測の地名候補でしか使わない: 設定がオフなら読まない・オンになったら読む（lean-1211）
+        if (::kanaKanjiEngine.isInitialized && kanaKanjiEngine.placesDictionaryWanted != (mozcUTPlaces == true)) {
+            kanaKanjiEngine.placesDictionaryWanted = mozcUTPlaces == true
+            ioScope.launch { runCatching { kanaKanjiEngine.syncPlacesDictionary() } }
+        }
         mozcUTWiki = preferences.mozcUTWiki
         mozcUTNeologd = preferences.mozcUTNeologd
         mozcUTWeb = preferences.mozcUTWeb
@@ -2534,6 +2532,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
 
         // Asset opening and dictionary decoding must stay on IO. Only the lightweight candidate
         // refresh at the end of this job is dispatched back to the main thread.
+        kanaKanjiEngine.placesDictionaryWanted = appPreference.mozc_ut_places_preference == true
         dictionaryOverrideApplyJob = ioScope.launch {
             val revisionToApply = dictionaryOverrideStore.currentRevision
             val englishReadingEnabledToApply =
@@ -2790,6 +2789,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         suggestionAdapterFull?.setCandidateTextSize(candidateTextSize)
         suggestionClickNum = 0
         setCurrentInputType(editorInfo)
+        if (currentInputType !in passwordTypes && currentInputType !in numberTypes) prefetchRerankTables()
         suggestionAdapter?.setClipboardDescriptionTextVisibility(
             !(clipboardPreviewTapToDelete ?: false)
         )
@@ -2904,17 +2904,18 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
     }
 
     /**
-     * The zenz model lives in the separate :zenz process and is loaded lazily on the first
-     * rerank. Only under critical memory pressure (RUNNING_CRITICAL / COMPLETE) unbind it;
-     * BACKGROUND/MODERATE/RUNNING_LOW arrive often for the IME process and would leave the
-     * model cold on the next keystroke, so they keep it warm. Unbind so that process and its model/KV buffers can be reclaimed;
-     * the next rerank reconnects and re-initializes it. UI_HIDDEN alone does not release it.
+     * 並べ替えだけで使う表（dep_cue・topic_vec・disc_rerank、約 17.6 MB）は、メモリが本当に足りないとき
+     * （RUNNING_CRITICAL / COMPLETE）だけ手放す。BACKGROUND/MODERATE/RUNNING_LOW は IME によく来るので残す。
+     * 次の並べ替えの前に読み直す（lean-1211）。
      */
     @Suppress("DEPRECATION")
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        val release = level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+        if (level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
             level == android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE
+        ) {
+            releaseRerankTables()
+        }
     }
 
     override fun onDestroy() {
@@ -8531,26 +8532,14 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         ioScope.launch {
             val table = try {
                 val t0 = SystemClock.uptimeMillis()
-                // 学習した重み（learned.lrn）とラティスの切り方で作り直した LM（lc_learn.slc）が両方あればそれを使う（2026-12-06）。
-                // 片方だけでは使わない（重みは新しい LM と組で学習したもの）。無ければ従来の表。
                 // 変な読みの表（毛＝まお・打ち＝ぶち 等、2026-12-07）。あれば読み込んで有効にする。
                 try {
                     assets.open("reading_fix/odd_a.tsv").use { SystemDictionaryErrata.loadOdd(it) }
                     SystemDictionaryErrata.oddPenalty = 3000
                     SystemDictionaryErrata.oddKana = 300
                 } catch (e: java.io.FileNotFoundException) { }
-                // 係り受けの決め手の表（名詞＋格助詞→用言の PPMI、2026-12-10）。あれば並べ替えで同音の漢字どうしにだけ使う。
-                try {
-                    assets.open("dep_cue/dep_cue.tsv").use { com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.DependencyCue.load(it) }
-                } catch (e: java.io.FileNotFoundException) { }
-                // 雰囲気（話題）ベクトル（口語コーパスの語の共起から、2026-12-11）。あれば並べ替えで漢字だけ違う候補どうしに使う。
-                try {
-                    assets.open("topic_vec/words.txt").use { w -> assets.open("topic_vec/vec.i8").use { v -> com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.TopicCue.load(w, v) } }
-                } catch (e: java.io.FileNotFoundException) { }
-                // 識別学習の並べ替え段の重み（口語コーパスで学んだハッシュ素性、2026-12-10）。あれば並べ替えの最後に使う。
-                try {
-                    assets.open("disc_rerank/dv.i8").use { t -> assets.open("disc_rerank/dv.tsv").use { m -> com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.DiscRerank.load(t, m) } }
-                } catch (e: java.io.FileNotFoundException) { }
+                // 並べ替えだけで使う表（dep_cue・topic_vec・disc_rerank）はここでは読まない。
+                // 並べ替えの直前（ensureRerankTablesLoaded）と日本語の入力欄が開いたとき（prefetchRerankTables）に読む（lean-1211）。
                 // 辞書の不良項目（人名で登録した一般語・読み違い・安すぎる異体字、2026-12-09）。
                 try {
                     assets.open("reading_fix/entry_drop.tsv").use { SystemDictionaryErrata.loadEntryDrops(it) }
@@ -8559,22 +8548,9 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                     assets.open("reading_fix/odd_b.tsv").use { SystemDictionaryErrata.loadOddB(it) }
                     SystemDictionaryErrata.oddPenaltyB = 1000
                 } catch (e: java.io.FileNotFoundException) { }
-                // 会話寄りの LM（L2、2026-12-06）があれば最優先で使う。短い珍しい漢字語ののみ込み抑え（2026-12-07）も一緒に。
-                val l2 = try { assets.open(L2_LM_ASSET).use { LatticeLmCost.load(it) } } catch (e: java.io.FileNotFoundException) { null }
-                if (l2 != null) {
-                    LatticeLmCost.rareMode = RARE_MODE
-                    LatticeLmCost.rareCost = RARE_COST
-                    LatticeLmCost.rareLen = 3
-                    LatticeLmCost.rarePen = RARE_PEN
-                }
-                val learned = if (l2 != null) null else try {
-                    val lrn = assets.open(LEARNED_COST_ASSET).use { LearnedCost.load(it) }
-                    val lm = assets.open(LEARNED_LM_ASSET).use { LatticeLmCost.load(it) }
-                    lrn to lm
-                } catch (e: java.io.FileNotFoundException) { null }
-                if (learned != null && latticeLmLoadStarted) LearnedCost.table = learned.first
-                (l2 ?: learned?.second ?: assets.open(LATTICE_LM_ASSET).use { LatticeLmCost.load(it) }).also {
-                    Timber.d("lattice-lm: %d words, %d pairs in %d ms (learned=%b)", it.wordCount, it.pairCount, SystemClock.uptimeMillis() - t0, learned != null)
+                // L2・学習コスト（lc_l2.slc / learned.lrn / lc_learn.slc）はアセットに入らないので開かない（lean-1211）
+                assets.open(LATTICE_LM_ASSET).use { LatticeLmCost.load(it) }.also {
+                    Timber.d("lattice-lm: %d words, %d pairs in %d ms", it.wordCount, it.pairCount, SystemClock.uptimeMillis() - t0)
                 }
             } catch (e: java.io.FileNotFoundException) {
                 Timber.d("lattice-lm: no table asset")
@@ -8584,6 +8560,64 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 null
             }
             if (table != null && latticeLmLoadStarted) LatticeLmCost.table = table
+        }
+    }
+
+    private val rerankTablesMutex = Mutex()
+    @Volatile private var rerankTablesLoaded = false
+
+    /** 並べ替えだけで使う表を読む（形式・中身は変えない。読む時期だけ、lean-1211）。 */
+    private fun loadRerankTablesNow() {
+        // 係り受けの決め手の表（名詞＋格助詞→用言の PPMI、2026-12-10）。あれば並べ替えで同音の漢字どうしにだけ使う。
+        try {
+            assets.open("dep_cue/dep_cue.tsv").use { com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.DependencyCue.load(it) }
+        } catch (e: java.io.FileNotFoundException) { }
+        // 雰囲気（話題）ベクトル（口語コーパスの語の共起から、2026-12-11）。あれば並べ替えで漢字だけ違う候補どうしに使う。
+        try {
+            assets.open("topic_vec/words.txt").use { w -> assets.open("topic_vec/vec.i8").use { v -> com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.TopicCue.load(w, v) } }
+        } catch (e: java.io.FileNotFoundException) { }
+        // 識別学習の並べ替え段の重み（口語コーパスで学んだハッシュ素性、2026-12-10）。あれば並べ替えの最後に使う。
+        try {
+            assets.open("disc_rerank/dv.i8").use { t -> assets.open("disc_rerank/dv.tsv").use { m -> com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.DiscRerank.load(t, m) } }
+        } catch (e: java.io.FileNotFoundException) { }
+    }
+
+    /** 並べ替えの前に必ず呼ぶ: まだなら読み終わるまで待つ（並べ替えが表なしで走ることはない）。 */
+    private suspend fun ensureRerankTablesLoaded() {
+        if (rerankTablesLoaded) return
+        rerankTablesMutex.withLock {
+            if (rerankTablesLoaded) return@withLock
+            withContext(Dispatchers.IO + NonCancellable) {
+                try { loadRerankTablesNow() } catch (e: Exception) { Timber.w(e, "rerank tables: load failed") }
+            }
+            rerankTablesLoaded = true
+        }
+    }
+
+    /** 日本語の入力欄が開いたら、最初の並べ替えより前に裏で読み始める（SUMIRE-LM の表があるときだけ）。 */
+    private fun prefetchRerankTables() {
+        if (rerankTablesLoaded || rerankTablesMutex.isLocked) return
+        ioScope.launch {
+            val available = try {
+                File(filesDir, "$SUMIRE_LM_TABLE_DIR/meta.tsv").isFile ||
+                    getExternalFilesDir(null)?.let { File(it, "$SUMIRE_LM_TABLE_DIR/meta.tsv").isFile } == true ||
+                    assets.list(SUMIRE_LM_TABLE_DIR).orEmpty().contains("meta.tsv")
+            } catch (e: Exception) { false }
+            if (available) ensureRerankTablesLoaded()
+        }
+    }
+
+    /** メモリが本当に足りないとき（RUNNING_CRITICAL / COMPLETE）だけ手放す。次の並べ替えの前に読み直す。 */
+    private fun releaseRerankTables() {
+        if (!rerankTablesMutex.tryLock()) return
+        try {
+            if (!rerankTablesLoaded) return
+            rerankTablesLoaded = false
+            com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.DependencyCue.data = null
+            com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.TopicCue.data = null
+            com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.DiscRerank.weights = null
+        } finally {
+            rerankTablesMutex.unlock()
         }
     }
 
@@ -8608,7 +8642,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             sumireLmLastMissAt = Long.MIN_VALUE
             sumireLmLastTop = null
         }
-        sumireLmReranker?.let { return it }
+        sumireLmReranker?.let { ensureRerankTablesLoaded(); return it }
         val now = SystemClock.uptimeMillis()
         if (sumireLmLastMissAt != Long.MIN_VALUE && now - sumireLmLastMissAt < SUMIRE_LM_RETRY_MS) return null
         return sumireLmLoadMutex.withLock {
@@ -8627,7 +8661,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             Timber.d("sumire-lm: reranker %s", if (loaded != null) "loaded" else "not found")
             sumireLmReranker = loaded
             loaded
-        }
+        }.also { if (it != null) ensureRerankTablesLoaded() }
     }
 
     /** アセットに表（sumire_lm/meta.tsv ほか）があれば内部の [dir] へコピーする（既にあれば何もしない）。 */
@@ -8666,7 +8700,6 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         sumireTop: Candidate,
         context: ConversionContext,
         sumireCandidates: List<Candidate>,
-        onProvisional: suspend (Candidate) -> Unit,
         /** true = 画面文脈の同音の対の段（ScreenPairSelector）を回す。 */
         screenPair: Boolean = false,
         /** false = 並べ替えをせず（33 字以上など）、画面文脈の同音の対の段だけ。 */
@@ -8967,7 +9000,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 }
             }
             val outcome = try {
-                runSumireLmStep(insertString, sumireTop, context, baseCandidates, { show(it, provisional = true) })
+                runSumireLmStep(insertString, sumireTop, context, baseCandidates)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -14247,7 +14280,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 }
             }
             val outcome = try {
-                runSumireLmStep(insertString, sumireTop, context, conversion, { show(it, provisional = true) }, screenPair, rerank)
+                runSumireLmStep(insertString, sumireTop, context, conversion, screenPair, rerank)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -14508,6 +14541,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                     candidates = pool.candidates,
                 )
                 val reranker = if (necookeyRerankEnabled()) sumireLmReranker else null
+                if (reranker != null) ensureRerankTablesLoaded()
                 if (reranker != null && reading.length >= 2 && reading.isAllHiraganaWithSymbols() &&
                     currentInputType !in passwordTypes
                 ) {
@@ -15393,9 +15427,11 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                     if (insertString.length <= prefixMatchNumber) {
                         emptyList()
                     } else {
+                        val revision = userDictionaryRepository.conversionRevision
+                        val limit = userDictionaryPredictionCandidateLimit
                         userDictionaryRepository.searchByReadingPrefixSuspend(
                             prefix = insertString,
-                            limit = userDictionaryPredictionCandidateLimit,
+                            limit = limit,
                         ).map {
                             Candidate(
                                 string = it.word,
@@ -15403,7 +15439,9 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                                 length = it.reading.length.toUByte(),
                                 score = it.posScore,
                             )
-                        }.sortedWith(userDictionaryExactFirst(insertString))
+                        }.sortedWith(userDictionaryExactFirst(insertString)).also { list ->
+                            if (token != null) lastUserDictionaryPrefixLookup = UserDictionaryPrefixLookup(token, insertString, revision, limit, list)
+                        }
                     }
                 }
             } else {
@@ -15413,7 +15451,9 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
 
         val suggestionLearnRepository = learnedRepositoryForSuggestion()
         val learnDictionaryDeferred = async(Dispatchers.IO) {
-            if (enablePredictionSearchLearnDictionaryPreference == true &&
+            // UserHistoryStage が有効なら下で結果を捨てるので、学習辞書の予測（Room）は引かない（lean-1211）。
+            if (!UserHistoryStage.enabled &&
+                enablePredictionSearchLearnDictionaryPreference == true &&
                 suggestionLearnRepository != null
             ) {
                 measureDebugStage("IMEService.getSuggestionList.learnDictionary") {
@@ -15620,14 +15660,31 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         text.substringBefore('\n')
     }
 
+    /** 1 打鍵内のユーザー辞書の前方一致の結果（予測 → 変換で同じ問い合わせを 2 回引かない、lean-1211）。 */
+    private class UserDictionaryPrefixLookup(
+        val token: CandidateRequestToken,
+        val input: String,
+        val revision: Long,
+        val limit: Int,
+        val result: List<Candidate>,
+    )
+    @Volatile private var lastUserDictionaryPrefixLookup: UserDictionaryPrefixLookup? = null
+
     private suspend fun getSuggestionListWithoutPrediction(
         insertString: String,
         token: CandidateRequestToken,
         nBestOverride: Int? = null,
         coreResultSink: ((KanaKanjiQueryResult) -> Unit)? = null,
     ): List<Candidate> {
+        // 同じ打鍵の予測（getSuggestionList）で同じ読み・同じ件数・ユーザー辞書の版が同じなら、その結果をそのまま使う（lean-1211）。
+        val sharedUserDictionary = lastUserDictionaryPrefixLookup?.takeIf {
+            it.token === token && it.input == insertString &&
+                it.revision == userDictionaryRepository.conversionRevision &&
+                it.limit == userDictionaryPredictionCandidateLimit
+        }
         val resultFromUserDictionary = if (isUserDictionaryEnable == true) {
-            withContext(Dispatchers.IO) {
+            if (sharedUserDictionary != null) sharedUserDictionary.result
+            else withContext(Dispatchers.IO) {
                 val prefixMatchNumber = (userDictionaryPrefixMatchNumber ?: 2) - 1
                 if (insertString.length <= prefixMatchNumber) return@withContext emptyList<Candidate>()
                 userDictionaryRepository.searchByReadingPrefixSuspend(

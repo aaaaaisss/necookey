@@ -1335,6 +1335,10 @@ def releaseOnlyCompactDictionaryInputs = [
         "emoticon/tango_emoticon.dat", "emoticon/yomi_emoticon.dat", "emoticon/token_emoticon.dat",
         "symbol/tango_symbol.dat", "symbol/yomi_symbol.dat", "symbol/token_symbol.dat",
         "reading_correction/tango_reading_correction.dat", "reading_correction/yomi_reading_correction.dat", "reading_correction/token_reading_correction.dat",
+        // lean-1211: 実行時に読まないもの（id.def = mozc segmenter 生成の入力、英語読み辞書 = 設定ごと削除で常にオフ、manifest = 生成の検証用）
+        "id.def",
+        "english_reading/tango.dat.zip", "english_reading/yomi.dat.zip", "english_reading/token.dat.zip",
+        "mozc/segmenter_manifest.json", "mozc/node_attribute_manifest.json",
 ]
 tasks.withType(com.android.build.gradle.tasks.MergeSourceSetFolders).configureEach { mergeTask ->
     if (mergeTask.name.startsWith("merge") && mergeTask.name.endsWith("ReleaseAssets")) {

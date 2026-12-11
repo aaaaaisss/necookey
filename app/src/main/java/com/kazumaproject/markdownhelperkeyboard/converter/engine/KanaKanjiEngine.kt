@@ -399,7 +399,8 @@ class KanaKanjiEngine {
         }
 
         val newPerson = loadOptionalTripleDictionary(reader, DictionaryCategory.PERSON_NAME)
-        val newPlaces = loadOptionalTripleDictionary(reader, DictionaryCategory.PLACES)
+        // 地名辞書は予測の地名候補（設定 mozc_ut_places、既定オフ）でしか使わないので、オフなら読まない（lean-1211）
+        val newPlaces = if (placesDictionaryWanted) loadOptionalTripleDictionary(reader, DictionaryCategory.PLACES) else null
         val newWiki = loadOptionalTripleDictionary(reader, DictionaryCategory.WIKI)
         val newNeologd = loadOptionalTripleDictionary(reader, DictionaryCategory.NEOLOGD)
         val newWeb = loadOptionalTripleDictionary(reader, DictionaryCategory.WEB)
@@ -442,7 +443,8 @@ class KanaKanjiEngine {
             "DictionaryBinaryReader must be configured before optional dictionaries"
         }
         val newPerson = loadOptionalTripleDictionary(reader, DictionaryCategory.PERSON_NAME)
-        val newPlaces = loadOptionalTripleDictionary(reader, DictionaryCategory.PLACES)
+        // 地名辞書は予測の地名候補（設定 mozc_ut_places、既定オフ）でしか使わないので、オフなら読まない（lean-1211）
+        val newPlaces = if (placesDictionaryWanted) loadOptionalTripleDictionary(reader, DictionaryCategory.PLACES) else null
         val newWiki = loadOptionalTripleDictionary(reader, DictionaryCategory.WIKI)
         val newNeologd = loadOptionalTripleDictionary(reader, DictionaryCategory.NEOLOGD)
         val newWeb = loadOptionalTripleDictionary(reader, DictionaryCategory.WEB)
@@ -891,6 +893,27 @@ class KanaKanjiEngine {
         this.personSuccinctBitVectorIsLeaf = null
         this.personSuccinctBitVectorTokenArray = null
         this.personSuccinctBitVectorLBSTango = null
+    }
+
+    /**
+     * 地名辞書を読むか（IME が設定 mozc_ut_places から入れる）。地名辞書はラティスには入らず、予測の地名候補
+     * （getMozcUTPlace、同じ設定でだけ呼ばれる）でしか使わない。既定 true（テスト・他の呼び出し元は従来どおり）。lean-1211
+     */
+    @Volatile
+    var placesDictionaryWanted: Boolean = true
+
+    /** [placesDictionaryWanted] に合わせて地名辞書を読む・手放す（設定が変わったとき、IO スレッドで）。 */
+    fun syncPlacesDictionary() {
+        val reader = dictionaryBinaryReader ?: return
+        if (!isInitialOptionalDictionaryStateLoaded()) return
+        val want = placesDictionaryWanted
+        val loaded = placesYomiTrie != null
+        if (want && !loaded) {
+            val data = loadOptionalTripleDictionary(reader, DictionaryCategory.PLACES)
+            synchronized(this) { if (placesDictionaryWanted) assignPlacesDictionary(data) }
+        } else if (!want && loaded) {
+            synchronized(this) { assignPlacesDictionary(null) }
+        }
     }
 
     fun releasePlacesDictionary() {
