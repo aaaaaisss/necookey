@@ -21,7 +21,7 @@ class DiscRerankTest {
     }
 
     @After
-    fun tearDown() { DiscRerank.weights = null }
+    fun tearDown() { DiscRerank.weights = null; DiscRerank.latMargin = 2.0 }
 
     private val rd = listOf("かんじ", "が")
 
@@ -47,6 +47,20 @@ class DiscRerankTest {
         // 区切りが違う候補は替えない
         val r2 = listOf("かん", "じが")
         assertNull(DiscRerank.apply(listOf("漢字が", "缶じが"), listOf(listOf("漢字", "が"), listOf("缶", "じが")), listOf(rd, r2), doubleArrayOf(1.0, 0.5), listOf(0, 1)))
+    }
+
+    @Test
+    fun keepsLatticeTopOnlyWithHighConfidence() {
+        // pool 0（ラティス 1 位）= 感じが、並べ替え 1 位 = 漢字が（点 1.0 対 0.5）。素性差 3.0 → logit = 0.4343×(−0.5)+1.068×3.0−0.3729×(−1)+0.0159 = 3.37 > 2
+        val surf = listOf("感じが", "漢字が"); val toks = listOf(listOf("感じ", "が"), listOf("漢字", "が"))
+        assertEquals(listOf(0, 1), DiscRerank.keepLattice(surf, toks, listOf(rd, rd), doubleArrayOf(0.5, 1.0), listOf(1, 0)))
+        // 点差が大きいと戻さない: 0.4343×(−4)+3.204+0.373+0.016 = 1.86
+        assertNull(DiscRerank.keepLattice(surf, toks, listOf(rd, rd), doubleArrayOf(0.5, 4.5), listOf(1, 0)))
+        // 並べ替え 1 位が点の 1 位でない（歯止めが替えた）・ラティス 1 位のまま・NaN では何もしない
+        assertNull(DiscRerank.keepLattice(surf, toks, listOf(rd, rd), doubleArrayOf(1.5, 1.0), listOf(1, 0)))
+        assertNull(DiscRerank.keepLattice(surf, toks, listOf(rd, rd), doubleArrayOf(1.5, 1.0), listOf(0, 1)))
+        DiscRerank.latMargin = Double.NaN
+        assertNull(DiscRerank.keepLattice(surf, toks, listOf(rd, rd), doubleArrayOf(0.5, 1.0), listOf(1, 0)))
     }
 
     @Test

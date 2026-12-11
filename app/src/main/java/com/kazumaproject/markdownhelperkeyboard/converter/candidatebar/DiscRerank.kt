@@ -30,6 +30,24 @@ object DiscRerank {
     @Volatile
     var enabled: Boolean = true
 
+    /**
+     * ラティス 1 位を守る道（2026-12-11、[keepLattice]）: 並べ替えがラティス 1 位（pool 0）を替えた文で、
+     * logit = [latDs]·(点の差) + [latDv]·(素性の和の差) + [latDk]·(漢字数の差) + [latSg]·(区切りが違う) + [latBias]（ラティス 1 位 − 並べ替え 1 位）
+     * が [latMargin] を超えればラティス 1 位に戻す。係数は tr02（識別学習に使っていない 2 万文）で「どちらか一方だけが正解」の 2,635 対から
+     * ロジスティック回帰で学び、マージンは大検証セット（Open2ch held 4000 文）と評価セットで壊しが出ない値（2）を選んだ。NaN で切る。
+     */
+    @Volatile
+    var latMargin: Double = 2.0
+    const val latDs = 0.4343
+    const val latDv = 1.068
+    const val latDk = -0.3729
+    const val latSg = 0.1653
+    const val latBias = 0.0159
+
+    /** 確認用（メモリだけ）: ラティス 1 位に戻した回数。 */
+    @Volatile
+    var latticeKept: Int = 0
+
     /** 確認用（メモリだけ）: 1 位を替えた回数。 */
     @Volatile
     var promoted: Int = 0
@@ -104,5 +122,27 @@ object DiscRerank {
         if (best < 0) return null
         promoted++
         return listOf(best) + order.filter { it != best }
+    }
+
+    /**
+     * 並べ替えの 1 位（[order] の先頭）が点の 1 位で、ラティス 1 位（pool 0）と違うときだけ、ラティス 1 位に戻すかを決める。
+     * 戻すなら新しい順、戻さないなら null。[apply] が替えた文には使わない（呼ぶ側で）。
+     */
+    fun keepLattice(surfaces: List<String>, tokens: List<List<String>>, readings: List<List<String>>, scores: DoubleArray, order: List<Int>): List<Int>? {
+        val w = weights ?: return null
+        if (!enabled || latMargin.isNaN() || order.size < 2) return null
+        val top = order[0]
+        if (top == 0 || 0 !in order) return null
+        val byScore = scores.indices.maxWithOrNull(compareBy<Int> { scores[it] }.thenByDescending { it }) ?: return null
+        if (byScore != top) return null
+        if (readings[0].joinToString("") != readings[top].joinToString("")) return null
+        val crc = CRC32()
+        val dv = featureSum(tokens[0], readings[0], w, crc) - featureSum(tokens[top], readings[top], w, crc)
+        val dk = surfaces[0].count(::isKanji) - surfaces[top].count(::isKanji)
+        val sg = if (segSig(readings[0]) != segSig(readings[top]) || tokens[0].size != tokens[top].size) 1.0 else 0.0
+        val logit = latDs * (scores[0] - scores[top]) + latDv * dv + latDk * dk + latSg * sg + latBias
+        if (logit <= latMargin) return null
+        latticeKept++
+        return listOf(0) + order.filter { it != 0 }
     }
 }

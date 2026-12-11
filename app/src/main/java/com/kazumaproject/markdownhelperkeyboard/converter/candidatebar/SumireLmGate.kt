@@ -142,7 +142,10 @@ object SumireLmGate {
         if (numberGuard) keepLatticeNumber(pool, order)?.let { order = it }
         if (oddReadingGuard) avoidIntroducedOddReading(inputs.map { it.tokens }, inputs.map { it.readings }, order)?.let { order = it }
         // 識別学習の並べ替え段（2026-12-10、[DiscRerank]）: 表が無ければ何もしない。歯止めが 1 位を替えた文には使わない。
-        DiscRerank.apply(pool.map { it.string }, inputs.map { it.tokens }, inputs.map { it.readings }, scores, order)?.let { order = it }
+        val discOrder = DiscRerank.apply(pool.map { it.string }, inputs.map { it.tokens }, inputs.map { it.readings }, scores, order)
+        if (discOrder != null) order = discOrder
+        // ラティス 1 位を守る道（2026-12-11）: 識別学習の確信度が高いときだけ、並べ替えが替えたラティス 1 位に戻す。
+        else DiscRerank.keepLattice(pool.map { it.string }, inputs.map { it.tokens }, inputs.map { it.readings }, scores, order)?.let { order = it }
         // 固有名詞の歯止め（2026-12-11）: 最後の 1 位が、ラティス 1 位に無い固有名詞だけの語（鳥羽・保田・宇野）を持ち込むなら、
         // 持ち込まない最上位の候補を 1 位にする。画面・最近の確定にある語（isContextWord / ContextLexicon）、ユーザー辞書・学習の語は許す。
         if (properNounGuard) {

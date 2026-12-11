@@ -104,6 +104,11 @@ internal object ConversionKnobs {
                     java.io.File(p, "dv.i8").inputStream().use { t -> java.io.File(p, "dv.tsv").inputStream().use { m -> d.load(t, m) } }
                 }
             }
+            "lat" -> {
+                // lat=0 でラティス 1 位を守る道を切る、lat=<百分の一> でマージン（既定 200）。
+                val d = com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.DiscRerank
+                d.latMargin = if (value == "0") Double.NaN else value.toDouble() / 100.0
+            }
             "lms" -> DialectInflectionNodes.lmStemEnabled = value == "1"
             "tp" -> TsugihagiKanaRepair.position = value.toInt()
             "tc" -> TsugihagiKanaRepair.minWordCost = value.toInt()
