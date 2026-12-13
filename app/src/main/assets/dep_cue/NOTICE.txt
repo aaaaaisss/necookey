@@ -1,4 +1,5 @@
 dep_cue.tsv — 係り受けの決め手（名詞＋格助詞→用言の PPMI、2026-12-10）
+端末用はこれを NKT1（SortedKeyTable）に変換した dep_cue.nkt（中身は同じ、元の表は app/src/rerank-src/dep_cue/、2026-12-13）。
 文を復元できない統計量（対の回数から計算した PPMI）だけを含み、コーパスの本文は含まない。
 数えた元（train 分割のみ）:
 - おーぷん2ちゃんねる対話コーパス https://github.com/1never/open2ch-dialogue-corpus （Apache-2.0 表示。投稿本文の権利は投稿者・おーぷん2ちゃんねる）

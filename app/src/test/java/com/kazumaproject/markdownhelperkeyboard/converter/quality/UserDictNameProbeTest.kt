@@ -44,12 +44,8 @@ class UserDictNameProbeTest {
         val lc = lcFile?.inputStream()?.use { LatticeLmCost.load(it) }
         val reranker = System.getenv("NK_RERANK_DIR")?.takeIf { it.isNotBlank() }?.let { CandidateRerankers.load(File(it)) }
         val a = DeviceConfigConversion.assetsDir()
-        File(a, "disc_rerank").takeIf { it.isDirectory }?.let { p ->
-            File(p, "dv.i8").inputStream().use { t -> File(p, "dv.tsv").inputStream().use { m -> DiscRerank.load(t, m) } }
-        }
-        File(a, "topic_vec").takeIf { it.isDirectory }?.let { p ->
-            File(p, "words.txt").inputStream().use { w -> File(p, "vec.i8").inputStream().use { v -> TopicCue.load(w, v) } }
-        }
+        File(a, "disc_rerank").takeIf { it.isDirectory }?.let { p -> DiscRerank.loadDir(p) }
+        File(a, "topic_vec").takeIf { it.isDirectory }?.let { p -> TopicCue.loadDir(p) }
         out.append("lc=${lcFile} reranker=${reranker != null}\n")
         val readings = (System.getenv("NK_UDPROBE_IN")?.split(',') ?: listOf(
             "やまだたろう", "ゆうせい", "すずきゆうせい", "るか",

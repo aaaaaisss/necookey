@@ -1,16 +1,27 @@
 package com.kazumaproject.markdownhelperkeyboard.converter.candidatebar
 
+import java.io.File
 import java.io.InputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 /**
  * 係り受けの決め手（2026-12-10）: 隣どうしの共起では見えない「名詞＋格助詞 → 同じ文の次の用言」（この機械は…動かない、実家に…帰省）を
- * 口語コーパスで数えた PPMI 表（assets の dep_cue/dep_cue.tsv: 名詞の表層 \t 用言の語幹（最後の漢字まで） \t PPMI×16）で、
+ * 口語コーパスで数えた PPMI 表（元は dep_cue.tsv: 名詞の表層 \t 用言の語幹（最後の漢字まで） \t PPMI×16）で、
  * 並べ替えの 1 位と「読みの区切りが同じで、違う節点がどれも漢字↔漢字」の候補どうしの比較にだけ加点する。
+ * 端末ではアセット dep_cue/dep_cue.nkt（[SortedKeyTable] の NKT1、無圧縮）を mmap して引く（ヒープに展開しない、2026-12-13）。
  * 区切りが違う候補・かなと漢字の差には効かない。点の差 [weight]×ΔPPMI が 1 位との差を超えた候補だけが 1 位に上がる。
  * 品詞が無いので、節点の表記で近似する（名詞 = 表の名詞＋直後が助詞、用言 = その後の最初の漢字を含む節点で、後ろに助詞が続かないもの）。
  */
 object DependencyCue {
-    class Table(val ppmi: HashMap<String, Int>, val nouns: HashSet<String>)
+    /** 名詞\t語幹 → PPMI×16（[SortedKeyTable]、mmap のまま引く）。名詞の集合はキーの「名詞\t」で始まるものの有無で引く。 */
+    class Table(private val keys: SortedKeyTable) {
+        val size: Int get() = keys.size
+        /** 名詞\t語幹 の PPMI×16、無ければ null。 */
+        fun ppmi(pair: String): Int? = keys.find(pair).let { if (it >= 0) keys.intValue(it) else null }
+        /** 表の名詞か（表のいずれかの組の名詞）。 */
+        fun isNoun(s: String): Boolean = '\t' !in s && keys.hasPrefix(s + "\t")
+    }
 
     @Volatile
     var data: Table? = null
@@ -33,18 +44,41 @@ object DependencyCue {
     private val STOP = setOf("。", "！", "？", "!", "?", "」", "）", ")", "…", "・")
     private const val SPAN = 12
 
-    fun load(input: InputStream) {
-        val m = HashMap<String, Int>(1 shl 17)
-        val nouns = HashSet<String>(1 shl 15)
+    /** TSV（名詞 \t 用言の語幹 \t PPMI×16、# で始まる行は注釈、同じ組は後の行が勝つ）を NKT1 に変換する。 */
+    fun buildTable(input: InputStream): ByteArray {
+        val m = LinkedHashMap<String, Int>(1 shl 17)
         input.bufferedReader(Charsets.UTF_8).forEachLine { l ->
             if (l.isEmpty() || l[0] == '#') return@forEachLine
             val f = l.split('\t')
             if (f.size < 3) return@forEachLine
             val q = f[2].toIntOrNull() ?: return@forEachLine
             m[f[0] + "\t" + f[1]] = q
-            nouns.add(f[0])
         }
-        data = Table(m, nouns)
+        val w = when {
+            m.values.all { it in Byte.MIN_VALUE..Byte.MAX_VALUE } -> 1
+            m.values.all { it in Short.MIN_VALUE..Short.MAX_VALUE } -> 2
+            else -> 4
+        }
+        val e = HashMap<String, ByteArray>(m.size * 2)
+        for ((k, v) in m) e[k] = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(v).array().copyOf(w)
+        return SortedKeyTable.build(SortedKeyTable.KIND_DEP, w, e)
+    }
+
+    /** TSV をストリームから読む（テスト・評価用。表はヒープの [ByteBuffer]）。 */
+    fun load(input: InputStream) {
+        loadMapped(ByteBuffer.wrap(buildTable(input)))
+    }
+
+    /** NKT1（端末はアセットを mmap した [ByteBuffer]）。 */
+    fun loadMapped(buffer: ByteBuffer) {
+        val t = SortedKeyTable(buffer)
+        require(t.kind == SortedKeyTable.KIND_DEP) { "not a dep_cue table" }
+        data = Table(t)
+    }
+
+    /** 評価用: NKT1 ならファイルを map、そうでなければ TSV として読む。 */
+    fun loadFile(f: File) {
+        if (SortedKeyTable.isTable(f)) loadMapped(SortedKeyTable.map(f)) else f.inputStream().use { load(it) }
     }
 
     private fun isKanji(c: Char) = c in '\u3400'..'\u9fff' || c == '々' || c == '〆' || c == 'ヶ'
@@ -56,10 +90,10 @@ object DependencyCue {
     }
 
     /** 候補の節点列から 名詞\t用言の語幹 の組を取り出す。 */
-    internal fun pairs(t: List<String>, nouns: Set<String>): Set<String> {
+    internal fun pairs(t: List<String>, d: Table): Set<String> {
         val out = HashSet<String>()
         for (j in 0 until t.size - 1) {
-            if (t[j] !in nouns || t[j + 1] !in PART) continue
+            if (t[j + 1] !in PART || !d.isNoun(t[j])) continue
             var k = j + 2
             while (k < minOf(t.size, j + 2 + SPAN)) {
                 val s = t[k]
@@ -96,16 +130,16 @@ object DependencyCue {
         if (w <= 0.0 || scores.size < 2) return -1
         var top = 0
         for (k in 1 until scores.size) if (scores[k] > scores[top]) top = k
-        val pa = pairs(tokens[top], d.nouns)
+        val pa = pairs(tokens[top], d)
         var best = top
         var bs = scores[top]
         for (k in scores.indices) {
             if (k == top || !eligible(tokens[top], readings[top], tokens[k], readings[k])) continue
-            val px = pairs(tokens[k], d.nouns)
+            val px = pairs(tokens[k], d)
             if (px == pa) continue
             var b = 0
-            for (p in px) if (p !in pa) b += d.ppmi[p] ?: 0
-            for (p in pa) if (p !in px) b -= d.ppmi[p] ?: 0
+            for (p in px) if (p !in pa) b += d.ppmi(p) ?: 0
+            for (p in pa) if (p !in px) b -= d.ppmi(p) ?: 0
             val v = scores[k] + w * b / 16.0
             if (v > bs) { best = k; bs = v }
         }

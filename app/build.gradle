@@ -172,7 +172,8 @@ android {
     androidResources {
         // These assets are already compact binary images. Keeping them stored lets
         // Android read them directly instead of inflating them on the IME's cold path.
-        noCompress += ['kdict', 'compact', 'index']
+        // nkt（並べ替えの小表 NKT1）と i8（disc_rerank/dv.i8）は IMEService が openFd → mmap する（ヒープに展開しない）。
+        noCompress += ['kdict', 'compact', 'index', 'nkt', 'i8']
     }
 
     sourceSets {

@@ -17,7 +17,7 @@ class DependencyCueTest {
     private val r = listOf("この", "きかい", "は", "うごか", "ない")
 
     @Test fun pairsSkipNounPhrasesAndStopAtKana() {
-        val n = DependencyCue.data!!.nouns
+        val n = DependencyCue.data!!
         assertEquals(setOf("機械\t動"), DependencyCue.pairs(listOf("この", "機械", "は", "もう", "動か", "ない"), n))
         assertEquals(setOf("実家\t帰省"), DependencyCue.pairs(listOf("実家", "に", "昨日", "帰省", "し", "た"), n))
         assertEquals(emptySet<String>(), DependencyCue.pairs(listOf("機械", "が", "ある", "けど", "動か", "ない"), n))

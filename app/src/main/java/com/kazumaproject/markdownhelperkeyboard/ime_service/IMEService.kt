@@ -8629,19 +8629,23 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
     private val rerankTablesMutex = Mutex()
     @Volatile private var rerankTablesLoaded = false
 
-    /** 並べ替えだけで使う表を読む（形式・中身は変えない。読む時期だけ、lean-1211）。 */
+    /**
+     * 並べ替えだけで使う表を読む（読む時期は lean-1211）。3 つとも無圧縮のアセットを mmap する（NKT1 / dv.i8、2026-12-13）:
+     * ヒープに展開しない（旧形式は HashMap 等で約 17.6 MB 常駐）。中身・点数は旧形式と同じ（RerankTableFormatTest）。
+     */
     private fun loadRerankTablesNow() {
         // 係り受けの決め手の表（名詞＋格助詞→用言の PPMI、2026-12-10）。あれば並べ替えで同音の漢字どうしにだけ使う。
         try {
-            assets.open("dep_cue/dep_cue.tsv").use { com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.DependencyCue.load(it) }
+            com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.DependencyCue.loadMapped(assets.mapAsset("dep_cue/dep_cue.nkt"))
         } catch (e: java.io.FileNotFoundException) { }
         // 雰囲気（話題）ベクトル（口語コーパスの語の共起から、2026-12-11）。あれば並べ替えで漢字だけ違う候補どうしに使う。
         try {
-            assets.open("topic_vec/words.txt").use { w -> assets.open("topic_vec/vec.i8").use { v -> com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.TopicCue.load(w, v) } }
+            com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.TopicCue.loadMapped(assets.mapAsset("topic_vec/topic.nkt"))
         } catch (e: java.io.FileNotFoundException) { }
         // 識別学習の並べ替え段の重み（口語コーパスで学んだハッシュ素性、2026-12-10）。あれば並べ替えの最後に使う。
         try {
-            assets.open("disc_rerank/dv.i8").use { t -> assets.open("disc_rerank/dv.tsv").use { m -> com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.DiscRerank.load(t, m) } }
+            val table = assets.mapAsset("disc_rerank/dv.i8")
+            assets.open("disc_rerank/dv.tsv").use { m -> com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.DiscRerank.loadMapped(table, m) }
         } catch (e: java.io.FileNotFoundException) { }
     }
 

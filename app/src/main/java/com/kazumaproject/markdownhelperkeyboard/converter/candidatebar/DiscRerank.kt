@@ -1,6 +1,8 @@
 package com.kazumaproject.markdownhelperkeyboard.converter.candidatebar
 
+import java.io.File
 import java.io.InputStream
+import java.nio.ByteBuffer
 import java.util.zip.CRC32
 
 /**
@@ -15,7 +17,8 @@ object DiscRerank {
     const val TOPK = 16
 
     @Volatile
-    var weights: ByteArray? = null
+    /** dv.i8（2^bits バイト）。端末はアセットを mmap した読み取り専用の [ByteBuffer]（ヒープに載せない、2026-12-13）。 */
+    var weights: ByteBuffer? = null
 
     @Volatile
     var scale: Double = 0.0
@@ -52,27 +55,36 @@ object DiscRerank {
     @Volatile
     var promoted: Int = 0
 
-    /** [table] = dv.i8（2^bits バイト）、[meta] = dv.tsv（bits・scale）。 */
+    /** [table] = dv.i8（2^bits バイト）、[meta] = dv.tsv（bits・scale）。テスト・評価用（重みはヒープの書き換えられる [ByteBuffer]）。 */
     fun load(table: InputStream, meta: InputStream) {
+        loadMapped(ByteBuffer.wrap(table.readBytes()), meta)
+    }
+
+    /** [table] = dv.i8 を map した（または読んだ）[ByteBuffer]、[meta] = dv.tsv。 */
+    fun loadMapped(table: ByteBuffer, meta: InputStream) {
         val m = meta.bufferedReader(Charsets.UTF_8).readLines().filter { '\t' in it && !it.startsWith("#") }
             .associate { it.substringBefore('\t') to it.substringAfter('\t') }
         val b = m["bits"]?.toIntOrNull() ?: return
         val s = m["scale"]?.toDoubleOrNull() ?: return
-        val w = table.readBytes()
-        if (w.size != (1 shl b)) return
-        bits = b; scale = s; weights = w
+        if (table.capacity() != (1 shl b)) return
+        bits = b; scale = s; weights = table
+    }
+
+    /** 評価用: [dir] の dv.i8 を map、dv.tsv を読む。 */
+    fun loadDir(dir: File) {
+        File(dir, "dv.tsv").inputStream().use { m -> loadMapped(SortedKeyTable.map(File(dir, "dv.i8")), m) }
     }
 
     private fun isKanji(c: Char) = c in '\u4e00'..'\u9fff' || c == '々' || c == '〆' || c == 'ヶ'
     private fun isKatakana(c: Char) = c in '\u30a1'..'\u30fa'
 
     /** 1 候補の素性の和（重み × scale）。学習側 hf.feats(kinds=u,r,b,br) と同じ文字列。 */
-    internal fun featureSum(tokens: List<String>, readings: List<String>, w: ByteArray, crc: CRC32): Double {
+    internal fun featureSum(tokens: List<String>, readings: List<String>, w: ByteBuffer, crc: CRC32): Double {
         val mask = (1 shl bits) - 1
         var sum = 0
         fun add(s: String) {
             crc.reset(); crc.update(s.toByteArray(Charsets.UTF_8))
-            sum += w[(crc.value and mask.toLong()).toInt()]
+            sum += w.get((crc.value and mask.toLong()).toInt())
         }
         var prev = "<s>"
         for (k in tokens.indices) {

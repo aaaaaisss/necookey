@@ -85,24 +85,20 @@ internal object ConversionKnobs {
             }
             "dep" -> {
                 com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.DependencyCue.weight = value.toDouble() / 100.0
-                System.getenv("NK_DEPCUE")?.takeIf { it.isNotBlank() }?.let { p -> java.io.File(p).inputStream().use { com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.DependencyCue.load(it) } }
+                System.getenv("NK_DEPCUE")?.takeIf { it.isNotBlank() }?.let { p -> com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.DependencyCue.loadFile(java.io.File(p)) }
             }
             "topic" -> {
-                // topic=0 で切る、topic=<重み×100>。表は NK_TOPIC（words.txt と vec.i8 のある dir）。
+                // topic=0 で切る、topic=<重み×100>。表は NK_TOPIC（topic.nkt、または words.txt と vec.i8 のある dir）。
                 val t = com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.TopicCue
                 t.weight = value.toDouble() / 100.0
-                System.getenv("NK_TOPIC")?.takeIf { it.isNotBlank() }?.let { p ->
-                    java.io.File(p, "words.txt").inputStream().use { w -> java.io.File(p, "vec.i8").inputStream().use { v -> t.load(w, v) } }
-                }
+                System.getenv("NK_TOPIC")?.takeIf { it.isNotBlank() }?.let { p -> t.loadDir(java.io.File(p)) }
             }
             "disc" -> {
                 // disc=0 で切る、disc=<百分の一> でマージン。表は NK_DISC（dv.i8 と dv.tsv のある dir）。
                 val d = com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.DiscRerank
                 d.enabled = value != "0"
                 if (value != "0" && value != "1") d.margin = value.toDouble() / 100.0
-                System.getenv("NK_DISC")?.takeIf { it.isNotBlank() }?.let { p ->
-                    java.io.File(p, "dv.i8").inputStream().use { t -> java.io.File(p, "dv.tsv").inputStream().use { m -> d.load(t, m) } }
-                }
+                System.getenv("NK_DISC")?.takeIf { it.isNotBlank() }?.let { p -> d.loadDir(java.io.File(p)) }
             }
             "lat" -> {
                 // lat=0 でラティス 1 位を守る道を切る、lat=<百分の一> でマージン（既定 200）。

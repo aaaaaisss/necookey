@@ -28,8 +28,8 @@ class DiscRerankTest {
     @Test
     fun promotesSameSegmentationWithClearMargin() {
         // 漢字の数が同じ（かな化しない）入れ替え: 1 位 感じが → 漢字が（1 位以上の漢字数でないと替えない規則に合わせた例）
-        DiscRerank.weights!![slot("r\u0001かんじ\u0001漢字")] = 100
-        DiscRerank.weights!![slot("r\u0001かんじ\u0001感じ")] = 0
+        DiscRerank.weights!!.put(slot("r\u0001かんじ\u0001漢字"), 100)
+        DiscRerank.weights!!.put(slot("r\u0001かんじ\u0001感じ"), 0)
         val o = DiscRerank.apply(listOf("感じが", "漢字が"), listOf(listOf("感じ", "が"), listOf("漢字", "が")), listOf(rd, rd), doubleArrayOf(1.0, 0.5), listOf(0, 1))
         assertEquals(listOf(1, 0), o)
     }
