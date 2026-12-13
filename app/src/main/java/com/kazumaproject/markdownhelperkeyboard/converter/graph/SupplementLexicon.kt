@@ -14,6 +14,7 @@ internal object SupplementLexicon {
     private const val NOUN: Short = 1851 // 名詞,一般
     private const val SAHEN: Short = 1841 // 名詞,サ変接続
     private const val ADVERB: Short = 12 // 副詞,一般
+    private const val INTERJ: Short = 2591 // 感動詞
     private const val ORG: Short = 1929 // 名詞,固有名詞,組織
     private const val KEIDOU: Short = 1931 // 名詞,形容動詞語幹
     private const val GODAN_TA_CONN: Short = 841 // 動詞,自立,五段動詞,連用タ接続
@@ -90,13 +91,52 @@ internal object SupplementLexicon {
     @JvmStatic
     var entries1213: Boolean = true
 
-    private val BY_FIRST: Map<Char, List<Entry>> = ENTRIES.groupBy { it.yomi[0] }
-    private val BY_FIRST_ALL: Map<Char, List<Entry>> = (ENTRIES + ENTRIES_1213).groupBy { it.yomi[0] }
+    /**
+     * 2026-12-13 語彙の掘り出し（nk-dia/h1213/STUDY_VOCAB.md、Open2ch 口語コーパスで多く、辞書に無い一般語）の 1 回目。
+     * 入れたのは「今は候補に出せない」「同じ読みの別表記（かな・カナ）が辞書に無い」「かな乗っ取りの危険が小さい」語だけ。
+     * 固有名詞・愛称・卑語・差別語、普通の語を奪う語（フツー デカイ サイコー 逝ける など）は入れない。
+     * 同じ読みの普通の語（満喫・改正・重心 など）があるものは、それより十分高いコストに置く。[vocab1213] = false で入れない。
+     */
+    val ENTRIES_VOCAB_1213: List<Entry> = listOf(
+        // ネット・ゲーム・PC の口語（辞書に無く、同じ読みの語も無いか遠い）
+        Entry("なついべ", "夏イベ", NOUN, NOUN, 6000),
+        Entry("ねとげ", "ネトゲ", NOUN, NOUN, 5500),
+        Entry("あふぃ", "アフィ", NOUN, NOUN, 6000),
+        Entry("ぐらぼ", "グラボ", NOUN, NOUN, 5500),
+        Entry("のーぱそ", "ノーパソ", NOUN, NOUN, 5800),
+        Entry("さむね", "サムネ", NOUN, NOUN, 5500),
+        Entry("いんすこ", "インスコ", SAHEN, SAHEN, 6000),
+        Entry("えみゅ", "エミュ", NOUN, NOUN, 6000),
+        Entry("わろた", "ワロタ", INTERJ, INTERJ, 5500),
+        Entry("わらた", "ワラタ", INTERJ, INTERJ, 6000),
+        Entry("まじぎれ", "マジギレ", SAHEN, SAHEN, 5800),
+        // 漢字の一般語（同じ読みの普通の語より高く置く: 改正 3814・テンパ 7699・油石 8690・大典 6734）
+        Entry("てんぱ", "天パ", NOUN, NOUN, 6000),
+        Entry("すんどめ", "寸止め", SAHEN, SAHEN, 6000),
+        Entry("つりびと", "釣り人", NOUN, NOUN, 5500),
+        Entry("おおだすかり", "大助かり", KEIDOU, KEIDOU, 5500),
+        Entry("たいてん", "退店", SAHEN, SAHEN, 6000),
+        Entry("ゆうせき", "有責", NOUN, NOUN, 5800),
+        Entry("かいせい", "海棲", NOUN, NOUN, 6800),
+        Entry("ほいつ", "捕逸", SAHEN, SAHEN, 6500),
+        Entry("じゃひ", "邪飛", NOUN, NOUN, 6500),
+    )
+
+    @Volatile
+    @JvmStatic
+    var vocab1213: Boolean = true
+
+    private fun group(vararg l: List<Entry>): Map<Char, List<Entry>> = l.toList().flatten().groupBy { it.yomi[0] }
+    private val BY_FIRST: Map<Char, List<Entry>> = group(ENTRIES)
+    private val BY_FIRST_ALL: Map<Char, List<Entry>> = group(ENTRIES, ENTRIES_1213)
+    private val BY_FIRST_V: Map<Char, List<Entry>> = group(ENTRIES, ENTRIES_VOCAB_1213)
+    private val BY_FIRST_ALL_V: Map<Char, List<Entry>> = group(ENTRIES, ENTRIES_1213, ENTRIES_VOCAB_1213)
 
     /** str[i..) から始まる補いの語。 */
     fun at(str: String, i: Int): List<Entry> {
         if (!enabled || i >= str.length) return emptyList()
-        val c = (if (entries1213) BY_FIRST_ALL else BY_FIRST)[str[i]] ?: return emptyList()
+        val m = if (entries1213) (if (vocab1213) BY_FIRST_ALL_V else BY_FIRST_ALL) else (if (vocab1213) BY_FIRST_V else BY_FIRST)
+        val c = m[str[i]] ?: return emptyList()
         return c.filter { str.startsWith(it.yomi, i) }
     }
 
