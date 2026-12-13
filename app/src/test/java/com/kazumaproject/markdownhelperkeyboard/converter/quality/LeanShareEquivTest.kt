@@ -65,6 +65,26 @@ class LeanShareEquivTest {
             }
             return res to (System.nanoTime() - t0)
         }
+        // NK_LEAN_DUMP=path: 既定のノブのまま 1 回だけ回し、全出力（＋固有名詞区間の記録）を書いて終わる。
+        // 版どうしの比較（変更前後で diff）に使う（lean-1213）。
+        System.getenv("NK_LEAN_DUMP")?.takeIf { it.isNotBlank() }?.let { dumpPath ->
+            val spansField = com.kazumaproject.markdownhelperkeyboard.converter.graph.ProperNounSpans::class.java
+                .getDeclaredField("recent").also { it.isAccessible = true }
+            @Suppress("UNCHECKED_CAST")
+            val recent = spansField.get(com.kazumaproject.markdownhelperkeyboard.converter.graph.ProperNounSpans) as Map<String, Set<String>>
+            fun spans(r: String): String = synchronized(recent) { recent[r]?.sorted()?.joinToString(",") ?: "-" }
+            val lines = ArrayList<String>()
+            for (r in readings) {
+                if (r.length > 1) lines += "p\t$r\t" + pred(engine, r.dropLast(1))
+                lines += "P\t$r\t" + pred(engine, r)
+                lines += "C\t$r\t" + conv(engine, r, 8).first
+                lines += "Q\t$r\t" + conv(engine, r, 50).first
+                lines += "S\t$r\t" + spans(r)
+            }
+            File(dumpPath).writeText(lines.joinToString("\n", postfix = "\n"))
+            println("dump ${lines.size} lines -> $dumpPath")
+            return
+        }
         runAll(false, false) // warm-up
         val (off, tOff) = runAll(false, true)
         val (on, tOn) = runAll(true, true)

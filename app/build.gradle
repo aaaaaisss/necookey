@@ -1289,6 +1289,8 @@ dependencies {
 
     // Room testing
     testImplementation "androidx.room:room-testing:2.6.1"
+    // Plain JVM SQLite for DAO SQL checks (Robolectric's native runtime does not run on Linux aarch64), h1213
+    testImplementation "org.xerial:sqlite-jdbc:3.41.2.2"
 
     // AndroidX Test dependencies
     androidTestImplementation "androidx.test.ext:junit:1.2.1"
