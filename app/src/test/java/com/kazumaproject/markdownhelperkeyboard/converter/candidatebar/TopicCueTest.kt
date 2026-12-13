@@ -56,4 +56,27 @@ class TopicCueTest {
         assertTrue(TopicCue.core("過程", "課程"))
         assertFalse(TopicCue.core("盛りだくさん", "盛り沢山"))
     }
+
+    @Test
+    fun lazyContextGivesSameResult() {
+        // 文脈ベクトルを後で作っても（提案 R3）先に作っても、返す添字と点が同じ
+        val toks = listOf(
+            listOf("南極", "ある", "の"), listOf("何曲", "ある", "の"), listOf("なんきょく", "ある", "の"), listOf("極", "ある", "の"),
+        )
+        val rds = listOf(rd, rd, rd, rd)
+        val contexts = listOf("", "ライブのアルバム", "南極のアルバム", "磁石", "ひらがなだけ", "曲")
+        val orders = listOf(doubleArrayOf(1.0, 0.0, -0.1, -0.2), doubleArrayOf(0.0, 1.0, 0.5, -1.0), doubleArrayOf(0.2, 0.1, 0.3, 0.0))
+        try {
+            for (c in contexts) for (o in orders) for (prot in listOf(-1, 1)) {
+                val r = (listOf(true, false)).map { lazy ->
+                    TopicCue.lazyContext = lazy
+                    val sc = o.copyOf()
+                    TopicCue.promote(toks, rds, sc, c, null) { it == prot } to sc.toList()
+                }
+                assertEquals("ctx=$c", r[1], r[0])
+            }
+        } finally {
+            TopicCue.lazyContext = true
+        }
+    }
 }

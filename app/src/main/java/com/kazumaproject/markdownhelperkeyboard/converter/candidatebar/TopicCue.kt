@@ -48,6 +48,10 @@ object TopicCue {
     @Volatile
     var ownWeight: Double = 1.0
 
+    /** 文脈ベクトルを対象の候補が見つかってから作る（提案 R3、2026-12-13）。false で従来どおり先に作る（結果は同じ）。 */
+    @Volatile
+    var lazyContext: Boolean = true
+
     /** 確認用（メモリだけ）: 加点で 1 位が替わった回数。 */
     @Volatile
     var promoted: Int = 0
@@ -163,7 +167,8 @@ object TopicCue {
         if (w <= 0.0 || scores.size < 2) return -1
         val byScore = scores.indices.sortedWith(compareByDescending<Int> { scores[it] }.thenBy { it })
         val top = byScore[0]
-        val ctx = context(t, leftContext, lex) ?: return -1
+        // 文脈ベクトルは、効かせる候補（漢字↔漢字の差し替え）が見つかってから作る（[lazyContext]、提案 R3、結果は同じ）
+        var ctxOrNull: Ctx? = if (lazyContext) null else (context(t, leftContext, lex) ?: return -1)
         var best = top
         var bs = scores[top]
         for (k in byScore.take(TOPK)) {
@@ -171,6 +176,7 @@ object TopicCue {
             if (!DependencyCue.eligible(tokens[top], readings[top], tokens[k], readings[k])) continue
             val dif = tokens[top].indices.filter { tokens[top][it] != tokens[k][it] }
             if (!dif.all { core(tokens[top][it], tokens[k][it]) }) continue
+            val ctx = ctxOrNull ?: (context(t, leftContext, lex) ?: return -1).also { ctxOrNull = it }
             // 1 位の違う語が文脈にそのまま有れば守る（画面・確定の語）
             if (dif.any { d -> KEY.findAll(tokens[top][d]).any { r -> ctx.texts.any { it.contains(r.value) } } }) continue
             val st = dif.flatMap { keys(tokens[top][it], idx = t) }
