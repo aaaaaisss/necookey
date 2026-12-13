@@ -8,6 +8,7 @@ import com.kazumaproject.markdownhelperkeyboard.converter.candidate.CandidateCon
 import com.kazumaproject.markdownhelperkeyboard.converter.candidate.ExactInputCandidatePromotionPolicy
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.NecookeyCandidateBarConfig
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.ScreenContextStore
+import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.ScreenNodeFilter
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.SumireLmGate
 import com.kazumaproject.markdownhelperkeyboard.converter.graph.ContextLexicon
 import com.kazumaproject.markdownhelperkeyboard.converter.graph.ScreenNames
@@ -121,6 +122,7 @@ class SumireNbestDumpTest {
         val outLegacy = if (legacyOn) File("$outPath.legacy").bufferedWriter() else null
         val outRr = reranker?.let { File("$outPath.rerank").bufferedWriter() }
         val screenOn = System.getenv("NK_SCREEN") == "1"
+        val screenNodes = System.getenv("NK_SCREEN_NODES") == "1"
         // NK_NAMES=1: 画面の人名・地名（ScreenNames）を入れ、古典の最終 1 位に当てた結果を .names に（id, 最終, 替えた区間, 見つけた区間）
         ScreenNames.enabled = System.getenv("NK_NAMES") == "1"
         ScreenNames.clearRecent()
@@ -207,7 +209,9 @@ class SumireNbestDumpTest {
                 val now = System.currentTimeMillis()
                 val lex = if (sc.isNotEmpty()) {
                     ScreenContextStore.onKeyboardShown("eval")
-                    ScreenContextStore.recordScreen("eval", listOf(sc), now)
+                    // NK_SCREEN_NODES=1: 画面の列を空白で区切ったノードとみなし、実機と同じく本文らしいノードだけにする（ScreenNodeFilter、2026-12-13）
+                    val scTexts = if (screenNodes) ScreenNodeFilter.select(ScreenNodeFilter.nodesOfJoined(sc), ScreenContextStore.MAX_SCREEN_CHARS) else listOf(sc)
+                    ScreenContextStore.recordScreen("eval", scTexts, now)
                     ScreenContextStore.lexicon("eval", now)
                 } else null
                 ContextLexicon.provider = { lex }
