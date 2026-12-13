@@ -1458,6 +1458,10 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         @JvmStatic
         @Volatile
         var AWAIT_ERRATA_BEFORE_CONVERSION: Boolean = true
+        /** 変換の文脈で、左文脈を画面文脈と同じ 1 回の読み取りから作る（h1213 S4）。false で従来どおり別に読む。 */
+        @JvmStatic
+        @Volatile
+        var CONVERSION_CONTEXT_SINGLE_READ: Boolean = true
         /** true で従来どおり確定ごとに（メインで）学習削除の印を見る。既定は表示時と保存時だけ（h1213 N7）。 */
         @JvmStatic
         @Volatile
@@ -8446,12 +8450,24 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                         insertString.length
                     }
                 }
-            val leftContext = leftContextOverride ?: getLeftContext(
-                inputConnection = inputConnection,
-                inputLength = lastCandidateLength,
-            ).dropLast(lastCandidateLength)
-            // 画面文脈の層 1: カーソル前後 200 字（変換中の文字列を除く）を ScreenContextStore に置き、同じ行の左側をリランカーに渡す。
-            val before = captureScreenContext(inputConnection, lastCandidateLength)
+            val leftContext: String
+            val before: String
+            if (CONVERSION_CONTEXT_SINGLE_READ && leftContextOverride == null) {
+                // 左文脈（カーソル前 8+変換中 字、64 字まで、最後の改行の後、変換中を除く）は、画面文脈で読むカーソル前
+                // 200+変換中 字の末尾から同じ切り方で作る（binder 1 回減、h1213 S4）。
+                val (b, raw) = captureScreenContextWithRaw(inputConnection, lastCandidateLength)
+                before = b
+                leftContext = raw.takeLast((8 + lastCandidateLength).coerceAtMost(64))
+                    .substringAfterLast('\n')
+                    .dropLast(lastCandidateLength)
+            } else {
+                leftContext = leftContextOverride ?: getLeftContext(
+                    inputConnection = inputConnection,
+                    inputLength = lastCandidateLength,
+                ).dropLast(lastCandidateLength)
+                // 画面文脈の層 1: カーソル前後 200 字（変換中の文字列を除く）を ScreenContextStore に置き、同じ行の左側をリランカーに渡す。
+                before = captureScreenContext(inputConnection, lastCandidateLength)
+            }
             ConversionContext(
                 leftContext = leftContext,
                 rerankLeftContext = leftContextOverride ?: before.substringAfterLast('\n'),
@@ -15657,15 +15673,24 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
      * [clean] = 変換中の文字列が無いときに読んだ（[ScreenContextStore.recordEditor]: 変換中の読み取りで上書きしない）。
      */
     private suspend fun captureScreenContext(inputConnection: InputConnection?, composingLength: Int, clean: Boolean = false): String =
+        captureScreenContextWithRaw(inputConnection, composingLength, clean).first
+
+    /** [captureScreenContext] と同じ。読んだカーソル前の文字列（変換中を除く前）も返す。 */
+    private suspend fun captureScreenContextWithRaw(
+        inputConnection: InputConnection?,
+        composingLength: Int,
+        clean: Boolean = false,
+    ): Pair<String, String> =
         withContext(Dispatchers.IO) {
-            val ic = inputConnection ?: return@withContext ""
+            val ic = inputConnection ?: return@withContext "" to ""
             val n = ScreenContextStore.EDITOR_CHARS
-            val before = ic.getTextBeforeCursor(n + composingLength, 0)?.toString().orEmpty().dropLast(composingLength)
+            val raw = ic.getTextBeforeCursor(n + composingLength, 0)?.toString().orEmpty()
+            val before = raw.dropLast(composingLength)
             if (screenContextAllowed()) {
                 val after = ic.getTextAfterCursor(n, 0)?.toString().orEmpty()
                 ScreenContextStore.recordEditor(screenContextPackage(), before, after, System.currentTimeMillis(), clean = clean)
             }
-            before
+            before to raw
         }
 
     private var cleanEditorCaptureJob: Job? = null
