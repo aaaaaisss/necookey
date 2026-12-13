@@ -174,6 +174,11 @@ android {
         // Android read them directly instead of inflating them on the IME's cold path.
         // nkt（並べ替えの小表 NKT1）と i8（disc_rerank/dv.i8）は IMEService が openFd → mmap する（ヒープに展開しない）。
         noCompress += ['kdict', 'compact', 'index', 'nkt', 'i8']
+        // SUMIRE-LM 表（アセット sumire_lm/）は全ファイル無圧縮: IMEService が openFd の位置のまま mmap する（内部 files/ へコピーしない）。
+        // 表の本体 pd/pe/pr（packed1・typed1）と旧形式 od の fp/dir/rel/lp/bw/cnt は拡張子で、tsv は sumire_lm/ の下の名前で
+        // （noCompress はパスの末尾一致。他のアセットの .tsv は圧縮のまま）。
+        noCompress += ['pd', 'pe', 'pr', 'fp', 'dir', 'rel', 'lp', 'bw', 'cnt'] +
+            ['', 'v2/'].collectMany { sub -> ['meta.tsv', 'cb.tsv', 'model.tsv', 'feats.tsv', 'vocab.tsv'].collect { "sumire_lm/${sub}${it}".toString() } }
     }
 
     sourceSets {
@@ -763,7 +768,7 @@ tasks.named("preBuild").configure {
 }
 
 // SUMIRE-LM リランカー表 h56（typed1 v3 表 + v2/ の packed1 表、変換エンジン sumire_lm）も同じ形で lm-data の固定コミットの
-// sumire_lm_h57.zip を取得し、sha256 を照合してアセット sumire_lm/ に展開する（IMEService が初回に内部 files/sumire_lm/ へ再帰コピー）。
+// sumire_lm_h57.zip を取得し、sha256 を照合してアセット sumire_lm/ に展開する（APK には無圧縮で入り、IMEService がそのまま mmap する。コピーしない）。
 // -PsumireLmTable=false で取得しない（表なし = リランカーなし）。非公開リポジトリの CI では -PsumireLmTableFile=PATH で渡す。
 def sumireLmCommit = "f45cfb2afbeee59ad1af513375e4c51e11fe95e2"
 def sumireLmFileName = "sumire_lm_h57.zip"
@@ -834,7 +839,11 @@ tasks.register("fetchSumireLmTable") {
                 }
             }
         }
-        if (!new File(outDir, "meta.tsv").isFile() || !new File(outDir, "v2/meta.tsv").isFile()) {
+        // 下位の表（feats.tsv の sub ブロック dir=…、h56 の v2/）は書いてあるものだけ要る（h57 には無い）
+        def subDirs = new File(outDir, "feats.tsv").with { f ->
+            f.isFile() ? f.readLines("UTF-8").findAll { it.startsWith("sub\t") }.collect { l -> l.split("\t").find { it.startsWith("dir=") }?.substring(4) }.findAll { it } : []
+        }
+        if (!new File(outDir, "meta.tsv").isFile() || subDirs.any { !new File(outDir, "${it}/meta.tsv").isFile() }) {
             throw new GradleException("SUMIRE-LM table incomplete after extract (${outDir})")
         }
         logger.lifecycle("SUMIRE-LM table: ${outDir} (${count} files, sha256 ok)")

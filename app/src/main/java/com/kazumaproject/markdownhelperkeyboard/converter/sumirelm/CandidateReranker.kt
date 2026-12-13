@@ -16,7 +16,8 @@ interface CandidateReranker {
 }
 
 /**
- * 表ディレクトリからリランカーを読む。端末（IMEService: files/sumire_lm/）と評価（NK_RERANK_DIR）の両方がここを通る。
+ * 表ディレクトリ（または [TableSource]）からリランカーを読む。端末（IMEService: 外部・内部 files/sumire_lm/、無ければアセット sumire_lm/ を直接）と
+ * 評価（NK_RERANK_DIR）の両方がここを通る。
  * 新しい表形式は [formats] に 1 行足す（先に一致したものを使う）。どれにも当たらなければ null（リランカーなし）。
  */
 object CandidateRerankers {
@@ -24,7 +25,7 @@ object CandidateRerankers {
         val name: String,
         /** この形式の表に必須のファイル名（アセットからのコピー判定にも使う）。 */
         val requiredFiles: List<String>,
-        val load: (File) -> CandidateReranker?,
+        val load: (TableSource) -> CandidateReranker?,
     )
 
     val formats: List<Format> = listOf(
@@ -33,9 +34,11 @@ object CandidateRerankers {
         Format("sumire-lm-od", SumireLmReranker.REQUIRED_FILES) { SumireLmReranker.load(it) },
     )
 
-    fun load(dir: File): CandidateReranker? =
-        if (!dir.isDirectory) null
-        else formats.firstNotNullOfOrNull { f -> if (f.requiredFiles.all { File(dir, it).isFile }) f.load(dir) else null }
+    fun load(dir: File): CandidateReranker? = if (!dir.isDirectory) null else load(FileTableSource(dir))
+
+    /** [src]（ディレクトリ、または端末のアセット sumire_lm/ を直接 mmap する読み口）から読む。 */
+    fun load(src: TableSource): CandidateReranker? =
+        formats.firstNotNullOfOrNull { f -> if (f.requiredFiles.all { src.isFile(it) }) f.load(src) else null }
 
     /** アセット等のファイル名一覧が、いずれかの形式の表として揃っているか。 */
     fun isCompleteTable(names: Collection<String>): Boolean = formats.any { f -> f.requiredFiles.all { it in names } }

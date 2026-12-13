@@ -8697,7 +8697,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
 
     /**
      * SUMIRE-LM の表を読み込む（初回だけ、IO）。探す順: 外部ファイル領域 files/sumire_lm/（adb でデバッグ用に置ける:
-     * /sdcard/Android/data/<package>/files/sumire_lm/）→ 内部 files/sumire_lm/ → アセット sumire_lm/（あれば内部へコピー）。
+     * /sdcard/Android/data/<package>/files/sumire_lm/）→ 内部 files/sumire_lm/（設定で取り込んだ表）→ アセット sumire_lm/
+     * （無圧縮で入っているのを openFd の位置のまま mmap、内部へコピーしない。2026-12-13）。
      * 無ければ null（リランカーなし）、[SUMIRE_LM_RETRY_MS] 後にまた探す。
      */
     private suspend fun sumireLmRerankerOrNull(): CandidateReranker? {
@@ -8719,10 +8720,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                     getExternalFilesDir(null)?.let { File(it, SUMIRE_LM_TABLE_DIR) },
                     File(filesDir, SUMIRE_LM_TABLE_DIR),
                 )
-                dirs.firstNotNullOfOrNull { dir ->
-                    if (dir == dirs.last()) copySumireLmAssetsIfNeeded(dir)
-                    CandidateRerankers.load(dir)
-                }
+                dirs.firstNotNullOfOrNull { dir -> CandidateRerankers.load(dir) } ?: loadSumireLmFromAssets(dirs.last())
             }
             if (loaded == null) sumireLmLastMissAt = SystemClock.uptimeMillis()
             Timber.d("sumire-lm: reranker %s", if (loaded != null) "loaded" else "not found")
@@ -8731,7 +8729,24 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         }.also { if (it != null) ensureRerankTablesLoaded() }
     }
 
-    /** アセットに表（sumire_lm/meta.tsv ほか）があれば内部の [dir] へコピーする（既にあれば何もしない）。 */
+    /**
+     * アセット sumire_lm/ の表をコピーせずに読む（大きいファイルは APK の中を直接 mmap）。表が圧縮されて入っていて mmap できない
+     * APK（build.gradle の noCompress 漏れ）のときだけ、従来どおり内部の [dir] へコピーして読む。
+     * 以前の版がアセットからコピーした内部 files/sumire_lm/ は、設定で取り込んだ表と見分けられないので消さない（そのまま先に読まれる）。
+     */
+    private fun loadSumireLmFromAssets(dir: File): CandidateReranker? {
+        val names = try { assets.list(SUMIRE_LM_TABLE_DIR)?.toList().orEmpty() } catch (e: Exception) { emptyList() }
+        if (!CandidateRerankers.isCompleteTable(names)) return null
+        CandidateRerankers.load(AssetTableSource(assets, SUMIRE_LM_TABLE_DIR))?.let {
+            Timber.d("sumire-lm: reranker mapped from assets")
+            return it
+        }
+        Timber.w("sumire-lm: asset table could not be mapped (compressed?), copying to %s", dir)
+        copySumireLmAssetsIfNeeded(dir)
+        return CandidateRerankers.load(dir)
+    }
+
+    /** アセットに表（sumire_lm/meta.tsv ほか）があれば内部の [dir] へコピーする（既にあれば何もしない）。[loadSumireLmFromAssets] の代わりの道だけ。 */
     private fun copySumireLmAssetsIfNeeded(dir: File) {
         try {
             if (File(dir, "meta.tsv").isFile) return

@@ -1,10 +1,7 @@
 package com.kazumaproject.markdownhelperkeyboard.converter.sumirelm
 
 import java.io.File
-import java.io.RandomAccessFile
 import java.nio.ByteBuffer
-import java.nio.ByteOrder
-import java.nio.channels.FileChannel
 import java.text.Normalizer
 import kotlin.math.exp
 import kotlin.math.ln
@@ -264,13 +261,15 @@ class SumireLmReranker private constructor(
     }
 
     /** export_od.py のバケット付き指紋ハッシュ表（mmap、旧形式: 指紋 2 バイト・値 1 バイトずつ）。 */
-    internal class HTable(dir: File, name: String, fpBits: Int) : Table {
-        private val base = map(File(dir, "$name.dir"))
-        private val rel = map(File(dir, "$name.rel"))
-        private val fp = map(File(dir, "$name.fp"))
-        val lp: ByteBuffer? = File(dir, "$name.lp").takeIf { it.isFile }?.let { map(it) }
-        val bw: ByteBuffer? = File(dir, "$name.bw").takeIf { it.isFile }?.let { map(it) }
-        val cnt: ByteBuffer? = File(dir, "$name.cnt").takeIf { it.isFile }?.let { map(it) }
+    internal class HTable(src: TableSource, name: String, fpBits: Int) : Table {
+        constructor(dir: File, name: String, fpBits: Int) : this(FileTableSource(dir), name, fpBits)
+
+        private val base = src.map("$name.dir")
+        private val rel = src.map("$name.rel")
+        private val fp = src.map("$name.fp")
+        val lp: ByteBuffer? = "$name.lp".takeIf { src.isFile(it) }?.let { src.map(it) }
+        val bw: ByteBuffer? = "$name.bw".takeIf { src.isFile(it) }?.let { src.map(it) }
+        val cnt: ByteBuffer? = "$name.cnt".takeIf { src.isFile(it) }?.let { src.map(it) }
         private val b = (rel.capacity() / 2).toLong()
         private val n = fp.capacity() / 2
         private val mask = (1L shl fpBits) - 1
@@ -297,10 +296,10 @@ class SumireLmReranker private constructor(
      * NAME.pd: G バケットごとの先頭位置（int32、末尾に総数 n）、NAME.pr: グループ内のバケット先頭オフセット（rb ビット詰め）、
      * NAME.pe: 項目レコード（rec ビット詰め: 下位から指紋 fp ビット、続いて各欄）。ビット列はリトルエンディアン、末尾 8 バイトの余白つき。
      */
-    internal class PTable(dir: File, name: String, spec: String, private val g: Int) : Table {
-        private val pd = map(File(dir, "$name.pd"))
-        private val pr = map(File(dir, "$name.pr"))
-        private val pe = map(File(dir, "$name.pe"))
+    internal class PTable(src: TableSource, name: String, spec: String, private val g: Int) : Table {
+        private val pd = src.map("$name.pd")
+        private val pr = src.map("$name.pr")
+        private val pe = src.map("$name.pe")
         private val b: Long
         private val n: Int
         private val fpBits: Int
@@ -414,11 +413,6 @@ class SumireLmReranker private constructor(
         /** 詰め込み形式（meta.tsv の format = packed1）の必須ファイル。 */
         val REQUIRED_FILES_PACKED = listOf("meta.tsv", "cb.tsv", "model.tsv", "vf.pe", "vr.pe", "w1.pe", "p.pe")
 
-        private fun map(f: File): ByteBuffer = RandomAccessFile(f, "r").use { raf ->
-            if (raf.length() == 0L) return ByteBuffer.allocate(0).order(ByteOrder.LITTLE_ENDIAN)
-            raf.channel.map(FileChannel.MapMode.READ_ONLY, 0, raf.length()).order(ByteOrder.LITTLE_ENDIAN)
-        }
-
         /** ビット列 [buf] の位置 [pos]（ビット）から [w] ビット（w <= 57）。 */
         private fun bits(buf: ByteBuffer, pos: Long, w: Int): Int =
             ((buf.getLong((pos ushr 3).toInt()) ushr (pos and 7L).toInt()) and ((1L shl w) - 1)).toInt()
@@ -441,28 +435,31 @@ class SumireLmReranker private constructor(
         }
 
         /** [dir] の表を読み込む。必要なファイルが無い・形式が違うときは null（リランカーなしで動かす）。 */
-        fun load(dir: File): SumireLmReranker? {
-            if (!dir.isDirectory || !File(dir, "meta.tsv").isFile) return null
+        fun load(dir: File): SumireLmReranker? = if (!dir.isDirectory) null else load(FileTableSource(dir))
+
+        /** [src] の表を読み込む（ディレクトリ・アセットとも、大きいファイルは mmap）。 */
+        fun load(src: TableSource): SumireLmReranker? {
+            if (!src.isFile("meta.tsv")) return null
             return try {
-                val meta = File(dir, "meta.tsv").readLines().filter { '\t' in it }
+                val meta = src.readLines("meta.tsv").filter { '\t' in it }
                     .associate { val f = it.split('\t'); f[0] to f[1] }
                 val packed = meta["format"] == "packed1"
-                if ((if (packed) REQUIRED_FILES_PACKED else REQUIRED_FILES).any { !File(dir, it).isFile }) return null
+                if ((if (packed) REQUIRED_FILES_PACKED else REQUIRED_FILES).any { !src.isFile(it) }) return null
                 val fpBits = meta.getValue("fp").toInt()
                 val g = meta["G"]?.toInt() ?: 64
-                fun tab(name: String): Table = if (packed) PTable(dir, name, meta.getValue("tab.$name"), g) else HTable(dir, name, fpBits)
+                fun tab(name: String): Table = if (packed) PTable(src, name, meta.getValue("tab.$name"), g) else HTable(src, name, fpBits)
                 val kc = meta.getValue("Kc").toInt()
-                val cb = File(dir, "cb.tsv").readLines().filter { '\t' in it }.associate {
+                val cb = src.readLines("cb.tsv").filter { '\t' in it }.associate {
                     val f = it.split('\t'); f[0] to f[1].split(',').map { v -> v.toDouble() }.toDoubleArray()
                 }
-                val model = File(dir, "model.tsv").readLines().filter { '\t' in it }.map { it.split('\t') }
+                val model = src.readLines("model.tsv").filter { '\t' in it }.map { it.split('\t') }
                 val vocab: Lexicon = if (packed) {
-                    PVocab(PTable(dir, "vf", meta.getValue("tab.vf"), g), PTable(dir, "vr", meta.getValue("tab.vr"), g), meta.getValue("maxlex").toInt())
+                    PVocab(PTable(src, "vf", meta.getValue("tab.vf"), g), PTable(src, "vr", meta.getValue("tab.vr"), g), meta.getValue("maxlex").toInt())
                 } else {
                     var lines = 0
-                    File(dir, "vocab.tsv").forEachLine { lines++ }
+                    src.forEachLine("vocab.tsv") { lines++ }
                     val v = Vocab(lines)
-                    File(dir, "vocab.tsv").forEachLine { l ->
+                    src.forEachLine("vocab.tsv") { l ->
                         val a = l.indexOf('\t'); val b = l.indexOf('\t', a + 1)
                         if (a > 0 && b > a) v.put(l.substring(0, a), l.substring(a + 1, b).toInt(), l.substring(b + 1).toFloat())
                     }

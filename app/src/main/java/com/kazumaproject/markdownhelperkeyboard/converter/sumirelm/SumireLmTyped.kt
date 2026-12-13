@@ -234,21 +234,24 @@ class SumireLmTyped private constructor(
         val REQUIRED_FILES = listOf("meta.tsv", "feats.tsv", "cb.tsv", "model.tsv", "vf.pe")
         private fun nfkc(s: String) = Normalizer.normalize(s, Normalizer.Form.NFKC)
 
-        fun load(dir: File): SumireLmTyped? {
-            if (REQUIRED_FILES.any { !File(dir, it).isFile }) return null
+        fun load(dir: File): SumireLmTyped? = load(FileTableSource(dir))
+
+        /** [src] の表を読み込む（ディレクトリ・アセットとも、大きいファイルは mmap）。 */
+        fun load(src: TableSource): SumireLmTyped? {
+            if (REQUIRED_FILES.any { !src.isFile(it) }) return null
             return try {
-                val meta = File(dir, "meta.tsv").readLines().filter { '\t' in it }.associate { val f = it.split('\t'); f[0] to f[1] }
+                val meta = src.readLines("meta.tsv").filter { '\t' in it }.associate { val f = it.split('\t'); f[0] to f[1] }
                 if (meta["format"] != "typed1") return null
                 val g = meta["G"]?.toInt() ?: 64
-                val tabs = meta.filterKeys { it.startsWith("tab.") }.map { (k, v) -> k.removePrefix("tab.") to SumireLmReranker.PTable(dir, k.removePrefix("tab."), v, g) }.toMap()
-                val cb = File(dir, "cb.tsv").readLines().filter { '\t' in it }.associate { val f = it.split('\t'); f[0] to f[1].split(',').map { v -> v.toDouble() }.toDoubleArray() }
-                val blocks = File(dir, "feats.tsv").readLines().filter { it.isNotBlank() && !it.startsWith("#") }.map { l ->
+                val tabs = meta.filterKeys { it.startsWith("tab.") }.map { (k, v) -> k.removePrefix("tab.") to SumireLmReranker.PTable(src, k.removePrefix("tab."), v, g) }.toMap()
+                val cb = src.readLines("cb.tsv").filter { '\t' in it }.associate { val f = it.split('\t'); f[0] to f[1].split(',').map { v -> v.toDouble() }.toDoubleArray() }
+                val blocks = src.readLines("feats.tsv").filter { it.isNotBlank() && !it.startsWith("#") }.map { l ->
                     val f = l.split('\t'); mapOf("type" to f[0]) + f.drop(1).associate { val (k, v) = it.split('=', limit = 2); k to v }
                 }
-                val model = File(dir, "model.tsv").readLines().filter { '\t' in it }.map { it.split('\t') }
+                val model = src.readLines("model.tsv").filter { '\t' in it }.map { it.split('\t') }
                 val subs = blocks.filter { it["type"] == "sub" }.map { b ->
                     val pre = b.getValue("pre")
-                    val r = SumireLmReranker.load(File(dir, b.getValue("dir"))) ?: return null
+                    val r = SumireLmReranker.load(src.sub(b.getValue("dir"))) ?: return null
                     r.forceSpmi(model.any { it[0] == pre + "spmi_sum" })
                     pre to r
                 }
