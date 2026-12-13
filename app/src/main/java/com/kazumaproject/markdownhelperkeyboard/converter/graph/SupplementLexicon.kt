@@ -73,12 +73,30 @@ internal object SupplementLexicon {
         Entry("みれる", "観れる", ICHIDAN_BASE, ICHIDAN_BASE, 5500),
     )
 
+    /**
+     * 2026-12-13 ユーザーログ（正解が候補に出なかった一般語）。[entries1213] = false で入れない。
+     * - 他責（たせき）: 辞書には誤った読み たせめ の 他責 と 他責的 しか無く、たせき は 田堰（人名）だけ（結局他責するや → 結局た席するや）。
+     *   自責（じせき、サ変 5772）と同じ品詞・ほぼ同じコスト。
+ * - 準1級・準2級（下）。
+     */
+    val ENTRIES_1213: List<Entry> = listOf(
+        Entry("たせき", "他責", SAHEN, SAHEN, 5800),
+        // 準1級・準2級（検定の級。一般語）: 準（接頭）＋2級 の経路は 順に急 よりラティスで約 5000 高く、展開しないと出なかった
+        Entry("じゅんいっきゅう", "準1級", NOUN, NOUN, 4500, arabic = true),
+        Entry("じゅんにきゅう", "準2級", NOUN, NOUN, 4500, arabic = true),
+    )
+
+    @Volatile
+    @JvmStatic
+    var entries1213: Boolean = true
+
     private val BY_FIRST: Map<Char, List<Entry>> = ENTRIES.groupBy { it.yomi[0] }
+    private val BY_FIRST_ALL: Map<Char, List<Entry>> = (ENTRIES + ENTRIES_1213).groupBy { it.yomi[0] }
 
     /** str[i..) から始まる補いの語。 */
     fun at(str: String, i: Int): List<Entry> {
         if (!enabled || i >= str.length) return emptyList()
-        val c = BY_FIRST[str[i]] ?: return emptyList()
+        val c = (if (entries1213) BY_FIRST_ALL else BY_FIRST)[str[i]] ?: return emptyList()
         return c.filter { str.startsWith(it.yomi, i) }
     }
 
