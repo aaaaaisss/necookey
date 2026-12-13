@@ -61,7 +61,7 @@ object SumireLmTableStore {
      * （meta.tsv など、[CandidateRerankers.isCompleteTable]）ときだけ入れ替える。zip-slip（../ や絶対パス）は拒否。
      * [progress] は 0..100（全体が分かるとき）。揃っていなければ [InvalidTableException]。
      */
-    fun importZip(filesDir: File, input: InputStream, totalBytes: Long, progress: (Int) -> Unit = {}): Result {
+    fun importZip(filesDir: File, input: InputStream, totalBytes: Long, sourceName: String? = null, progress: (Int) -> Unit = {}): Result {
         val digest = MessageDigest.getInstance("SHA-256")
         val tmp = File(filesDir, "$DIR_NAME.import")
         tmp.deleteRecursively()
@@ -131,6 +131,8 @@ object SumireLmTableStore {
             val root = if (CandidateRerankers.isCompleteTable(tmp.list()?.toList().orEmpty())) tmp
             else tmp.listFiles()?.singleOrNull { it.isDirectory && CandidateRerankers.isCompleteTable(it.list()?.toList().orEmpty()) }
                 ?: throw InvalidTableException("meta.tsv missing")
+            val sha = digest.digest().joinToString("") { "%02x".format(it) }
+            writeMarker(root, sourceName, sha, total)
             val target = dir(filesDir)
             val old = File(filesDir, "$DIR_NAME.old")
             old.deleteRecursively()
@@ -139,10 +141,31 @@ object SumireLmTableStore {
             old.deleteRecursively()
             generation++
             progress(100)
-            return Result(total, digest.digest().joinToString("") { "%02x".format(it) })
+            return Result(total, sha)
         } finally {
             tmp.deleteRecursively()
         }
+    }
+
+    /**
+     * 設定から取り込んだ表の目印（2026-12-13）: files/sumire_lm/.imported に取り込み元の名前・zip の sha256・展開バイト数を書く。
+     * 目印の無い files/sumire_lm/ は、以前の APK がアセットからコピーしたもの（または adb で置いたもの）と見分けられる。
+     * 自動では消さない（利用者決定）。読み込み順・変換結果には使わない（CandidateRerankers は目印を読まない）。
+     */
+    const val MARKER_NAME = ".imported"
+
+    private fun writeMarker(root: File, sourceName: String?, sha256: String, bytes: Long) {
+        val src = sourceName?.replace(Regex("[\\r\\n\\t]"), " ")?.trim().orEmpty()
+        File(root, MARKER_NAME).writeText("source\t$src\nsha256\t$sha256\nbytes\t$bytes\n", Charsets.UTF_8)
+    }
+
+    /** 目印の中身（キー → 値）。目印が無ければ null（以前の版のコピー、または表なし）。 */
+    fun importMarker(filesDir: File): Map<String, String>? {
+        val f = File(dir(filesDir), MARKER_NAME)
+        if (!f.isFile) return null
+        return runCatching {
+            f.readLines(Charsets.UTF_8).mapNotNull { l -> l.split('\t', limit = 2).takeIf { it.size == 2 }?.let { it[0] to it[1] } }.toMap()
+        }.getOrNull()
     }
 
     /** 表を消す（変換は表なしで続く）。 */

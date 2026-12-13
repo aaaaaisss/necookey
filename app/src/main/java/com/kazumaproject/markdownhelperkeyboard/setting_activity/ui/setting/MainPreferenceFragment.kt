@@ -450,9 +450,14 @@ class MainPreferenceFragment : AsyncPreferenceFragment() {
                             if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else -1L
                         } ?: -1L
                     }.getOrDefault(-1L)
+                    val name = runCatching {
+                        context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                            if (c.moveToFirst() && !c.isNull(0)) c.getString(0) else null
+                        }
+                    }.getOrNull()
                     val input = context.contentResolver.openInputStream(uri) ?: error("cannot open")
                     input.use { ins ->
-                        SumireLmTableStore.importZip(context.filesDir, ins.buffered(1 shl 16), size) { pct ->
+                        SumireLmTableStore.importZip(context.filesDir, ins.buffered(1 shl 16), size, name) { pct ->
                             main.post { if (isAdded) pref?.summary = getString(R.string.st_sumire_lm_table_importing, pct) }
                         }
                     }

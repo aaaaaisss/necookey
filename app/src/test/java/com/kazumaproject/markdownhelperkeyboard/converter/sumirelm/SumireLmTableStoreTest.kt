@@ -65,4 +65,26 @@ class SumireLmTableStoreTest {
         assertEquals(SumireLmTableStore.Status.NONE, SumireLmTableStore.status(null, emptyList()))
         assertEquals(SumireLmTableStore.Status.NONE, SumireLmTableStore.status(null, listOf("meta-only.txt")))
     }
+
+    @Test
+    fun importWritesMarkerWithSourceAndSha() {
+        val files = Files.createTempDirectory("lm").toFile()
+        // 目印の無い表（以前の版がアセットからコピーしたもの）
+        val legacy = java.io.File(files, "sumire_lm").apply { mkdirs() }
+        for (n in required) java.io.File(legacy, n).writeText("x")
+        assertNotNull(SumireLmTableStore.installedBytes(files))
+        assertNull(SumireLmTableStore.importMarker(files))
+        val bytes = zip(*required.map { it to "x" }.toTypedArray())
+        val r = SumireLmTableStore.importZip(files, ByteArrayInputStream(bytes), bytes.size.toLong(), "sumire_lm_h57.zip\n")
+        val m = SumireLmTableStore.importMarker(files)
+        assertNotNull(m)
+        assertEquals("sumire_lm_h57.zip", m!!["source"])
+        assertEquals(r.sha256, m["sha256"])
+        assertEquals(r.bytes.toString(), m["bytes"])
+        assertEquals(64, r.sha256.length)
+        // 目印があっても表として揃っている扱いは変わらない
+        assertEquals(SumireLmTableStore.Status.INSTALLED, SumireLmTableStore.status(SumireLmTableStore.installedBytes(files), emptyList()))
+        SumireLmTableStore.delete(files)
+        assertNull(SumireLmTableStore.importMarker(files))
+    }
 }
