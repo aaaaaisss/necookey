@@ -1,0 +1,42 @@
+# Hark 作業の引き継ぎ（2026-12-13）
+
+Hark 側の作業（並べ替え・小表・h57 表・画面文脈）をこの枝 `lean-1211` に全部載せた。以後は他の AI がここから続ける。
+私的データ（利用者の変換・訂正ログ、画面の生ログ）は repo に入れていない。数値の一部はそれで測ったもの（中身は書かない）。
+
+## 入れたもの（ae4740c の上）
+| コミット | 内容 |
+|---|---|
+| h57 表採用 | `app/build.gradle` の SUMIRE-LM 表を h56 → h57（lm-data `f45cfb2` の `sumire_lm_h57.zip`、sha256 `5b7a966f…6deb3`）。大検証 4,000 文: exact 2123→2355、誤漢字 694→594、区切り/ありえない 170→134（直し 214／壊し 114）。ゲート in 145→150、reg 96→102、dev 82→84、conv 40→47。 |
+| 小表 NKT1 mmap | dep_cue / topic_vec / disc_rerank をヒープに展開せず mmap（約 18.8MB 減）。`SortedKeyTable`、`RerankTableFormatTest`。出力は旧版とダンプ完全一致。 |
+| sumire_lm 直 mmap | 50.4MB の表を files/ にコピーせず APK のアセット（無圧縮 Stored）から直接 mmap。`TableSource` / `AssetTableSource`、`TableSourceTest`。 |
+| 画面 段1 | `ScreenNodeFilter`: アクセシビリティの本文ノードだけ読む（ボタン・短い UI ラベルを捨ててから文字数上限）。評価セットは変化 0（効くのは端末上）。 |
+| 画面 段2 | `ContextLexicon.hiraganaWordsOf`: 画面のひらがなだけの語（3〜8 字）を拾い、同じひらがな表記のノードに画面の語と同じ加点（画面に「ねむい」→ねむい）。既定オン。画面ひらがなセット rel exact 4→5（直し 1／壊し 0）、adv 7→7、他の全セット変化 0、訂正ログ（画面つき 39 行）7→7。`ContextLexiconHiraganaTest`。 |
+| 本文書・tools | `tools/eval_hark/`（評価の駆動）、`tools/sumire_lm_h57/`（h57 表の作成道具）。 |
+
+## 表（SUMIRE-LM リランカー）の取得・取り込み
+- 置き場: 枝 `lm-data` の `f45cfb2`（push 済み）。build.gradle が `raw.githubusercontent.com/aaaaaisss/necookey/f45cfb2…/sumire_lm_h57.zip` を取って sha256 照合し、アセット `sumire_lm/` に展開する。
+- `-PsumireLmTable=false` で取らない（表なし＝リランカーなし。単体テスト・評価はこれで回す）。repo が非公開で CI から取れない時は `-PsumireLmTableFile=PATH`。
+- 方針（利用者決定 12-13）: 表は APK と別配布へ移る。設定「変換の表（リランカー）を読み込む」で zip を取り込み → `files/sumire_lm/` に展開して mmap（`SumireLmTableStore`）。読み込み順は 外部 files/sumire_lm → 内部 files/sumire_lm → アセット。h57 を取り込めば h56 は上書きされるので自動削除はしない。
+
+## 評価のやり方
+- 駆動: `tools/eval_hark/port-eval2.sh NAME`（Robolectric の `SumireNbestDumpTest` と `CorrectionRankEvalTest` を回し、セットごとに候補をダンプ → `port-cmp.py PREV NAME` で前回比）。`ev.sh` はそれを h57 表・画面セット付きで呼ぶ版。重い処理は `heavy.sh` で 1 本ずつ、gradle は `--max-workers=1`。
+  - 例: `env NK_SCREEN_NODES=1 PREV=s1 bash ev.sh s2 --tests '*ContextLexiconHiraganaTest*'`
+  - 追加セットの比較: `python3 setx_eval.py BASE NEW SETNAME SETFILE [--private]`。大検証: `up_cmp.py OLD NEW big big.tsv`。
+  - スクリプト内のパスは Hark のサンドボックス（/workspace/work/…）のまま。環境変数 `WT`（worktree）、`RERANK`（展開済みの表ディレクトリ）、`EXTRA_SETS`、`EXTRA_TESTS` で差し替える。
+- セット（列: id split context reading expected [screen]）: `tools/eval_border/` の in / reg / dia / screen1209、`tools/eval_hark/sets/` の screen_names・screen_hira1213（作文、`_b`＝画面なし版）・hai（はい の探り）。dev（端末由来）と corr（訂正ログ由来）は私的なので入れていない。
+- 合格の見方: 壊し 0 は絶対ではない。直し／壊しの数と、壊しが本当の誤りか（表記ゆれ・自然な同音か）を見て損得で決める。小さいセットだけでなく大検証 4,000 文でも見る（合わせ込み対策）。
+- 大検証セット `big.tsv`: 口語コーパスの held 部分（掲示板・status ok・漢字を含む・読み 5〜32 字のひらがな、評価セットと重複除去、md5 順に 4,000 文）。作り方 `tools/eval_hark/build_held.py`。
+- コーパス（repo に入れない、計 28GB）: 公開の口語コーパス（Open2ch 対話コーパス ほか、サンドボックスの casual-corpus/raw の open2ch・cpjd_text・mrmp・rpc）を正規化・重複除去（clean/・dedup/）して UniDic（fugashi + unidic-lite）で分かち書き、train/held に分割。書き言葉は CC-100 日本語（約 9.65 億語）。評価セットの 6 字以上の節と学習対の文は数えから除外（`common.py`）。
+- h57 表の作り方（`tools/sumire_lm_h57/`）: prep_cas / prep_cc → vocab → count（片ごとの n-gram、ディスクで併合）→ fp（格フレーム・共起対）→ build（Witten-Bell 補間）→ export（typed1 一式）→ featdump → train57（listwise 学習）→ tune。`pipeline*.sh` / `chain.sh` が順に回す。`nk.py` は typed1 の Python 版（h56 の特徴 46 種で端末実装と一致確認済み）、`pack.py` は packed1。s（49MB）を採用、l は in の壊しが多く不採用。
+
+## 未決事項
+1. 設定画面の「未読み込み」表示: アセット直 mmap にしたため、files/sumire_lm が無くても表は効いている。設定の表示が「未読み込み」のままになる点を直す（APK 内蔵／取り込み済みの区別を出す）。
+2. 古い `files/sumire_lm` コピー: 以前の APK がアセットからコピーした h56 が内部に残ると、読み込み順で h57 内蔵より先に使われる。コピー由来か取り込み由来か分かる目印（例: 版ファイル）を付け、古いコピーは無視または案内する。自動削除はしない方針。
+3. u008（ほらん）: 候補 8 件に「ほら」始まりが無い辞書の方言の穴。h57 で 掘らん になる壊しの原因。辞書に固有名詞は足さない方針（方言の一般語は別判断）。
+4. 同音異義語をひらがな優先にする案（利用者案）: 未実装。h57 の同音ミスが多いと判断されたら検討。
+5. ScreenContext のひらがな（段2）: 端末で未確認。語の切り出しは形態素解析なしの規則なので、誤って拾う例が出たら `HIRAGANA_STOP_PREFIXES` / `INNER_BREAKS` で絞る。効果は評価上 1 件のみ。
+
+## 確認結果（2026-12-13）
+- 単体テスト（ae4740c の上に載せ直した後、`-PsumireLmTable=false`）: SumireLmGate 14・SumireLmSpanMargin 3・RerankTableFormat 4・TableSource 1・DependencyCue 4・TopicCue 5・DiscRerank 6・ContextLexicon 6・ContextLexiconHiragana 3・ContextLexiconConversion 1・ScreenContext 7・ScreenNodeFilter 4・LeanShareEquiv 1・NextWordSingleQuery 1・LearnLatticeBucket 1・UserHistoryIndexedPrediction 1 = 62 件、失敗 0（スキップ 3: 表なしで動かない TableSource・RerankTableFormat の 1 件、NK_LEAN_DUMP 無しの LeanShareEquiv）。
+- 載せ直しは衝突なし（IMEService.kt・build.gradle とも自動で統合）。
+- release: `:app:minifyFullStandardReleaseWithR8 -PsumireLmTable=false`（release の Kotlin コンパイル＋R8 まで。APK は作らない）成功（14 分、arm64-v8a）。
