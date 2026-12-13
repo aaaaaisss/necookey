@@ -117,6 +117,21 @@ object ScreenContextStore {
         return e.text.substringAfter('\u0000').replace('\t', ' ').replace('\n', ' ').replace('\r', ' ').takeLast(n)
     }
 
+    /**
+     * [pkg] の画面の文が [screenTextTail] で空になる理由（変換ミスの記録の cap= 列、2026-12-13）。文があれば ""。アプリ名は含めない。
+     */
+    fun captureStatus(pkg: String, now: Long): String {
+        if (!serviceConnected) return "off"
+        val e = lastScreenRaw
+        if (e != null && e.text.substringBefore('\u0000') == pkg && now - e.time <= SCREEN_TTL_MS) {
+            return if (e.text.substringAfter('\u0000').isBlank()) "empty" else ""
+        }
+        val c = lastCapture ?: return "none"
+        val age = (now - c.time) / 1000
+        if (c.result != "ok") return c.result.substringBefore(':') + ":${age}s"
+        return if (c.pkg != pkg) "other-app:${age}s" else "stale:${age}s"
+    }
+
     // ---- 確認用（設定「画面の文脈の状態」。キーボードが隠れても残す。語そのものは残さない） ----
 
     /** ユーザー補助の直近の読み取り: 時刻・対象アプリ・結果（ok / 読まなかった理由）・語の数。 */
@@ -179,6 +194,11 @@ object ScreenContextStore {
         lastInput = input
         lastApplied = applied
         synchronized(lock) {
+            // 読みごとの直近の結果（チップの区切り直し・一覧で部分の読みを変換すると lastInput が部分の読みに替わり、
+            // 確定時の ctx 列が全体の読みで 0 になっていた。2026-12-13）
+            appliedByInput.remove(input)
+            appliedByInput[input] = applied
+            while (appliedByInput.size > RECENT_INPUTS) appliedByInput.remove(appliedByInput.keys.first())
             recent.addLast(changedTop)
             if (changedTop) recentApplied++
             while (recent.size > RECENT_CONVERSIONS) if (recent.removeFirst()) recentApplied--
@@ -186,7 +206,11 @@ object ScreenContextStore {
     }
 
     /** 読み [input] の直前の変換で画面文脈の加点が付いたか（変換ミスの記録の ctx 列）。 */
-    fun contextAppliedFor(input: String): Boolean = lastInput == input && lastApplied
+    fun contextAppliedFor(input: String): Boolean =
+        if (lastInput == input) lastApplied else synchronized(lock) { appliedByInput[input] == true }
+
+    private val appliedByInput = LinkedHashMap<String, Boolean>()
+    private const val RECENT_INPUTS = 32
 
     data class Stats(
         val serviceConnected: Boolean,
@@ -274,7 +298,7 @@ object ScreenContextStore {
     /** 端末を閉じた・設定を切ったときなど。 */
     fun clear() = synchronized(lock) {
         editor = null; editorPkg = ""; editorClean = false; commits.clear(); screens.clear()
-        recent.clear(); recentApplied = 0
+        recent.clear(); recentApplied = 0; appliedByInput.clear()
         revision++; lexiconCache = null
     }
 
