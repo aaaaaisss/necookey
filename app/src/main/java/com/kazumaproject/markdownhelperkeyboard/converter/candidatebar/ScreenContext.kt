@@ -226,12 +226,17 @@ object ScreenContextStore {
         for (k in stemsOf(text)) out.add(k + STEM_MARK)
         // 独立した漢字 1 字（前の版と・N極と・41文を。前が数字なら数字ごと）。画面の「同音の対」（ScreenPairSelector）だけが使う
         for (k in ContextLexicon.isolatedSinglesOf(text)) out.add(k + SINGLE_MARK)
+        // ひらがなだけの語（ねむい・かわいい）。画面の表記に合わせる（ContextLexicon.hiraganaWordsOf、2026-12-13）
+        for (h in ContextLexicon.hiraganaWordsOf(text)) out.add(h + HIRA_MARK)
         return out
     }
 
     /** 語の行（活用語の漢字部・独立 1 字・人名地名の行でない）。 */
     private fun isPlainWordLine(line: String): Boolean =
-        !line.endsWith(STEM_MARK) && !line.endsWith(SINGLE_MARK) && !ScreenNames.isEncoded(line)
+        !line.endsWith(STEM_MARK) && !line.endsWith(SINGLE_MARK) && !line.endsWith(HIRA_MARK) && !ScreenNames.isEncoded(line)
+
+    /** ひらがなだけの語の印（[ContextLexicon.hiraganaWordsOf]、2026-12-13）。 */
+    const val HIRA_MARK = '\uE001'
 
     /** 独立した漢字 1 字の印（[ContextLexicon.isolatedSinglesOf]、2026-12-08）。 */
     const val SINGLE_MARK = '\uE000'
@@ -314,15 +319,17 @@ object ScreenContextStore {
         var screenStems: List<String> = emptyList()
         var screenSingles: List<String> = emptyList()
         var screenNames: List<ScreenNames.Name> = emptyList()
+        var screenHira: List<String> = emptyList()
         scEntry?.takeIf { now - it.time <= SCREEN_TTL_MS }?.let { e ->
             val lines = e.text.split('\n')
             texts[ContextLexicon.LAYER_SCREEN] = lines.filter { isPlainWordLine(it) }.joinToString("\n")
             screenNames = lines.mapNotNull { ScreenNames.decode(it) }
             screenStems = lines.filter { it.endsWith(STEM_MARK) }.map { it.dropLast(1) }
             screenSingles = lines.filter { it.endsWith(SINGLE_MARK) }.map { it.dropLast(1) }
+            screenHira = lines.filter { it.endsWith(HIRA_MARK) }.map { it.dropLast(1) }
             expires = minOf(expires, e.time + SCREEN_TTL_MS)
         }
-        val built = ContextLexicon.build(revision, expires, texts, screenStems, screenSingles, screenNames)
+        val built = ContextLexicon.build(revision, expires, texts, screenStems, screenSingles, screenNames, screenHira)
         lexiconCache = built
         lexiconPkg = pkg
         built.takeIf { !it.isEmpty }

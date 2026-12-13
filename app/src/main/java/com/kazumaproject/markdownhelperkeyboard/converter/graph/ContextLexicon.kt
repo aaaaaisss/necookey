@@ -11,6 +11,8 @@ package com.kazumaproject.markdownhelperkeyboard.converter.graph
  *    語ごと加点」と同じ（逆引き辞書は不要、候補の語分割にも左右されない）。1 字の漢字・ひらがなだけの語は入らない。
  *  - [stems]: 「漢字 + ひらがな」の漢字の部分（溜める → 溜）→ 層のビット。表記が 漢字 + ひらがな のノード（活用語）だけに、半分の加点。
  *  - [katakana]: カタカナだけの連続（[MIN_KATAKANA] 字以上）。読み = ひらがなに直したもの。ラティスのノードと前方一致の予測に使う。
+ *  - [hiragana]: 画面のひらがなだけの語（[hiraganaWordsOf]、2026-12-13）→ 層のビット。表記がひらがなだけのノードがこれと
+ *    一致すれば [words] と同じ加点（画面に ねむい とあれば ねむい、眠い とあれば 眠い）。漢字の語の加点はそのまま。
  *
  * 加点 B（コスト単位、大きいほど強い）は層の最大: 最近の確定 [B_COMMIT]・入力欄の前後 [B_EDITOR]・画面 [B_SCREEN]・他アプリの確定 [B_OTHER]。
  * 参考: ラティス LM の同音の差 川に/革に ≈780、丸め/丸目 ≈510、時期/次期 ≈700（ctx-learning-review-1115）。辞書の語コストは 3000〜8000。
@@ -26,13 +28,15 @@ class ContextLexicon private constructor(
     private val singles: Set<String> = emptySet(),
     /** 画面の人名・地名（[ScreenNames]、画面の層だけ）。GraphBuilder が読みを探し、最終の 1 位で画面の表記にする。 */
     val names: List<ScreenNames.Name> = emptyList(),
+    /** 画面のひらがなだけの語（[hiraganaWordsOf]）→ 層のビット。 */
+    private val hiragana: Map<String, Int> = emptyMap(),
     /** 層のビット → 文字列（作ったときの [build] の texts）。雰囲気ベクトル（TopicCue）が文脈の語を取るのに使う。 */
     val texts: Map<Int, String> = emptyMap(),
 ) {
     /** 画面のカタカナ語 [surface]（読み [reading]、層のビット [layers]）。 */
     class KanaWord(val reading: String, val surface: String, val layers: Int)
 
-    val isEmpty: Boolean get() = words.isEmpty() && stems.isEmpty() && names.isEmpty()
+    val isEmpty: Boolean get() = words.isEmpty() && stems.isEmpty() && names.isEmpty() && hiragana.isEmpty()
 
     val size: Int get() = words.size
 
@@ -41,13 +45,21 @@ class ContextLexicon private constructor(
         if (tango.length >= 2) {
             words[tango]?.let { return bonusOf(it) }
         }
+        hiraganaBonus(tango).takeIf { it > 0 }?.let { return it }
         val stem = stemOf(tango) ?: return 0
         val m = stems[stem] ?: return 0
         return bonusOf(m) / 2
     }
 
     /** 表記 [tango] そのものが文脈の語（漢字・カタカナの連続の部分文字列）にあるときの加点（活用語の漢字部の半分の加点は含まない）。 */
-    fun wordBonus(tango: String): Int = if (tango.length >= 2) words[tango]?.let { bonusOf(it) } ?: 0 else 0
+    fun wordBonus(tango: String): Int =
+        if (tango.length >= 2) words[tango]?.let { bonusOf(it) } ?: hiraganaBonus(tango) else 0
+
+    /** 表記 [tango] がひらがなだけで、画面のひらがなの語（[hiraganaWordsOf]）と一致するときの加点（漢字の語と同じ大きさ）。 */
+    fun hiraganaBonus(tango: String): Int {
+        if (hiragana.isEmpty() || tango.length < MIN_HIRAGANA || !tango.all(::isHiraganaOrBar)) return 0
+        return hiragana[tango]?.let { bonusOf(it) } ?: 0
+    }
 
     /**
      * 画面の「同音の対」（ScreenPairSelector）で使う、語 [token] が文脈にあるか。2 字以上は [wordBonus] と同じ語の集合、
@@ -113,6 +125,90 @@ class ContextLexicon private constructor(
         const val B_OTHER = 800
 
         const val MAX_SUBSTRING = 8
+
+        /** ひらがなの語の長さ（2 字の語は助詞・助動詞や あめ/かう のような同音が多いので入れない）。 */
+        const val MIN_HIRAGANA = 3
+        const val MAX_HIRAGANA = 8
+        /** 1 回の作り直しで入れるひらがなの語の上限。 */
+        const val MAX_HIRAGANA_WORDS = 4000
+
+        /** 語の前に来る助詞（漢字・カタカナのすぐ後のひらがなは、これで始まるときだけ語の始まりを探す: 今日は|ねむい）。 */
+        private const val LEAD_PARTICLES = "はがをにでもとへやの"
+        /** ひらがなの並びの中で、語の始まりとみなす区切り（まじで|やばい・いつも|やさしい・めっちゃ|かわいい）。 */
+        private val INNER_BREAKS = listOf(
+            "めっちゃ", "めちゃ", "まじで", "ほんとに", "ほんと", "すごく", "とても", "ちょっと", "なんか", "かなり",
+            "もう", "まだ", "でも", "けど", "から", "ので", "は", "が", "を", "に", "で", "も", "と",
+        )
+        /** 語の終わりとみなす後ろ（文末の助詞・つなぎ）。 */
+        private val STRONG_ENDS = listOf("って", "けど", "じゃん", "やん", "から", "ので", "のに", "です", "でしょ", "じゃ", "ね", "よ", "わ", "さ", "ぞ", "な", "だ")
+        /** 並びの始まりの語のあとに来てよい助詞（きょう|も・ほんと|に）。 */
+        private const val PARTICLE_ENDS = "はがをにでもとへのかや"
+        /** 機能語・ごく一般的な語（これで始まる語は入れない）。 */
+        private val HIRAGANA_STOP_PREFIXES = listOf(
+            "して", "する", "した", "され", "させ", "しま", "しな", "です", "ます", "ない", "なか", "ませ", "でし", "だっ", "だけ", "ござ",
+            "くだ", "いる", "いた", "いま", "ある", "あっ", "あり", "なる", "なっ", "なり", "とい", "って", "けど", "から", "まで",
+            "より", "ので", "のに", "こと", "もの", "ため", "よう", "そう", "ところ", "これ", "それ", "あれ", "どれ", "この", "その",
+            "あの", "どの", "ここ", "そこ", "あそこ", "どこ", "でき", "みた", "てる", "てい", "ちゃ", "じゃ", "でも", "まだ", "もう",
+            "けれ", "だから", "なので", "ちょっと", "なんか", "とても", "すごく", "かなり", "めっちゃ", "まじで", "ほんとに", "ほんと",
+        )
+
+        private fun isHiraganaOrBar(c: Char): Boolean = c in 'ぁ'..'ゖ' || c == 'ー'
+
+        /**
+         * 文 [text] の中のひらがなだけの語（[MIN_HIRAGANA]..[MAX_HIRAGANA] 字）。形態素解析は無いので、誤って当たらないよう狭く取る:
+         *  - 始まり: ひらがなの並びの先頭（前が漢字・カタカナなら先頭の助詞 1 字の後だけ。漢字の後の並びは送り仮名・助動詞が多い）、
+         *    または並びの中の区切り（[INNER_BREAKS]）の後。
+         *  - 終わり: 並びの終わり、または文末の助詞・つなぎ（[STRONG_ENDS]）の前。並びの先頭からの語は助詞（[PARTICLE_ENDS]）の前でもよい。
+         *  - 機能語・ごく一般的な語で始まるもの（[HIRAGANA_STOP_PREFIXES]）・っ ー で終わるものは入れない。
+         */
+        fun hiraganaWordsOf(text: String): Set<String> {
+            val out = LinkedHashSet<String>()
+            var i = 0
+            while (i < text.length) {
+                if (!isHiragana(text[i])) { i++; continue }
+                var j = i + 1
+                while (j < text.length && isHiraganaOrBar(text[j])) j++
+                val run = text.substring(i, j)
+                val afterWord = i > 0 && (isKanji(text[i - 1]) || isKatakana(text[i - 1]))
+                val afterKanji = i > 0 && isKanji(text[i - 1])
+                val heads = LinkedHashMap<Int, Boolean>() // 始まり → 助詞の前で終わってよいか
+                if (!afterWord) heads[0] = true
+                else if (run[0] in LEAD_PARTICLES) heads[1] = true
+                else if (!afterKanji) heads[0] = true
+                // 区切りは位置の順に見る。1 字の助詞は、その前に直前の始まりから 2 字以上の語があるときだけ（いつ|も|やさしい は区切るが、
+                // おもしろい の も・はしって の は では区切らない: 白い・知って に当てない）
+                val breaks = ArrayList<Pair<Int, Int>>()
+                for (b in INNER_BREAKS) {
+                    var p = run.indexOf(b)
+                    while (p >= 0) { breaks.add(p to b.length); p = run.indexOf(b, p + 1) }
+                }
+                breaks.sortWith(compareBy({ it.first }, { -it.second }))
+                for ((p, len) in breaks) {
+                    val h = p + len
+                    if (h >= run.length) continue
+                    // 漢字の直後の並びでは、先頭が送り仮名なので 2 字以下の区切りは先頭の助詞以降だけ（見|ても の でも を区切りにしない。旅行|ほんとに は区切る）
+                    if (afterKanji && p == 0 && run[0] !in LEAD_PARTICLES && len < 3) continue
+                    if (len == 1) {
+                        val last = heads.keys.filter { it <= p }.maxOrNull()
+                        val prevLen = if (last != null) p - last else if (afterWord) p + 1 else -1
+                        if (prevLen < 2) continue
+                    }
+                    heads.putIfAbsent(h, false)
+                }
+                for ((h, particleEnd) in heads) {
+                    for (e in h + MIN_HIRAGANA..minOf(run.length, h + MAX_HIRAGANA)) {
+                        val ok = e == run.length || STRONG_ENDS.any { run.startsWith(it, e) } || (particleEnd && run[e] in PARTICLE_ENDS)
+                        if (!ok) continue
+                        val w = run.substring(h, e)
+                        if (w.last() == 'っ' || w.last() == 'ー' || w.first() == 'ー' || w.first() in "ぁぃぅぇぉっゃゅょゎんを") continue
+                        if (HIRAGANA_STOP_PREFIXES.any { w.startsWith(it) }) continue
+                        out.add(w)
+                    }
+                }
+                i = j
+            }
+            return out
+        }
         const val MIN_KATAKANA = 3
         /** 1 回の作り直しで入れる部分文字列の上限（画面 6000 字でも数万件まで）。 */
         const val MAX_WORDS = 40_000
@@ -153,6 +249,7 @@ class ContextLexicon private constructor(
             screenStems: Collection<String> = emptyList(),
             screenSingles: Collection<String> = emptyList(),
             screenNames: List<ScreenNames.Name> = emptyList(),
+            screenHiragana: Collection<String> = emptyList(),
         ): ContextLexicon {
             val singles = HashSet<String>()
             for ((_, text) in texts) singles.addAll(isolatedSinglesOf(text))
@@ -182,12 +279,19 @@ class ContextLexicon private constructor(
                 for (s in stemRunsOf(text)) stems[s] = (stems[s] ?: 0) or layer
             }
             for (s in screenStems) if (s.isNotEmpty()) stems[s] = (stems[s] ?: 0) or LAYER_SCREEN
+            // ひらがなの語は画面の層だけ（画面の表記に合わせる、2026-12-13）
+            val hira = HashMap<String, Int>()
+            for (w in screenHiragana) {
+                if (w.length !in MIN_HIRAGANA..MAX_HIRAGANA || !w.all(::isHiraganaOrBar)) continue
+                if (hira.size >= MAX_HIRAGANA_WORDS) break
+                hira[w] = (hira[w] ?: 0) or LAYER_SCREEN
+            }
             val byFirst = HashMap<Char, MutableList<KanaWord>>()
             for ((surface, layers) in kata) {
                 val reading = toHiragana(surface) ?: continue
                 byFirst.getOrPut(reading[0]) { ArrayList() }.add(KanaWord(reading, surface, layers))
             }
-            return ContextLexicon(revision, expiresAt, words, stems, byFirst, singles, screenNames.take(ScreenNames.MAX_NAMES), texts)
+            return ContextLexicon(revision, expiresAt, words, stems, byFirst, singles, screenNames.take(ScreenNames.MAX_NAMES), hira, texts)
         }
 
         internal fun isKanji(c: Char): Boolean = c in '\u4E00'..'\u9FFF' || c == '々'
