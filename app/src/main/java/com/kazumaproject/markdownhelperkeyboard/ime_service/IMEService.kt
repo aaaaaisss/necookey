@@ -1449,6 +1449,11 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         )
 
     companion object {
+        /** 確定履歴の保存をまとめる（h1213 N2）。false で従来どおり確定ごとに書く。 */
+        @JvmStatic
+        @Volatile
+        var USER_HISTORY_SAVE_DEBOUNCE_ENABLED: Boolean = true
+        const val USER_HISTORY_SAVE_DEBOUNCE_MS = 3_000L
         /** Learned following word (後続語) from the next-word table. */
         const val CANDIDATE_TYPE_NEXT_WORD: Byte = 53
         /** 文脈絵文字の事前スコア（モデルごとに一度だけ計算）の保存先。 */
@@ -2886,6 +2891,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         defaultInputFinalizeJob?.cancel()
         defaultInputFinalizeJob = null
         super.onFinishInputView(finishingInput)
+        flushUserHistory()
         Timber.d("onUpdate onFinishInputView")
         stopAllOngoingKeyLongPresses()
         disableKeyboardLayoutEditMode()
@@ -2919,6 +2925,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
     }
 
     override fun onDestroy() {
+        flushUserHistory()
         FreezeWatchdog.onImeDestroyed()
         ContextLexicon.provider = null
         ScreenContextStore.clear()
@@ -15027,12 +15034,55 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         }
     }
 
+    /** 確定履歴に未保存の変更がある（h1213 N2）。 */
+    private val userHistoryDirty = java.util.concurrent.atomic.AtomicBoolean(false)
+    /** 確定履歴のファイルを書くのは 1 本だけ（同じ .tmp に 2 本が同時に書くと壊れる）。 */
+    private val userHistorySaveLock = Any()
+    /** 遅れて書く仕事が 1 本予約済み。書く直前に下ろすので、下ろした後の変更は次の仕事が書く。 */
+    private val userHistorySaveScheduled = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /**
+     * 確定履歴を保存する。[USER_HISTORY_SAVE_DEBOUNCE_ENABLED] なら印を付けて [USER_HISTORY_SAVE_DEBOUNCE_MS] 後に 1 回だけ書く
+     * （確定が続いても数秒に 1 回、書き込みは常に 1 本）。キーボードを閉じたとき・onDestroy では [flushUserHistory] ですぐ書く。
+     */
     private fun saveUserHistory() {
+        if (!USER_HISTORY_SAVE_DEBOUNCE_ENABLED) {
+            ioScope.launch {
+                try {
+                    UserHistoryStage.saveTo(File(filesDir, UserHistoryStage.FILE_NAME))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Timber.w(e, "saving user history failed")
+                }
+            }
+            return
+        }
+        userHistoryDirty.set(true)
+        if (!userHistorySaveScheduled.compareAndSet(false, true)) return
+        val dir = filesDir
         ioScope.launch {
             try {
-                UserHistoryStage.saveTo(File(filesDir, UserHistoryStage.FILE_NAME))
-            } catch (e: CancellationException) {
-                throw e
+                delay(USER_HISTORY_SAVE_DEBOUNCE_MS)
+            } finally {
+                userHistorySaveScheduled.set(false)
+            }
+            writeUserHistoryIfDirty(dir)
+        }
+    }
+
+    /** 未保存の変更があれば今すぐ書く（ioScope が止まっていても書けるよう別スレッド）。 */
+    private fun flushUserHistory() {
+        if (!USER_HISTORY_SAVE_DEBOUNCE_ENABLED || !userHistoryDirty.get()) return
+        val dir = filesDir
+        Thread({ writeUserHistoryIfDirty(dir) }, "user-history-flush").start()
+    }
+
+    private fun writeUserHistoryIfDirty(dir: File) {
+        synchronized(userHistorySaveLock) {
+            if (!userHistoryDirty.getAndSet(false)) return
+            try {
+                UserHistoryStage.saveTo(File(dir, UserHistoryStage.FILE_NAME))
             } catch (e: Exception) {
                 Timber.w(e, "saving user history failed")
             }
