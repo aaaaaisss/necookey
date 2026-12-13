@@ -51,6 +51,11 @@ object FreezeWatchdog {
      */
     private const val ALL_STACKS_MIN_INTERVAL_MS = 60_000L
 
+    /** 正常な tick の後、次の tick まで空ける時間（h1213 S6）。0 で従来どおり 2 秒ごと。 */
+    @Volatile
+    @JvmStatic
+    var idleGapMs: Long = 3_000L
+
     private val lock = Object()
     private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
     private val writer = Executors.newSingleThreadExecutor { r ->
@@ -142,7 +147,13 @@ object FreezeWatchdog {
                     handledSeq = mySeq
                 }
                 Thread.sleep(FREEZE_THRESHOLD_MS)
-                if (handledSeq >= mySeq || Debug.isDebuggerConnected()) continue
+                if (handledSeq >= mySeq || Debug.isDebuggerConnected()) {
+                    // 次の tick まで少し空ける（起床 2 秒ごと → [FREEZE_THRESHOLD_MS]+[idleGapMs] ごと、h1213 S6）。
+                    // 空けている間に始まった固まりも、続いていれば次の tick で記録される。
+                    val gap = idleGapMs
+                    if (gap > 0) Thread.sleep(gap)
+                    continue
+                }
 
                 // 2 秒以上処理されていない = メインスレッドが固まっている
                 appendAsync(buildFreezeEntry(SystemClock.uptimeMillis() - postedAt))
