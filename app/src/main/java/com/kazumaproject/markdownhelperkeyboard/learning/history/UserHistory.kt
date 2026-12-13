@@ -46,6 +46,23 @@ class UserHistory(
     private val whole = LinkedHashMap<String, Whole>()
     private val symbolPicks = LinkedHashMap<Pair<String, String>, Int>()
     private val predictions = LinkedHashMap<Pair<String, String>, PredStat>()
+    /**
+     * 予測の索引（h1213 N6）: 読み → 表記 → [predictions] に入った順番号。[predictions] の挿入順と同じ順番号を持つので、
+     * 同点のときは今までどおり先に入った方が勝つ。[predictions] を書き換えるところは必ず [predSet]/[predRemove] を通す。
+     */
+    private val predIndex = java.util.TreeMap<String, HashMap<String, Long>>()
+    private var predSeq = 0L
+
+    private fun predSet(key: Pair<String, String>, st: PredStat) {
+        if (predictions.put(key, st) == null) predIndex.getOrPut(key.first) { HashMap() }[key.second] = predSeq++
+    }
+
+    private fun predRemove(key: Pair<String, String>) {
+        if (predictions.remove(key) == null) return
+        val m = predIndex[key.first] ?: return
+        m.remove(key.second)
+        if (m.isEmpty()) predIndex.remove(key.first)
+    }
 
     /** 直前の [learn] が書き換えた値（取り消し用）。key → 前の値（null = 無かった）。 */
     private var journal: MutableList<() -> Unit>? = null
@@ -345,7 +362,7 @@ class UserHistory(
     fun forget(reading: String, surface: String) {
         for (key in byReading[reading].orEmpty().toList()) if (key.surface == surface) removeItemRaw(key)
         if (whole[reading]?.surface == surface) whole.remove(reading)
-        predictions.remove(reading to surface)
+        predRemove(reading to surface)
         accepted[reading]?.remove(surface)
     }
 
@@ -354,7 +371,7 @@ class UserHistory(
             predictions.containsKey(reading to surface)
 
     fun clear() {
-        items.clear(); byReading.clear(); accepted.clear(); whole.clear(); symbolPicks.clear(); predictions.clear()
+        items.clear(); byReading.clear(); accepted.clear(); whole.clear(); symbolPicks.clear(); predictions.clear(); predIndex.clear()
         lastJournal = emptyList()
     }
 
@@ -376,12 +393,12 @@ class UserHistory(
         val old = predictions[key]
         val copy = old?.let { PredStat(it.time, it.count, it.unused) }
         journal?.add {
-            predictions.remove(key)
-            if (copy != null) predictions[key] = copy
+            predRemove(key)
+            if (copy != null) predSet(key, copy)
         }
-        predictions.remove(key)
-        predictions[key] = PredStat(now, (old?.count ?: 0) + 1, 0)
-        while (predictions.size > predictionCapacity) predictions.remove(predictions.keys.first())
+        predRemove(key)
+        predSet(key, PredStat(now, (old?.count ?: 0) + 1, 0))
+        while (predictions.size > predictionCapacity) predRemove(predictions.keys.first())
     }
 
     /**
@@ -390,6 +407,7 @@ class UserHistory(
      */
     fun predict(prefix: String): Pair<String, String>? {
         if (prefix.length < PREDICTION_MIN_PREFIX) return null
+        if (indexedPrediction) return predictIndexed(prefix)
         var best: Pair<String, String>? = null
         var bestKey: Triple<Boolean, Long, Int>? = null
         val continuations = HashSet<String>()
@@ -403,6 +421,33 @@ class UserHistory(
             if (bestKey == null || compareValuesBy(k, bestKey, { it.first }, { it.second }, { it.third }) > 0) {
                 bestKey = k
                 best = key
+            }
+        }
+        return best
+    }
+
+    /** [predict] と同じ答えを、読みの前方一致の範囲だけ見て出す（同点は [predictions] に先に入った方）。 */
+    private fun predictIndexed(prefix: String): Pair<String, String>? {
+        var best: Pair<String, String>? = null
+        var bestKey: Triple<Boolean, Long, Int>? = null
+        var bestSeq = Long.MAX_VALUE
+        val continuations = HashSet<String>()
+        for ((r, surfaces) in predIndex.tailMap(prefix, true)) {
+            if (!r.startsWith(prefix)) break
+            if (r.length - prefix.length < PREDICTION_MIN_REST) continue
+            for ((surface, seq) in surfaces) {
+                val key = r to surface
+                val st = predictions[key] ?: continue
+                if (st.unused > PREDICTION_MAX_UNUSED) continue
+                continuations += r.substring(0, minOf(r.length, prefix.length + 2))
+                if (continuations.size > 1) return null
+                val k = Triple(st.count >= 2, st.time, -r.length)
+                val c = if (bestKey == null) 1 else compareValuesBy(k, bestKey, { it.first }, { it.second }, { it.third })
+                if (c > 0 || (c == 0 && seq < bestSeq)) {
+                    bestKey = k
+                    best = key
+                    bestSeq = seq
+                }
             }
         }
         return best
@@ -443,7 +488,7 @@ class UserHistory(
                         whole[c[1]] = Whole(c[2], c[3].toLong(), segs)
                     }
                     "S" -> if (c.size >= 4) symbolPicks[c[1] to c[2]] = c[3].toInt()
-                    "P" -> if (c.size >= 6) predictions[c[1] to c[2]] = PredStat(c[3].toLong(), c[4].toInt(), c[5].toInt())
+                    "P" -> if (c.size >= 6) predSet(c[1] to c[2], PredStat(c[3].toLong(), c[4].toInt(), c[5].toInt()))
                 }
             } catch (e: NumberFormatException) {
                 // 壊れた行は捨てる
@@ -458,6 +503,10 @@ class UserHistory(
     internal data class Span(val start: Int, val end: Int, val xa: Int, val ya: Int, val xb: Int, val yb: Int)
 
     companion object {
+        /** 予測を読みの索引で引く（h1213 N6、答えは同じ）。false で従来の全件の走査。 */
+        @JvmStatic
+        @Volatile
+        var indexedPrediction: Boolean = true
         const val ITEM_CAPACITY = 20_000
         const val PREDICTION_CAPACITY = 20_000
         const val WHOLE_CAPACITY = 5_000
