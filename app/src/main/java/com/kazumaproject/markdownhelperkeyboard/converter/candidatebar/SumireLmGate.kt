@@ -127,9 +127,11 @@ object SumireLmGate {
             keepFinalParticleKana(pool, order, scores)?.let { order = it }
         }
         keepTrailingElongation(input, pool, order)?.let { order = it }
+        var contextKept = false
         if (isContextWord != null) {
             keepContextWordTop(inputs.map { it.tokens }, order, isContextWord)?.let {
                 order = it
+                contextKept = true
                 ScreenContextStore.rerankKeptContext++
             }
         }
@@ -150,6 +152,10 @@ object SumireLmGate {
             pool.map { it.string }, inputs.map { it.tokens }, inputs.map { it.readings }, scores, order,
             if (DiscRerank.singleWeightRead) discTable else DiscRerank.weights,
         )?.let { order = it }
+        // 歯止めの学習版（2026-12-13、[GuardLearn]）: 歯止めが点の 1 位を替えた文で、学習の確率が高ければ点の 1 位に戻す（画面文脈で守った文は除く）。
+        if (!contextKept && !com.kazumaproject.markdownhelperkeyboard.converter.sumirelm.GuardLearn.overProperNoun) com.kazumaproject.markdownhelperkeyboard.converter.sumirelm.GuardLearn.apply(
+            pool.map { it.string }, inputs.map { it.readings }, scores, order,
+        )?.let { order = it }
         // 固有名詞の歯止め（2026-12-11）: 最後の 1 位が、ラティス 1 位に無い固有名詞だけの語（鳥羽・保田・宇野）を持ち込むなら、
         // 持ち込まない最上位の候補を 1 位にする。画面・最近の確定にある語（isContextWord / ContextLexicon）、ユーザー辞書・学習の語は許す。
         if (properNounGuard) {
@@ -158,6 +164,10 @@ object SumireLmGate {
                 pool[k].type == CANDIDATE_TYPE_USER_DICTIONARY || pool[k].type == CANDIDATE_TYPE_LEARNED_DICTIONARY
             }?.let { order = it }
         }
+        // 歯止めの学習版を固有名詞の歯止めの後にも効かせる（既定オフ、[GuardLearn.overProperNoun]）。
+        if (!contextKept && com.kazumaproject.markdownhelperkeyboard.converter.sumirelm.GuardLearn.overProperNoun) com.kazumaproject.markdownhelperkeyboard.converter.sumirelm.GuardLearn.apply(
+            pool.map { it.string }, inputs.map { it.readings }, scores, order,
+        )?.let { order = it }
         // 同音異義語はひらがな優先（2026-12-13、既定オフ、[HomophoneHiragana]）: 1 位と同音の別漢字が僅差なら、その語をひらがなにした候補を 1 位に。
         com.kazumaproject.markdownhelperkeyboard.converter.sumirelm.HomophoneHiragana.apply(
             pool.map { it.string }, inputs.map { it.tokens }, inputs.map { it.readings }, scores, order,
