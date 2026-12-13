@@ -349,7 +349,7 @@ class GraphBuilder {
             contextBonusWords.addAll(sameInput.contextBonusWords)
             val names = sameInput.screenNameMatches
             if (names == null) ScreenNames.forget(str) else ScreenNames.record(str, names)
-            return finishGraph(copy, str, lexicon, LearningScorePolicy.clock())
+            return finishGraph(copy, str, lexicon, LearningScorePolicy.clock(), recordToken = sameInput)
         }
         val reusablePrefixLength = reusable?.input?.length ?: -1
 
@@ -1359,7 +1359,7 @@ class GraphBuilder {
         )
         cachedGraph = updatedCache
         (graph as? IncrementalGraph)?.buildToken = updatedCache
-        return finishGraph(graph, str, lexicon, learnedCostNow)
+        return finishGraph(graph, str, lexicon, learnedCostNow, recordToken = updatedCache)
     }
 
     /** 構築後の共通処理（固有名詞の区間・文脈の状態表示・学習した区切り）。新規構築と同じ入力の写しの両方で通る。 */
@@ -1368,9 +1368,17 @@ class GraphBuilder {
         str: String,
         lexicon: ContextLexicon?,
         learnedCostNow: Long,
+        recordToken: Any? = null,
     ): MutableMap<Int, MutableList<Node>> {
-        // 固有名詞だけの語の区間（並べ替えが新しい名前を持ち込むのを止める歯止め用、ProperNounSpans）
-        ProperNounSpans.record(str, graph)
+        // 固有名詞だけの語の区間（並べ替えが新しい名前を持ち込むのを止める歯止め用、ProperNounSpans）。
+        // 同じ構築の写し（中身は記録したときと同じ）で、最後の記録がこの入力・この構築なら記録し直さない（h1213 S3）。
+        val last = lastProperNounRecord
+        if (!(skipRepeatedProperNounRecord && recordToken != null && ProperNounSpans.enabled &&
+                last != null && last.first == str && last.second === recordToken)
+        ) {
+            ProperNounSpans.record(str, graph)
+            lastProperNounRecord = if (recordToken != null && ProperNounSpans.enabled) str to recordToken else null
+        }
         if (lexicon != null) {
             com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.ScreenContextStore.noteLatticeContext(str, contextBonusApplied, contextBonusWords.toList())
         }
@@ -1460,6 +1468,15 @@ class GraphBuilder {
         @JvmStatic
         @Volatile
         var signatureIncludesLatticeTables: Boolean = true
+
+        /** 同じ構築の写しで固有名詞の区間を記録し直さない（h1213 S3、記録の中身は同じ）。false で毎回記録する。 */
+        @JvmStatic
+        @Volatile
+        var skipRepeatedProperNounRecord: Boolean = true
+
+        /** 最後に [ProperNounSpans.record] した入力と構築（どの GraphBuilder からでも、記録のたびに置き換える）。 */
+        @Volatile
+        private var lastProperNounRecord: Pair<String, Any>? = null
         // app/src/main/assets/id.def: 名詞,サ変接続,*,*,*,*,*
         const val MOZC_UNKNOWN_POS_ID: Short = 1841
         const val MOZC_MAX_WORD_COST = 32767
