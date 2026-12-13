@@ -9,3 +9,35 @@ HSPLcom/kazumaproject/markdownhelperkeyboard/converter/mozc/MozcBoundaryChecker;
 HSPLcom/kazumaproject/markdownhelperkeyboard/converter/ConnectionMatrix$CostTable;->cost(**)**
 HSPLcom/kazumaproject/dictionary/TokenArray;->forEachDictionaryByYomiTermId(**)**
 HSPLcom/kazumaproject/Louds/with_term_id/LOUDSWithTermId;->commonPrefixSearchWithNodeIndex(**)**
+# h1213 N5: hot classes on the current typing path (lattice/DP/LM correction, dictionary lookups, candidate bar, user history).
+# Whole-class rules (all methods) so renamed/split helpers stay covered. sumirelm/* is not listed here (reranker owner).
+HSPLcom/kazumaproject/Louds/with_term_id/LOUDSWithTermId;->commonPrefixSearchWithProgress(**)**
+HSPLcom/kazumaproject/Louds/with_term_id/LOUDSWithTermId;->**(**)**
+HSPLcom/kazumaproject/dictionary/TokenArray;->**(**)**
+HSPLcom/kazumaproject/markdownhelperkeyboard/converter/graph/GraphBuilder;->**(**)**
+HSPLcom/kazumaproject/markdownhelperkeyboard/converter/graph/SystemDictionaryErrata;->**(**)**
+HSPLcom/kazumaproject/markdownhelperkeyboard/converter/graph/ProperNounSpans;->**(**)**
+HSPLcom/kazumaproject/markdownhelperkeyboard/converter/path_algorithm/FindPath;->**(**)**
+HSPLcom/kazumaproject/markdownhelperkeyboard/converter/path_algorithm/LatticeLmCost;->**(**)**
+HSPLcom/kazumaproject/markdownhelperkeyboard/converter/path_algorithm/LatticeLmCost$Table;->**(**)**
+HSPLcom/kazumaproject/markdownhelperkeyboard/converter/path_algorithm/ParticleDropConnection;->**(**)**
+HSPLcom/kazumaproject/markdownhelperkeyboard/converter/path_algorithm/PosPairPenalty;->**(**)**
+HSPLcom/kazumaproject/markdownhelperkeyboard/converter/path_algorithm/ContextRules;->**(**)**
+HSPLcom/kazumaproject/markdownhelperkeyboard/converter/compact/CompactSystemDictionary;->**(**)**
+HSPLcom/kazumaproject/markdownhelperkeyboard/converter/compact/CompactSystemDictionaryReader;->**(**)**
+HSPLcom/kazumaproject/markdownhelperkeyboard/converter/compact/PackedIntArray;->**(**)**
+HSPLcom/kazumaproject/markdownhelperkeyboard/converter/compact/PackedCharArray;->**(**)**
+HSPLcom/kazumaproject/markdownhelperkeyboard/converter/engine/KanaKanjiEngine;->**(**)**
+HSPLcom/kazumaproject/markdownhelperkeyboard/converter/session/KanaKanjiConversionSession;->**(**)**
+HSPLcom/kazumaproject/markdownhelperkeyboard/ime_service/adapters/SuggestionAdapter;->**(**)**
+HSPLcom/kazumaproject/markdownhelperkeyboard/ime_service/IMEService;->setCandidatesNecookeyTwoRow(**)**
+HSPLcom/kazumaproject/markdownhelperkeyboard/ime_service/IMEService;->getSuggestionList(**)**
+HSPLcom/kazumaproject/markdownhelperkeyboard/ime_service/IMEService;->getSuggestionListWithoutPrediction(**)**
+HSPLcom/kazumaproject/markdownhelperkeyboard/ime_service/IMEService;->queryKanaKanjiCore(**)**
+HSPLcom/kazumaproject/markdownhelperkeyboard/ime_service/IMEService;->getConversionContext(**)**
+HSPLcom/kazumaproject/markdownhelperkeyboard/learning/history/UserHistory;->**(**)**
+HSPLcom/kazumaproject/markdownhelperkeyboard/learning/history/UserHistoryStage;->**(**)**
+HSPLcom/kazumaproject/markdownhelperkeyboard/learning/nextword/NextWordPolicy;->**(**)**
+HSPLcom/kazumaproject/markdownhelperkeyboard/learning/nextword/NextWordRepository;->**(**)**
+HSPLcom/kazumaproject/markdownhelperkeyboard/learning/database/LearningScorePolicy;->**(**)**
+HSPLcom/kazumaproject/markdownhelperkeyboard/repository/LearnRepository;->**(**)**
