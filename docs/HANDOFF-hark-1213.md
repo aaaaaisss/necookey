@@ -58,3 +58,9 @@ u008「ほらんとこのラーメンうまかった」（期待: ほらんと�
 - ラティスの区切りは「ほらんと|この」（ほらん|とこ|の ではない）。表なし（dv0）の候補では 1 位 掘らんとこの（40480）、ひらがな ほらんとこの は 7 位前後（41039、差 559）。h57 は 掘らん を 1 位に採る。
 - つまり「辞書に無い」よりも「ひらがなの ほらん が接続コストで負け、とこ の区切りが取れない」が主因。見立て: (a) 一般語「ほらんとこ／ほらとこ（＝ほら、あそこ）」をひらがなで辞書に足す（方言の一般語、利用者判断）、(b) 何もしない（壊しは 1 文）。放らん（放る＝捨てる の方言）を足しても期待のひらがなには寄らないので不要。
 - 単体テスト（12-13 午後）: SumireLmTableStore 4・TopicCue 6・DiscRerank 7・SumireLmGate 14 = 31 件、失敗 0。
+
+## 追記（2026-12-13 夕、大検証セットを repo に）
+- `tools/eval_hark/sets/big.tsv`（4,000 文、444KB）と出所 `big.SOURCE.md` を入れた。出所はおーぷん2ちゃんねる対話コーパス（Apache-2.0、公開）の held 部分の投稿文のみ。私的データ・規約上の再配布不可の文は無し（訂正ログ・私的セットとの 8 字一致 0）。
+- 作り直し: `casual-corpus`（open2ch ほかを clean/dedup → UniDic で分かち書き → `tok/part.*.tsv` に train/held 付け）を用意し、`python3 tools/eval_hark/build_held.py 4000`（中のパス S・evf・tok はサンドボックスのまま、要差し替え）。board 層・held・status ok・漢字あり・読み 5〜32 字・英数字なし・評価セットと 6 字節で重複除去・md5 順。
+- 評価: ダンプ `EXTRA_SETS=";big=$WT/tools/eval_hark/sets/big.tsv" bash tools/eval_hark/ev.sh NAME`（または `port-eval2.sh`、big のダンプは約 6 分）→ 比較 `python3 tools/eval_hark/up_cmp.py DUMP/OLD DUMP/NEW big tools/eval_hark/sets/big.tsv`（exact・誤漢字＝lenient 不可・区切り/ありえない＝odd・直し/壊し）。判定関数は `ev3.py`（necookey-overnight-1209/tools、repo 外）。
+- 基準値（h57bigs＝h57 表 s、現 lean-1211 と同等）: exact 2355・誤漢字 594・区切り 134・かな化 591（かな化＝正解が漢字の所をかなで出した文の数、sim の定義）。
