@@ -41,6 +41,17 @@ class LearnRepository @Inject constructor(
         private set
     private val conversionSnapshotMutex = Mutex()
 
+    /**
+     * ラティス用の束（h1213 N4）: 時間なしの行（手で登録した語・取り込み、lastUsedAt <= 0）だけ。確定履歴の後段が有効なとき
+     * ラティスは時間つきの行を捨てるので、その束と版 [latticeRevision] は時間なしの行が変わったときだけ作り直す。
+     */
+    @Volatile
+    private var latticeSnapshot: Map<Char, List<LearnEntity>> = emptyMap()
+    @Volatile
+    var latticeRevision: Long = 0
+        private set
+    private val latticeSnapshotMutex = Mutex()
+
     suspend fun insertLearnedData(learnData: LearnEntity) {
         learnDao.insert(learnData)
         invalidateConversionSnapshot()
@@ -98,7 +109,7 @@ class LearnRepository @Inject constructor(
         }
         if (eligibleEntries.isEmpty()) return emptyList()
         val previous = learnDao.upsertLearningEntriesReturningPrevious(eligibleEntries)
-        invalidateConversionSnapshot()
+        invalidateConversionSnapshot(untimedChanged = touchesUntimed(previous))
         return previous
     }
 
@@ -109,7 +120,7 @@ class LearnRepository @Inject constructor(
     ): List<Pair<LearnEntity, LearnEntity?>> {
         if (keys.isEmpty()) return emptyList()
         val previous = learnDao.touchExistingReturningPrevious(keys, timestamp)
-        if (previous.isNotEmpty()) invalidateConversionSnapshot()
+        if (previous.isNotEmpty()) invalidateConversionSnapshot(untimedChanged = touchesUntimed(previous))
         return previous
     }
 
@@ -121,7 +132,7 @@ class LearnRepository @Inject constructor(
     ): List<Pair<LearnEntity, LearnEntity?>> {
         if (keys.isEmpty()) return emptyList()
         val previous = learnDao.applyIgnoredReturningPrevious(keys, factor, now)
-        if (previous.isNotEmpty()) invalidateConversionSnapshot()
+        if (previous.isNotEmpty()) invalidateConversionSnapshot(untimedChanged = touchesUntimed(previous))
         return previous
     }
 
@@ -129,7 +140,8 @@ class LearnRepository @Inject constructor(
     suspend fun pruneExpiredOccasionally(now: Long) {
         if (writesSincePrune.incrementAndGet() < PRUNE_EVERY) return
         writesSincePrune.set(0)
-        if (learnDao.deleteExpired(LearningScorePolicy.expiryCutoff(now)) > 0) invalidateConversionSnapshot()
+        // deleteExpired は時間つきの行だけを消す（lastUsedAt > 0）
+        if (learnDao.deleteExpired(LearningScorePolicy.expiryCutoff(now)) > 0) invalidateConversionSnapshot(untimedChanged = false)
     }
 
     private val writesSincePrune = AtomicInteger(PRUNE_EVERY)
@@ -138,7 +150,7 @@ class LearnRepository @Inject constructor(
     suspend fun revertLearnedData(previous: List<Pair<LearnEntity, LearnEntity?>>) {
         if (previous.isEmpty()) return
         learnDao.revertLearningEntries(previous)
-        invalidateConversionSnapshot()
+        invalidateConversionSnapshot(untimedChanged = touchesUntimed(previous))
     }
 
     /**
@@ -271,9 +283,59 @@ class LearnRepository @Inject constructor(
         if (revisionAtRead != conversionRevision) conversionSnapshot = emptyMap()
     }
 
-    private fun invalidateConversionSnapshot() {
+    /** [untimedChanged] が false なら（時間つきの行だけが変わった）、ラティス用の束は残す。 */
+    private fun invalidateConversionSnapshot(untimedChanged: Boolean = true) {
         conversionRevision++
         conversionSnapshot = emptyMap()
+        if (untimedChanged || !untimedLatticeBucket) {
+            latticeRevision++
+            latticeSnapshot = emptyMap()
+        }
+    }
+
+    private fun LearnEntity.isUntimed(): Boolean = !LearningScorePolicy.isTimed(lastUsedAt)
+
+    /** 書く前と書いた後の行の組で、時間なしの行が変わりうるか（書く前が時間なし、または時間なしの行が新しく入る）。 */
+    private fun touchesUntimed(previous: List<Pair<LearnEntity, LearnEntity?>>): Boolean =
+        previous.any { (incoming, before) -> if (before != null) before.isUntimed() else incoming.isUntimed() }
+
+    /** ラティス用: [searchTerm] の前方にある時間なしの学習語（[findCommonPrefixes] から時間つきを除いたものと同じ順）。 */
+    suspend fun findCommonPrefixesUntimed(searchTerm: String): List<LearnEntity> {
+        val firstCharacter = searchTerm.firstOrNull() ?: return emptyList()
+        return getLatticeBucket(firstCharacter).filter { searchTerm.startsWith(it.input) }
+    }
+
+    /** ラティス用: 読みが [input] と同じ時間なしの学習語。 */
+    suspend fun findExactMatchesUntimed(input: String): List<LearnEntity> {
+        val firstCharacter = input.firstOrNull() ?: return emptyList()
+        return getLatticeBucket(firstCharacter).filter { it.input == input }
+    }
+
+    private suspend fun getLatticeBucket(firstCharacter: Char): List<LearnEntity> {
+        latticeSnapshot[firstCharacter]?.let { return it }
+        return latticeSnapshotMutex.withLock {
+            latticeSnapshot[firstCharacter]?.let { return@withLock it }
+            val revision = latticeRevision
+            val words = learnDao.findByInputPrefix(
+                firstCharacter.toString(),
+                firstCharacter.toString().upperBound(),
+            ).filter { it.isUntimed() }
+            if (revision == latticeRevision) {
+                latticeSnapshot = latticeSnapshot + (firstCharacter to words)
+                if (revision != latticeRevision) latticeSnapshot = emptyMap()
+            }
+            words
+        }
+    }
+
+    companion object {
+        /**
+         * 確定履歴の後段が有効なとき、ラティスは時間なしの行だけの束（[findCommonPrefixesUntimed]）と [latticeRevision] を使う
+         * （h1213 N4）。false で従来どおり全部の行の束と [conversionRevision]。
+         */
+        @JvmStatic
+        @Volatile
+        var untimedLatticeBucket: Boolean = true
     }
 }
 

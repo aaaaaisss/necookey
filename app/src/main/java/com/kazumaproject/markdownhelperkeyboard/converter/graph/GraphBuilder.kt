@@ -444,11 +444,12 @@ class GraphBuilder {
             }
 
             // 2. 学習辞書
+            val untimedOnly = UserHistoryStage.skipTimedLearnedRowsInLattice && LearnRepository.untimedLatticeBucket
             val learnedWords = learnRepository?.let { repository ->
                 if (reusable != null && str.length == reusable.input.length + 1) {
-                    repository.findExactMatchesForConversion(subStr())
+                    if (untimedOnly) repository.findExactMatchesUntimed(subStr()) else repository.findExactMatchesForConversion(subStr())
                 } else {
-                    repository.findCommonPrefixes(subStr())
+                    if (untimedOnly) repository.findCommonPrefixesUntimed(subStr()) else repository.findCommonPrefixes(subStr())
                 }
             }?.let { rows ->
                 // 確定履歴の後段（learning/history/UserHistoryStage）が有効なら、自動で覚えた行（時間つき）はラティスに入れない。
@@ -1433,7 +1434,11 @@ class GraphBuilder {
         result = 31 * result + System.identityHashCode(userDictionaryRepository)
         result = 31 * result + (userDictionaryRepository?.conversionRevision?.hashCode() ?: 0)
         result = 31 * result + System.identityHashCode(learnRepository)
-        result = 31 * result + (learnRepository?.conversionRevision?.hashCode() ?: 0)
+        // 時間なしの行だけを入れるとき（h1213 N4）は、その行が変わったときだけ上がる版を使う
+        result = 31 * result + (
+            if (UserHistoryStage.skipTimedLearnedRowsInLattice && LearnRepository.untimedLatticeBucket) learnRepository?.latticeRevision?.hashCode() ?: 0
+            else learnRepository?.conversionRevision?.hashCode() ?: 0
+        )
         result = 31 * result + beamWidth
         result = 31 * result + graphNodeDedupMode.hashCode()
         result = 31 * result + System.identityHashCode(mozcNodeAttributeTable)
