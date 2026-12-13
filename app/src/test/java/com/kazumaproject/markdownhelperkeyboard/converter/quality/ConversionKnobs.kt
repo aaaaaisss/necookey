@@ -133,6 +133,8 @@ internal object ConversionKnobs {
             "tfb" -> com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.ContextRules.timeFollowBonus = value.toInt()
             "dlic" -> com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.FindPath.digitCounterLicense = value == "1"
             "sen" -> com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.ContextRules.senPenalty = value.toInt()
+            "kadj" -> com.kazumaproject.markdownhelperkeyboard.converter.graph.KatakanaStemAdjective.enabled = value == "1"
+            "kadjm" -> com.kazumaproject.markdownhelperkeyboard.converter.graph.KatakanaStemAdjective.margin = value.toInt()
             "sup1213" -> com.kazumaproject.markdownhelperkeyboard.converter.graph.SupplementLexicon.entries1213 = value == "1"
             "nkyu" -> com.kazumaproject.markdownhelperkeyboard.converter.graph.NumberCounterNodes.kyuCounter = value == "1"
             "ntw" -> com.kazumaproject.markdownhelperkeyboard.converter.graph.NumberCounterNodes.dictTwins = value == "1"

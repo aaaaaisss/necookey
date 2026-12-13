@@ -644,6 +644,12 @@ class GraphBuilder {
                 }
             }
 
+            // 3.001 形容詞のカタカナ語幹（キモい）を同じ読みのひらがな（きもい）の後ろへ（KatakanaStemAdjective.kt、2026-12-13）
+            if (KatakanaStemAdjective.enabled) {
+                val lex = contextLexicon
+                KatakanaStemAdjective.apply(graph, i, minOf(str.length, i + 16)) { t -> lex != null && lex.wordBonus(t) > 0 }
+            }
+
             // 3.002 辞書の語彙の補い（SupplementLexicon.kt）
             for (e in SupplementLexicon.at(str, i)) {
                 val endIndex = i + e.yomi.length
