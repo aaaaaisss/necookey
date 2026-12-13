@@ -1437,6 +1437,11 @@ class GraphBuilder {
         result = 31 * result + beamWidth
         result = 31 * result + graphNodeDedupMode.hashCode()
         result = 31 * result + System.identityHashCode(mozcNodeAttributeTable)
+        if (signatureIncludesLatticeTables) {
+            // 遅れて読まれる表（ラティス LM・odd・entry_drop）が変わったら、前の打鍵のグラフ・前向き DP を使い回さない（h1213 N3）
+            result = 31 * result + System.identityHashCode(com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.LatticeLmCost.table)
+            result = 31 * result + SystemDictionaryErrata.stateStamp()
+        }
         return result
     }
 
@@ -1445,6 +1450,11 @@ class GraphBuilder {
         @JvmStatic
         @Volatile
         var sameInputReuseEnabled: Boolean = true
+
+        /** グラフ・前向き DP のキャッシュの鍵にラティス LM の表と辞書の不良項目表の状態を入れる（h1213 N3）。false で従来の鍵。 */
+        @JvmStatic
+        @Volatile
+        var signatureIncludesLatticeTables: Boolean = true
         // app/src/main/assets/id.def: 名詞,サ変接続,*,*,*,*,*
         const val MOZC_UNKNOWN_POS_ID: Short = 1841
         const val MOZC_MAX_WORD_COST = 32767

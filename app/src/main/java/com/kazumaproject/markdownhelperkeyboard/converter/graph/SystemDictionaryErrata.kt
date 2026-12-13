@@ -80,6 +80,18 @@ internal object SystemDictionaryErrata {
     }
     fun clearEntryDrops() { entryDrops = emptySet() }
 
+    /** 読み込んだ表と罰点の状態（グラフのキャッシュの鍵用、h1213 N3）。表を読み直す・罰点を変えると変わる。 */
+    fun stateStamp(): Int {
+        var h = if (enabled) 1 else 0
+        h = 31 * h + System.identityHashCode(oddPairs)
+        h = 31 * h + System.identityHashCode(oddPairsB)
+        h = 31 * h + System.identityHashCode(entryDrops)
+        h = 31 * h + oddPenalty
+        h = 31 * h + oddKana
+        h = 31 * h + oddPenaltyB
+        return h
+    }
+
     /** 読み [yomi]・表記 [tango]・左 ID [leftId]・辞書コスト [wordCost] の項目を外すか。 */
     fun isDroppedEntry(yomi: String, tango: String, leftId: Short, wordCost: Int): Boolean {
         val d = entryDrops

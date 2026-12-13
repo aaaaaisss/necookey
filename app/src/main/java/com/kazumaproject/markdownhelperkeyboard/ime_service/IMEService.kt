@@ -1454,6 +1454,10 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         @Volatile
         var USER_HISTORY_SAVE_DEBOUNCE_ENABLED: Boolean = true
         const val USER_HISTORY_SAVE_DEBOUNCE_MS = 3_000L
+        /** 辞書の不良項目表を最初の変換の前に待ち、ラティス LM が読み終わったらバーを出し直す（h1213 N3）。false で従来どおり。 */
+        @JvmStatic
+        @Volatile
+        var AWAIT_ERRATA_BEFORE_CONVERSION: Boolean = true
         /** true で従来どおり確定ごとに（メインで）学習削除の印を見る。既定は表示時と保存時だけ（h1213 N7）。 */
         @JvmStatic
         @Volatile
@@ -8545,25 +8549,14 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
     private fun syncLatticeLmCost() {
         if (LatticeLmCost.table != null || latticeLmLoadStarted) return
         latticeLmLoadStarted = true
+        // odd・entry_drop（約 0.35 MB）は最初の変換の前に待つ（表なしで作った前半のノードを使い回さない、h1213 N3）。
+        // ラティス LM の表は従来どおり裏で読み、読み終えたらグラフの鍵（GraphBuilder の署名）が変わって組み直す。
+        val errataJob = ioScope.launch { loadDictionaryErrataTables() }
+        if (AWAIT_ERRATA_BEFORE_CONVERSION) errataLoadJob = errataJob
         ioScope.launch {
+            errataJob.join()
             val table = try {
                 val t0 = SystemClock.uptimeMillis()
-                // 変な読みの表（毛＝まお・打ち＝ぶち 等、2026-12-07）。あれば読み込んで有効にする。
-                try {
-                    assets.open("reading_fix/odd_a.tsv").use { SystemDictionaryErrata.loadOdd(it) }
-                    SystemDictionaryErrata.oddPenalty = 3000
-                    SystemDictionaryErrata.oddKana = 300
-                } catch (e: java.io.FileNotFoundException) { }
-                // 並べ替えだけで使う表（dep_cue・topic_vec・disc_rerank）はここでは読まない。
-                // 並べ替えの直前（ensureRerankTablesLoaded）と日本語の入力欄が開いたとき（prefetchRerankTables）に読む（lean-1211）。
-                // 辞書の不良項目（人名で登録した一般語・読み違い・安すぎる異体字、2026-12-09）。
-                try {
-                    assets.open("reading_fix/entry_drop.tsv").use { SystemDictionaryErrata.loadEntryDrops(it) }
-                } catch (e: java.io.FileNotFoundException) { }
-                try {
-                    assets.open("reading_fix/odd_b.tsv").use { SystemDictionaryErrata.loadOddB(it) }
-                    SystemDictionaryErrata.oddPenaltyB = 1000
-                } catch (e: java.io.FileNotFoundException) { }
                 // L2・学習コスト（lc_l2.slc / learned.lrn / lc_learn.slc）はアセットに入らないので開かない（lean-1211）
                 assets.open(LATTICE_LM_ASSET).use { LatticeLmCost.load(it) }.also {
                     Timber.d("lattice-lm: %d words, %d pairs in %d ms", it.wordCount, it.pairCount, SystemClock.uptimeMillis() - t0)
@@ -8575,8 +8568,46 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 Timber.w(e, "lattice-lm: table load failed")
                 null
             }
-            if (table != null && latticeLmLoadStarted) LatticeLmCost.table = table
+            if (table != null && latticeLmLoadStarted) {
+                LatticeLmCost.table = table
+                if (AWAIT_ERRATA_BEFORE_CONVERSION) {
+                    // 表なしで出していたバーを、表ありの変換で出し直す（h1213 N3）
+                    withContext(Dispatchers.Main.immediate) {
+                        if (isInputViewActive && inputString.value.isNotEmpty()) requestCandidateRefresh(CandidateShowFlag.Updating)
+                    }
+                }
+            }
         }
+    }
+
+    /** 辞書の不良項目の表（odd_a・entry_drop・odd_b）。最初の変換の前に [awaitDictionaryErrataLoad] で待つ。 */
+    @Volatile private var errataLoadJob: Job? = null
+
+    private fun loadDictionaryErrataTables() {
+        try {
+            // 変な読みの表（毛＝まお・打ち＝ぶち 等、2026-12-07）。あれば読み込んで有効にする。
+            try {
+                assets.open("reading_fix/odd_a.tsv").use { SystemDictionaryErrata.loadOdd(it) }
+                SystemDictionaryErrata.oddPenalty = 3000
+                SystemDictionaryErrata.oddKana = 300
+            } catch (e: java.io.FileNotFoundException) { }
+            // 並べ替えだけで使う表（dep_cue・topic_vec・disc_rerank）はここでは読まない。
+            // 並べ替えの直前（ensureRerankTablesLoaded）と日本語の入力欄が開いたとき（prefetchRerankTables）に読む（lean-1211）。
+            // 辞書の不良項目（人名で登録した一般語・読み違い・安すぎる異体字、2026-12-09）。
+            try {
+                assets.open("reading_fix/entry_drop.tsv").use { SystemDictionaryErrata.loadEntryDrops(it) }
+            } catch (e: java.io.FileNotFoundException) { }
+            try {
+                assets.open("reading_fix/odd_b.tsv").use { SystemDictionaryErrata.loadOddB(it) }
+                SystemDictionaryErrata.oddPenaltyB = 1000
+            } catch (e: java.io.FileNotFoundException) { }
+        } catch (e: Exception) {
+            Timber.w(e, "dictionary errata load failed")
+        }
+    }
+
+    private suspend fun awaitDictionaryErrataLoad() {
+        errataLoadJob?.join()
     }
 
     private val rerankTablesMutex = Mutex()
@@ -15857,6 +15888,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         val engine = awaitKanaKanjiEngineOrNull()
             ?: return KanaKanjiQueryResult(candidates = emptyList())
         awaitSystemUserDictionaryLoad()
+        awaitDictionaryErrataLoad()
         val session = kanaKanjiConversionSession ?: KanaKanjiConversionSession(engine).also {
             kanaKanjiConversionSession = it
         }
