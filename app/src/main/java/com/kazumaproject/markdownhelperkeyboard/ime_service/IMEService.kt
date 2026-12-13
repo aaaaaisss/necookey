@@ -1454,6 +1454,10 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         @Volatile
         var USER_HISTORY_SAVE_DEBOUNCE_ENABLED: Boolean = true
         const val USER_HISTORY_SAVE_DEBOUNCE_MS = 3_000L
+        /** true で従来どおり確定ごとに（メインで）学習削除の印を見る。既定は表示時と保存時だけ（h1213 N7）。 */
+        @JvmStatic
+        @Volatile
+        var USER_HISTORY_CLEAR_CHECK_PER_COMMIT: Boolean = false
         /** Learned following word (後続語) from the next-word table. */
         const val CANDIDATE_TYPE_NEXT_WORD: Byte = 53
         /** 文脈絵文字の事前スコア（モデルごとに一度だけ計算）の保存先。 */
@@ -2773,6 +2777,11 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         syncCustomKeyboardSuggestionPreference()
         syncNgramDictionaryPreferences()
         syncLatticeLmCost()
+        // 設定画面の「学習をすべて削除」の印はキーボードを出すときに見る（確定ごとにメインで見ない、h1213 N7）
+        if (!USER_HISTORY_CLEAR_CHECK_PER_COMMIT) {
+            val dir = filesDir
+            ioScope.launch { runCatching { UserHistoryStage.consumeClearRequest(dir) } }
+        }
         isInputViewActive = true
         // A hidden input view must not carry the previous candidate-display phase into
         // the next render. The editor can restart the view without onStartInput().
@@ -15000,7 +15009,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         } catch (e: Exception) {
             return
         }
-        UserHistoryStage.consumeClearRequest(filesDir)
+        if (USER_HISTORY_CLEAR_CHECK_PER_COMMIT) UserHistoryStage.consumeClearRequest(filesDir)
         val learned = UserHistoryStage.learn(
             state.reading,
             initial.map { UserHistory.Seg(it.start, it.end, it.output) },
@@ -15016,7 +15025,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         val committed = fragments.map { (r, o) -> UserHistory.Seg(pos, pos + r.length, o).also { pos += r.length } }
         if (pos != reading.length) return
         val shown = historyShown?.takeIf { it.first == reading }?.second ?: committed
-        UserHistoryStage.consumeClearRequest(filesDir)
+        if (USER_HISTORY_CLEAR_CHECK_PER_COMMIT) UserHistoryStage.consumeClearRequest(filesDir)
         if (UserHistoryStage.learn(reading, shown, committed)) saveUserHistory()
     }
 
@@ -15082,6 +15091,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         synchronized(userHistorySaveLock) {
             if (!userHistoryDirty.getAndSet(false)) return
             try {
+                // 設定画面の「学習をすべて削除」の印（確定ごとには見ない、h1213 N7）。古い履歴で書き戻さない。
+                if (!USER_HISTORY_CLEAR_CHECK_PER_COMMIT) UserHistoryStage.consumeClearRequest(dir)
                 UserHistoryStage.saveTo(File(dir, UserHistoryStage.FILE_NAME))
             } catch (e: Exception) {
                 Timber.w(e, "saving user history failed")
@@ -15692,22 +15703,6 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         // 改行記号 '\n' があれば、それより後ろの部分だけを返す。
         // 改行がない場合は、テキスト全体が返されます。
         text.substringAfterLast('\n')
-    }
-
-    private suspend fun getRightContext(
-        inputConnection: InputConnection?,
-        inputLength: Int,
-    ): String = withContext(Dispatchers.IO) {
-        val ic = inputConnection ?: return@withContext ""
-        val lengthToGetTextAfterCursor = (8 + inputLength).coerceAtMost(64)
-
-        // カーソル後のテキストを取得
-        val charSequence = ic.getTextAfterCursor(lengthToGetTextAfterCursor, 0)
-        val text = charSequence?.toString() ?: ""
-
-        Timber.d("getRightContext: inputLength [$inputLength] text: [$text]")
-
-        text.substringBefore('\n')
     }
 
     /** 1 打鍵内のユーザー辞書の前方一致の結果（予測 → 変換で同じ問い合わせを 2 回引かない、lean-1211）。 */

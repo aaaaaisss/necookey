@@ -2,11 +2,6 @@ package com.kazumaproject.markdownhelperkeyboard.ime_service.extensions
 
 import java.text.DecimalFormat
 
-fun detectMultipleSen(input: String): Boolean {
-    val regex = """^(せん){2,}$""".toRegex()
-    return regex.matches(input)
-}
-
 private enum class JapaneseNumberReadingType {
     UNIT,
     SMALL_PLACE,

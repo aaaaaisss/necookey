@@ -11,20 +11,6 @@ import androidx.sqlite.db.SupportSQLiteQuery
 
 @Dao
 interface NextWordDao {
-    @Query(
-        "SELECT * FROM next_word_table WHERE context IN (:contexts) " +
-            "AND reading >= :readingPrefix AND reading < :readingPrefixUpperBound " +
-            "AND length(reading) <= :maxReadingLength " +
-            "ORDER BY length(context) DESC, usageCount DESC, lastUsedAt DESC LIMIT :limit"
-    )
-    suspend fun findByContexts(
-        contexts: List<String>,
-        readingPrefix: String,
-        readingPrefixUpperBound: String,
-        maxReadingLength: Int,
-        limit: Int,
-    ): List<NextWordEntity>
-
     @RawQuery(observedEntities = [NextWordEntity::class])
     suspend fun findRaw(query: SupportSQLiteQuery): List<NextWordEntity>
 
