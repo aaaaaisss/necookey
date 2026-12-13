@@ -34,6 +34,13 @@ object DiscRerank {
     var enabled: Boolean = true
 
     /**
+     * 1 回の並べ替えで [weights] を 1 回だけ読む（提案 R5、2026-12-13）: 呼ぶ側（SumireLmGate）が読んだ表を [apply] と [keepLattice] に渡し、
+     * 途中でメモリ不足により表が手放されても同じ並べ替えの中では同じ表を使う。false で従来どおりそれぞれが読む（表が変わらない限り結果は同じ）。
+     */
+    @Volatile
+    var singleWeightRead: Boolean = true
+
+    /**
      * ラティス 1 位を守る道（2026-12-11、[keepLattice]）: 並べ替えがラティス 1 位（pool 0）を替えた文で、
      * logit = [latDs]·(点の差) + [latDv]·(素性の和の差) + [latDk]·(漢字数の差) + [latSg]·(区切りが違う) + [latBias]（ラティス 1 位 − 並べ替え 1 位）
      * が [latMargin] を超えればラティス 1 位に戻す。係数は tr02（識別学習に使っていない 2 万文）で「どちらか一方だけが正解」の 2,635 対から
@@ -107,8 +114,8 @@ object DiscRerank {
     /**
      * [order] の 1 位が点の 1 位（歯止めが替えていない）ときだけ、替える候補を探す。替えるなら新しい順、替えないなら null。
      */
-    fun apply(surfaces: List<String>, tokens: List<List<String>>, readings: List<List<String>>, scores: DoubleArray, order: List<Int>): List<Int>? {
-        val w = weights ?: return null
+    fun apply(surfaces: List<String>, tokens: List<List<String>>, readings: List<List<String>>, scores: DoubleArray, order: List<Int>, table: ByteBuffer? = weights): List<Int>? {
+        val w = table ?: return null
         if (!enabled || order.size < 2) return null
         val byScore = scores.indices.sortedWith(compareByDescending<Int> { scores[it] }.thenBy { it })
         val top = byScore[0]
@@ -140,8 +147,8 @@ object DiscRerank {
      * 並べ替えの 1 位（[order] の先頭）が点の 1 位で、ラティス 1 位（pool 0）と違うときだけ、ラティス 1 位に戻すかを決める。
      * 戻すなら新しい順、戻さないなら null。[apply] が替えた文には使わない（呼ぶ側で）。
      */
-    fun keepLattice(surfaces: List<String>, tokens: List<List<String>>, readings: List<List<String>>, scores: DoubleArray, order: List<Int>): List<Int>? {
-        val w = weights ?: return null
+    fun keepLattice(surfaces: List<String>, tokens: List<List<String>>, readings: List<List<String>>, scores: DoubleArray, order: List<Int>, table: ByteBuffer? = weights): List<Int>? {
+        val w = table ?: return null
         if (!enabled || latMargin.isNaN() || order.size < 2) return null
         val top = order[0]
         if (top == 0 || 0 !in order) return null

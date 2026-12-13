@@ -81,4 +81,23 @@ class DiscRerankTest {
         repeat(k) { DiscRerank.apply(surf, toks, rds, sc, ord) }
         println("DiscRerank.apply 17 候補×10 語: %.1f µs/回".format((System.nanoTime() - t0) / 1000.0 / k))
     }
+
+    @Test
+    fun tableReadOnceGivesSameResultAndSurvivesRelease() {
+        // 呼ぶ側が渡した表と、既定（weights を読む）とで結果が同じ（提案 R5）
+        DiscRerank.weights!!.put(slot("r\u0001かんじ\u0001漢字"), 100)
+        DiscRerank.weights!!.put(slot("r\u0001かんじ\u0001感じ"), 0)
+        val sf = listOf("感じが", "漢字が"); val tk = listOf(listOf("感じ", "が"), listOf("漢字", "が")); val rs = listOf(rd, rd)
+        val table = DiscRerank.weights
+        val a = DiscRerank.apply(sf, tk, rs, doubleArrayOf(1.0, 0.5), listOf(0, 1))
+        val b = DiscRerank.apply(sf, tk, rs, doubleArrayOf(1.0, 0.5), listOf(0, 1), table)
+        assertEquals(a, b)
+        val k1 = DiscRerank.keepLattice(sf, tk, rs, doubleArrayOf(0.5, 1.0), listOf(1, 0))
+        val k2 = DiscRerank.keepLattice(sf, tk, rs, doubleArrayOf(0.5, 1.0), listOf(1, 0), table)
+        assertEquals(k1, k2)
+        // 途中で表が手放されても、渡した表で同じ答え
+        DiscRerank.weights = null
+        assertEquals(a, DiscRerank.apply(sf, tk, rs, doubleArrayOf(1.0, 0.5), listOf(0, 1), table))
+        assertNull(DiscRerank.apply(sf, tk, rs, doubleArrayOf(1.0, 0.5), listOf(0, 1)))
+    }
 }
