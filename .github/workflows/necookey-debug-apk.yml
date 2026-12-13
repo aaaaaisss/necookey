@@ -2,7 +2,7 @@ name: necookey debug APK
 
 # One variant only: fullStandard release (R8 + shrinkResources, signed with keystore/necookey-ci.jks),
 # arm64-v8a. No lint, no other flavors. (Workflow name kept for tooling.)
-# The reranker table (h56, ~55 MB) is not bundled (-PsumireLmTable=false): users import sumire_lm_h56.zip in settings.
+# The reranker table (h57, ~50 MB) is not bundled (-PsumireLmTable=false): users import sumire_lm_h57.zip in settings.
 # No unit tests in this workflow: it only builds and uploads the APK (run tests locally / separately).
 on:
   push:
@@ -81,7 +81,7 @@ jobs:
           echo "LATTICE_LM_FLAGS=-PlatticeLmTableFile=$RUNNER_TEMP/lc_np1m.slc" >> "$GITHUB_ENV"
 
       # SUMIRE-LM リランカー表 h56（約 55 MB）は APK に入れない（-PsumireLmTable=false）。端末で設定
-      # 「変換の表（リランカー）を読み込む」から sumire_lm_h56.zip を読み込む（既に files/sumire_lm/ にある端末はそのまま使える）。
+      # 「変換の表（リランカー）を読み込む」から sumire_lm_h57.zip を読み込む（既に files/sumire_lm/ にある端末はそのまま使える）。
       - name: Build fullStandard release APK (arm64-v8a)
         id: assemble
         run: ./gradlew :app:assembleFullStandardRelease $GRADLE_FLAGS $LATTICE_LM_FLAGS -PsumireLmTable=false

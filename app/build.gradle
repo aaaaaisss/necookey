@@ -762,11 +762,11 @@ tasks.named("preBuild").configure {
 }
 
 // SUMIRE-LM リランカー表 h56（typed1 v3 表 + v2/ の packed1 表、変換エンジン sumire_lm）も同じ形で lm-data の固定コミットの
-// sumire_lm_h56.zip を取得し、sha256 を照合してアセット sumire_lm/ に展開する（IMEService が初回に内部 files/sumire_lm/ へ再帰コピー）。
+// sumire_lm_h57.zip を取得し、sha256 を照合してアセット sumire_lm/ に展開する（IMEService が初回に内部 files/sumire_lm/ へ再帰コピー）。
 // -PsumireLmTable=false で取得しない（表なし = リランカーなし）。非公開リポジトリの CI では -PsumireLmTableFile=PATH で渡す。
-def sumireLmCommit = "56c1823729aa30c27e8c15364c462e94a0ce440c"
-def sumireLmFileName = "sumire_lm_h56.zip"
-def sumireLmSha256 = "5b040b8f9401adcfefe19daf67e4717468b308fea0b9bc5e8003db68e57e8196"
+def sumireLmCommit = "f45cfb2afbeee59ad1af513375e4c51e11fe95e2"
+def sumireLmFileName = "sumire_lm_h57.zip"
+def sumireLmSha256 = "5b7a966f9bc0996202195325af760f7796100c14d16534ef79fa29db7116deb3"
 def sumireLmUrl = "https://raw.githubusercontent.com/aaaaaisss/necookey/${sumireLmCommit}/${sumireLmFileName}"
 def sumireLmEnabled = (findProperty("sumireLmTable") ?: "true").toString() != "false"
 def sumireLmAssetDir = layout.buildDirectory.dir("generated/sumireLmTable/assets/sumire_lm")
