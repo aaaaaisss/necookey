@@ -133,6 +133,9 @@ internal object ConversionKnobs {
             "tfb" -> com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.ContextRules.timeFollowBonus = value.toInt()
             "dlic" -> com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.FindPath.digitCounterLicense = value == "1"
             "sen" -> com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.ContextRules.senPenalty = value.toInt()
+            "nkyu" -> com.kazumaproject.markdownhelperkeyboard.converter.graph.NumberCounterNodes.kyuCounter = value == "1"
+            "ntw" -> com.kazumaproject.markdownhelperkeyboard.converter.graph.NumberCounterNodes.dictTwins = value == "1"
+            "ntwx" -> com.kazumaproject.markdownhelperkeyboard.converter.graph.NumberCounterNodes.dictTwinExtra = value.toInt()
             "sup" -> com.kazumaproject.markdownhelperkeyboard.converter.graph.SupplementLexicon.enabled = value == "1"
             "learn" -> com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.LearnedCost.table =
                 java.io.File(value).inputStream().use { com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.LearnedCost.load(it) }

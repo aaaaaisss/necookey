@@ -42,6 +42,32 @@ internal object NumberCounterNodes {
 
     private const val MAX_NUMERAL_LEN = 14
 
+    /**
+     * 級（きゅう）を助数詞に入れる（2026-12-13 ユーザーログ: じゅんにきゅう → 準2級 が作れず 順に急）。false で従来どおり。
+     * 辞書に 二級（数詞→助数詞）があるので、その双子 2級 が 1 だけ安く置かれる。
+     */
+    @Volatile
+    @JvmStatic
+    var kyuCounter: Boolean = true
+
+    /**
+     * 辞書の「漢数字＋接尾」の語（左 ID = 数詞、二段・三次元・五合目・七色 …、[COUNTERS] に無い助数詞も）に、算用数字の双子を
+     * 漢数字の語の [dictTwinExtra] だけ後ろに置く（2026-12-13 ユーザーログ: 漢字＋数字＋助数詞が展開しても候補に無い）。
+     * 漢数字の 1 位は変えず、候補に算用数字の形を必ず出すための一般の仕組み（Mozc の数詞リライトの「次点に算用数字」に近い）。false で従来どおり。
+     */
+    @Volatile
+    @JvmStatic
+    var dictTwins: Boolean = true
+    @Volatile
+    @JvmStatic
+    var dictTwinExtra: Int = 1
+
+    private val KYU_COUNTER: Map<String, List<String>> = mapOf("きゅう" to listOf("級"))
+
+    private val COUNTERS_KYU: Map<String, List<String>> by lazy { COUNTERS + KYU_COUNTER }
+
+    private fun counters(): Map<String, List<String>> = if (kyuCounter) COUNTERS_KYU else COUNTERS
+
     /** 単独のかなの数（いっ・ろっ 等の促音形を含む）。 */
     private val SINGLE: Map<String, Long> = mapOf(
         "れい" to 0, "ぜろ" to 0,
@@ -173,7 +199,7 @@ internal object NumberCounterNodes {
             forms.forEachIndexed { f, digits ->
                 val formExtra = f * KANJI_EXTRA_COST
                 out += Made(digitEnd, digits, DIGITS_COST + formExtra, NUMBER_ID, NUMBER_ID)
-                for ((reading, surfaces) in COUNTERS.entries + DIGIT_ONLY_COUNTERS.entries) {
+                for ((reading, surfaces) in counters().entries + DIGIT_ONLY_COUNTERS.entries) {
                     if (!str.startsWith(reading, digitEnd)) continue
                     val end = digitEnd + reading.length
                     surfaces.forEachIndexed { k, s ->
@@ -184,7 +210,10 @@ internal object NumberCounterNodes {
             return out
         }
         val ends = kanaEnds(str, i)
-        if (ends.isEmpty()) return out
+        if (ends.isEmpty()) {
+            if (dictTwins) addDictTwins(out, str, i, existing)
+            return out
+        }
         // 和語の つ（みっつ → 3つ）
         for ((reading, value) in NATIVE_TSU) {
             if (!str.startsWith(reading, i)) continue
@@ -205,7 +234,7 @@ internal object NumberCounterNodes {
         for (numEnd in i + 1..minOf(str.length - 1, i + MAX_NUMERAL_LEN)) {
             val numeral = str.substring(i, numEnd)
             val value = parseNumeral(numeral) ?: continue
-            for ((reading, surfaces) in COUNTERS) {
+            for ((reading, surfaces) in counters()) {
                 if (!str.startsWith(reading, numEnd)) continue
                 val allowed = SHORT_NUMERAL_COUNTERS[numeral]
                 if (allowed != null && reading !in allowed) continue
@@ -225,7 +254,36 @@ internal object NumberCounterNodes {
                 }
             }
         }
+        if (dictTwins) addDictTwins(out, str, i, existing)
         return out
+    }
+
+    /**
+     * [dictTwins]: str[i..) から始まる辞書の「漢数字＋接尾」の語（左 ID = 数詞、読み = かなの数＋接尾の読み、表記 = その漢数字＋漢字・かなの接尾）に、
+     * 算用数字の双子を同じ品詞・コスト＋[dictTwinExtra] で置く。上で同じ表記を作っていれば足さない。慣用語（[IDIOMS]）は除く。
+     */
+    private fun addDictTwins(out: MutableList<Made>, str: String, i: Int, existing: List<Node>) {
+        for (w in existing) {
+            if (w.candidateSource != CandidateSource.SYSTEM || w.l != NUMBER_ID || w.len < 2) continue
+            val t = w.tango
+            if (t.isEmpty() || t[0] !in KANJI_DIGITS && t[0] !in "十百千万" || t.any { it in '0'..'9' }) continue
+            val yomi = w.yomiUsed
+            if (yomi in IDIOMS) continue
+            for (numEnd in 1 until minOf(yomi.length, MAX_NUMERAL_LEN + 1)) {
+                val value = parseNumeral(yomi.substring(0, numEnd)) ?: continue
+                val kanji = NumberReadingNodes.toKanji(value)
+                if (!t.startsWith(kanji) || t.length == kanji.length) continue
+                val suffix = t.substring(kanji.length)
+                if (suffix[0] in KANJI_DIGITS || suffix[0] in "十百千万億兆") continue
+                val arabic = value.toString() + suffix
+                val end = i + yomi.length
+                if (out.any { it.end == end && it.tango == arabic }) break
+                // 読み 1 字の数（に・ご・く・よ）は助詞・接頭語と紛らわしいので [SHORT_NUMERAL_EXTRA_COST] だけ後ろに（ため語なん → ため5男 を避ける）
+                val shortExtra = if (numEnd == 1) SHORT_NUMERAL_EXTRA_COST else 0
+                out += Made(end, arabic, w.score + dictTwinExtra + shortExtra, w.l, w.r)
+                break
+            }
+        }
     }
 
     /** 2 つ目の数を伴う助数詞: 前の助数詞の読み → (後の助数詞の読み → 後の数の上限)。表記はどちらも 分。 */
@@ -271,7 +329,7 @@ internal object NumberCounterNodes {
         for (numEnd in i + 1..minOf(str.length - 1, i + MAX_NUMERAL_LEN)) {
             val numeral = str.substring(i, numEnd)
             if (parseNumeral(numeral) == null) continue
-            for (reading in COUNTERS.keys) if (str.startsWith(reading, numEnd)) add(numEnd + reading.length)
+            for (reading in counters().keys) if (str.startsWith(reading, numEnd)) add(numEnd + reading.length)
         }
         return ends ?: emptySet()
     }

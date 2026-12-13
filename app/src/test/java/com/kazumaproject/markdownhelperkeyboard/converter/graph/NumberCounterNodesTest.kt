@@ -151,4 +151,22 @@ class NumberCounterNodesTest {
         assertTrue(NumberCounterNodes.build("くどい", 0, listOf(node("くどい", "くどい", 3000, l = 2425, r = 2425))).none { it.tango == "9度" })
     }
 
+    @Test
+    fun kyuCounterAndDictionaryTwins() {
+        // 級（2026-12-13）: 辞書の 二級 の双子 2級 を 1 だけ安く
+        val kyu = NumberCounterNodes.build("にきゅう", 0, listOf(node("にきゅう", "二級", 4774, l = 2046, r = 2011)))
+        assertEquals(4773, kyu.first { it.tango == "2級" }.cost)
+        // 助数詞の表に無い接尾の辞書語（三次元）: 算用数字の双子を漢数字の 1 だけ後ろに
+        val dim = NumberCounterNodes.build("さんじげん", 0, listOf(node("さんじげん", "三次元", 4360, l = 2046, r = 2011)))
+        assertEquals(4361, dim.first { it.tango == "3次元" }.cost)
+        // 数詞の品詞でない語・慣用語は作らない
+        assertTrue(NumberCounterNodes.build("さんじげん", 0, listOf(node("さんじげん", "三次元", 4360))).none { it.tango == "3次元" })
+        assertTrue(NumberCounterNodes.build("いちど", 0, listOf(node("いちど", "一度", 1952, l = 2046, r = 2011))).none { it.tango == "1度" })
+        NumberCounterNodes.dictTwins = false
+        try {
+            assertTrue(NumberCounterNodes.build("さんじげん", 0, listOf(node("さんじげん", "三次元", 4360, l = 2046, r = 2011))).none { it.tango == "3次元" })
+        } finally {
+            NumberCounterNodes.dictTwins = true
+        }
+    }
 }
