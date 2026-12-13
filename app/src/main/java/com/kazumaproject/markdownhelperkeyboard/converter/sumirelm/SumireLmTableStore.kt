@@ -34,6 +34,22 @@ object SumireLmTableStore {
         return d.walkTopDown().filter { it.isFile }.sumOf { it.length() }
     }
 
+    /** 設定画面に出す表の状態（2026-12-13）。変換には使わない（表示だけ）。 */
+    enum class Status {
+        /** files/sumire_lm/ に揃った表がある（IMEService はアセットより先にこれを読む）。 */
+        INSTALLED,
+        /** files/ には無いが、APK のアセット sumire_lm/ に同梱の表がある（IMEService はそれを直接 mmap して使う）。 */
+        BUNDLED,
+        NONE,
+    }
+
+    /** [installedBytes] の結果と、アセット sumire_lm/ の一覧 [assetNames] から状態を決める（IMEService の読み込み順と同じ優先）。 */
+    fun status(installedBytes: Long?, assetNames: List<String>): Status = when {
+        installedBytes != null -> Status.INSTALLED
+        CandidateRerankers.isCompleteTable(assetNames) -> Status.BUNDLED
+        else -> Status.NONE
+    }
+
     class Result(val bytes: Long, val sha256: String) {
         val hashMatches: Boolean get() = sha256 == EXPECTED_SHA256
     }

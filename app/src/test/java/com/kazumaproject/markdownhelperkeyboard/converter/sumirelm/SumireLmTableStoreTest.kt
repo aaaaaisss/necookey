@@ -56,4 +56,13 @@ class SumireLmTableStoreTest {
         assertFalse(java.io.File(files.parentFile, "evil").exists())
         assertNull(SumireLmTableStore.installedBytes(files))
     }
+
+    @Test
+    fun statusPrefersInstalledThenBundled() {
+        assertEquals(SumireLmTableStore.Status.INSTALLED, SumireLmTableStore.status(10L, required))
+        assertEquals(SumireLmTableStore.Status.INSTALLED, SumireLmTableStore.status(10L, emptyList()))
+        assertEquals(SumireLmTableStore.Status.BUNDLED, SumireLmTableStore.status(null, required))
+        assertEquals(SumireLmTableStore.Status.NONE, SumireLmTableStore.status(null, emptyList()))
+        assertEquals(SumireLmTableStore.Status.NONE, SumireLmTableStore.status(null, listOf("meta-only.txt")))
+    }
 }

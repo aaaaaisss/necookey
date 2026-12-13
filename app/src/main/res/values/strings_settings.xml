@@ -153,6 +153,7 @@
     <string name="st_section_sumire_lm_table">変換の表（リランカー）</string>
     <string name="st_sumire_lm_table_import">変換の表（リランカー）を読み込む</string>
     <string name="st_sumire_lm_table_loaded">読み込み済み（%1$s）。タップで別の zip から読み込み直します</string>
+    <string name="st_sumire_lm_table_bundled">同梱の表を使用中（アプリ内の表をそのまま使っています）。タップで zip を読み込むとそちらを優先します</string>
     <string name="st_sumire_lm_table_not_loaded">未読み込み。sumire_lm_h56.zip を選ぶと読み込みます（無くても変換は使えます）</string>
     <string name="st_sumire_lm_table_importing">読み込み中… %1$d%%</string>
     <string name="st_sumire_lm_table_done">変換の表を読み込みました（%1$s）。すぐに使われます</string>

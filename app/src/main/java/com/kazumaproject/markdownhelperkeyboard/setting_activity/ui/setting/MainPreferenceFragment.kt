@@ -420,9 +420,18 @@ class MainPreferenceFragment : AsyncPreferenceFragment() {
         if (view == null || sumireLmImporting) return
         val filesDir = requireContext().filesDir
         viewLifecycleOwner.lifecycleScope.launch {
-            val bytes = withContext(Dispatchers.IO) { runCatching { SumireLmTableStore.installedBytes(filesDir) }.getOrNull() }
-            pref.summary = if (bytes != null) getString(R.string.st_sumire_lm_table_loaded, formatBytes(bytes))
-            else getString(R.string.st_sumire_lm_table_not_loaded)
+            val assets = requireContext().assets
+            val (bytes, status) = withContext(Dispatchers.IO) {
+                val b = runCatching { SumireLmTableStore.installedBytes(filesDir) }.getOrNull()
+                val assetNames = runCatching { assets.list(SumireLmTableStore.DIR_NAME)?.toList().orEmpty() }.getOrDefault(emptyList())
+                b to SumireLmTableStore.status(b, assetNames)
+            }
+            if (!isAdded) return@launch
+            pref.summary = when (status) {
+                SumireLmTableStore.Status.INSTALLED -> getString(R.string.st_sumire_lm_table_loaded, formatBytes(bytes ?: 0L))
+                SumireLmTableStore.Status.BUNDLED -> getString(R.string.st_sumire_lm_table_bundled)
+                SumireLmTableStore.Status.NONE -> getString(R.string.st_sumire_lm_table_not_loaded)
+            }
             findPreference<Preference>("sumire_lm_table_delete_preference")?.isEnabled = bytes != null
         }
     }
