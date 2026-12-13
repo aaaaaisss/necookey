@@ -113,6 +113,12 @@ class SumireNbestDumpTest {
                 .also { println("lattice cost table: ${it.wordCount} words, ${it.pairCount} pairs") }
         }
         LatticeLmCost.table = lcTable
+        // NK_HOMOPHONE_KANA=0.25 で同音ひらがな優先をその点差で入れる（2026-12-13、既定オフ）
+        System.getenv("NK_HOMOPHONE_KANA")?.toDoubleOrNull()?.let {
+            com.kazumaproject.markdownhelperkeyboard.converter.sumirelm.HomophoneHiragana.enabled = true
+            com.kazumaproject.markdownhelperkeyboard.converter.sumirelm.HomophoneHiragana.margin = it
+            println("homophone-kana margin $it")
+        }
         val reranker = System.getenv("NK_RERANK_DIR")?.takeIf { it.isNotBlank() }?.let { CandidateRerankers.load(File(it)) }
         println("reranker: ${if (reranker != null) "loaded" else "none"}")
         val deviceN = DeviceConfigConversion.DEVICE_N

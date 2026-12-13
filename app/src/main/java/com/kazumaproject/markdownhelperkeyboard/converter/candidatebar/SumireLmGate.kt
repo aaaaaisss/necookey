@@ -158,6 +158,10 @@ object SumireLmGate {
                 pool[k].type == CANDIDATE_TYPE_USER_DICTIONARY || pool[k].type == CANDIDATE_TYPE_LEARNED_DICTIONARY
             }?.let { order = it }
         }
+        // 同音異義語はひらがな優先（2026-12-13、既定オフ、[HomophoneHiragana]）: 1 位と同音の別漢字が僅差なら、その語をひらがなにした候補を 1 位に。
+        com.kazumaproject.markdownhelperkeyboard.converter.sumirelm.HomophoneHiragana.apply(
+            pool.map { it.string }, inputs.map { it.tokens }, inputs.map { it.readings }, scores, order,
+        ) { k -> pool[k].type == CANDIDATE_TYPE_USER_DICTIONARY || pool[k].type == CANDIDATE_TYPE_LEARNED_DICTIONARY }?.let { order = it }
         debugSink?.invoke(pool, inputs, feats, scores, order)
         val margin = if (order.size > 1) scores[order[0]] - scores[order[1]] else null
         return Decision(top = pool[order[0]], margin = margin, ranked = order.map { pool[it] }, scores = order.map { scores[it] })
