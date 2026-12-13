@@ -64,3 +64,15 @@
 
 # S9 (JNI, 2026-12-07 local experiment): native method names are bound by symbol name.
 -keep class com.kazumaproject.markdownhelperkeyboard.s9.S9Native { *; }
+
+# h1213 S5: release plants no Timber tree (Application plants DebugTree only in debug), so d/v calls are no-ops.
+# Remove them in release so their message templates are not built on every keystroke. w/e/i are kept.
+# Off switch: delete this block.
+-assumenosideeffects class timber.log.Timber {
+    public static *** d(...);
+    public static *** v(...);
+}
+-assumenosideeffects class timber.log.Timber$Forest {
+    public *** d(...);
+    public *** v(...);
+}
