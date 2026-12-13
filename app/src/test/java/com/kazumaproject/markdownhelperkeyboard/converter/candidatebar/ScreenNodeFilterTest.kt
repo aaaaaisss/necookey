@@ -26,6 +26,9 @@ class ScreenNodeFilterTest {
         assertEquals(Kind.LABEL, ScreenNodeFilter.kindOf(Node("中野", clickable = true)))
         assertEquals(Kind.LABEL, ScreenNodeFilter.kindOf(Node("山田花子")))
         assertEquals(Kind.LABEL, ScreenNodeFilter.kindOf(Node("ミホリン", clickable = true)))
+        // クリックできる短いひらがなの吹き出し（4 字以上）は残す（2026-12-13）
+        assertEquals(Kind.LABEL, ScreenNodeFilter.kindOf(Node("どこがきもい", clickable = true)))
+        assertEquals(Kind.LABEL, ScreenNodeFilter.kindOf(Node("わかった", clickable = true)))
         // 長い本文はクリックできても本文（メッセージの吹き出し）
         assertEquals(Kind.BODY, ScreenNodeFilter.kindOf(Node("明日の集合は駅前の広場で十時です", clickable = true)))
     }

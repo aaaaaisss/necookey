@@ -30,6 +30,12 @@ object ScreenNodeFilter {
     const val BODY_MIN_KANA_CHARS = 6
     /** クリックできる・ボタンの部品でこれ以下の長さは「短いラベル」。 */
     const val SHORT_LABEL_CHARS = 12
+    /** クリックできる短いラベルでも、ひらがながこの字数以上なら残す（チャットの吹き出し）。 */
+    const val CLICKABLE_HIRAGANA_MIN = 4
+
+    @Volatile
+    @JvmStatic
+    var keepClickableHiragana: Boolean = true
 
     private val UI_WORDS = setOf(
         "コピー", "共有", "送信", "検索", "ホーム", "戻る", "閉じる", "メニュー", "設定", "その他", "もっと見る", "さらに表示",
@@ -91,7 +97,10 @@ object ScreenNodeFilter {
         if ((n.clickable || buttonLike) && len <= SHORT_LABEL_CHARS && !hasSentencePunct(t)) {
             // アイコンの説明・ボタンの部品・漢字もカタカナ 3 字の並びも無い短いラベルは UI。漢字を含む短いラベル（相手の名前など）・
             // カタカナの語（カタカナの名前・題名。定番の UI 語は上で除いた）は残す
-            if (n.fromDescription || buttonLike || (!hasKanji(t) && !hasKatakanaWord(t))) return Kind.UI
+            // チャットの吹き出しはクリックできる短いひらがなの文が多い（どこがきもい・わかった）。ひらがな [CLICKABLE_HIRAGANA_MIN] 字以上は
+            // 残す（2026-12-13 ユーザーログ: チャットで画面の文が記録に無い。[keepClickableHiragana] = false で従来どおり UI）
+            val hiraText = keepClickableHiragana && t.count { it in '\u3041'..'\u3096' } >= CLICKABLE_HIRAGANA_MIN
+            if (n.fromDescription || buttonLike || (!hasKanji(t) && !hasKatakanaWord(t) && !hiraText)) return Kind.UI
             return Kind.LABEL
         }
         if (n.heading) return Kind.BODY
