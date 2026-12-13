@@ -30,9 +30,9 @@ Hark 側の作業（並べ替え・小表・h57 表・画面文脈）をこの�
 - h57 表の作り方（`tools/sumire_lm_h57/`）: prep_cas / prep_cc → vocab → count（片ごとの n-gram、ディスクで併合）→ fp（格フレーム・共起対）→ build（Witten-Bell 補間）→ export（typed1 一式）→ featdump → train57（listwise 学習）→ tune。`pipeline*.sh` / `chain.sh` が順に回す。`nk.py` は typed1 の Python 版（h56 の特徴 46 種で端末実装と一致確認済み）、`pack.py` は packed1。s（49MB）を採用、l は in の壊しが多く不採用。
 
 ## 未決事項
-1. 設定画面の「未読み込み」表示: アセット直 mmap にしたため、files/sumire_lm が無くても表は効いている。設定の表示が「未読み込み」のままになる点を直す（APK 内蔵／取り込み済みの区別を出す）。
-2. 古い `files/sumire_lm` コピー: 以前の APK がアセットからコピーした h56 が内部に残ると、読み込み順で h57 内蔵より先に使われる。コピー由来か取り込み由来か分かる目印（例: 版ファイル）を付け、古いコピーは無視または案内する。自動削除はしない方針。
-3. u008（ほらん）: 候補 8 件に「ほら」始まりが無い辞書の方言の穴。h57 で 掘らん になる壊しの原因。辞書に固有名詞は足さない方針（方言の一般語は別判断）。
+1. （済 12-13 午後、下の追記）設定画面の「未読み込み」表示: アセット直 mmap にしたため、files/sumire_lm が無くても表は効いている。設定の表示が「未読み込み」のままになる点を直す（APK 内蔵／取り込み済みの区別を出す）。
+2. （目印は済 12-13 午後。古いコピーの無視・案内は未）古い `files/sumire_lm` コピー: 以前の APK がアセットからコピーした h56 が内部に残ると、読み込み順で h57 内蔵より先に使われる。コピー由来か取り込み由来か分かる目印（例: 版ファイル）を付け、古いコピーは無視または案内する。自動削除はしない方針。
+3. （調査済み、下の追記。辞書は未変更）u008（ほらん）: 候補 8 件に「ほら」始まりが無い辞書の方言の穴。h57 で 掘らん になる壊しの原因。辞書に固有名詞は足さない方針（方言の一般語は別判断）。
 4. 同音異義語をひらがな優先にする案（利用者案）: 未実装。h57 の同音ミスが多いと判断されたら検討。
 5. ScreenContext のひらがな（段2）: 端末で未確認。語の切り出しは形態素解析なしの規則なので、誤って拾う例が出たら `HIRAGANA_STOP_PREFIXES` / `INNER_BREAKS` で絞る。効果は評価上 1 件のみ。
 
@@ -40,3 +40,21 @@ Hark 側の作業（並べ替え・小表・h57 表・画面文脈）をこの�
 - 単体テスト（ae4740c の上に載せ直した後、`-PsumireLmTable=false`）: SumireLmGate 14・SumireLmSpanMargin 3・RerankTableFormat 4・TableSource 1・DependencyCue 4・TopicCue 5・DiscRerank 6・ContextLexicon 6・ContextLexiconHiragana 3・ContextLexiconConversion 1・ScreenContext 7・ScreenNodeFilter 4・LeanShareEquiv 1・NextWordSingleQuery 1・LearnLatticeBucket 1・UserHistoryIndexedPrediction 1 = 62 件、失敗 0（スキップ 3: 表なしで動かない TableSource・RerankTableFormat の 1 件、NK_LEAN_DUMP 無しの LeanShareEquiv）。
 - 載せ直しは衝突なし（IMEService.kt・build.gradle とも自動で統合）。
 - release: `:app:minifyFullStandardReleaseWithR8 -PsumireLmTable=false`（release の Kotlin コンパイル＋R8 まで。APK は作らない）成功（14 分、arm64-v8a）。
+
+## 追記（2026-12-13 午後、並べ替え担当・小改善）
+| 段 | 内容 | 変換結果 |
+|---|---|---|
+| 1 | 設定「変換の表」: files/sumire_lm が無くアセットに同梱の表があるとき「同梱の表を使用中」と出す（`SumireLmTableStore.status`: INSTALLED / BUNDLED / NONE、IMEService の読み込み順と同じ優先）。 | 変化なし（表示だけ） |
+| 2 | 設定から zip を取り込むと `files/sumire_lm/.imported`（タブ区切り: source＝選んだファイル名、sha256＝zip 全体、bytes＝展開バイト数）を書く。`SumireLmTableStore.importMarker(filesDir)` で読める。目印が無い files/sumire_lm は「以前の APK がアセットからコピーしたもの（または adb で置いたもの）」と見分けられる。自動削除はしない（利用者決定）。読み込み順は不変、ローダーは目印を読まない。 | 変化なし |
+| 3-R3 | `TopicCue.promote`: 文脈ベクトルは、漢字↔漢字の差し替え候補が初めて見つかってから作る（`TopicCue.lazyContext`、false で従来どおり）。 | 同一（`TopicCueTest.lazyContextGivesSameResult` で lazy/eager の返り値と点を突き合わせ） |
+| 3-R5 | `DiscRerank.apply` / `keepLattice` に表を引数で渡せるようにし、`SumireLmGate` が 1 回の並べ替えで `weights` を 1 回だけ読む（`DiscRerank.singleWeightRead`、false で従来どおり）。メモリ不足で表が手放されても同じ並べ替えの中では同じ表を使う。 | 同一（表が変わらない限り。`DiscRerankTest.tableReadOnceGivesSameResultAndSurvivesRelease`） |
+
+未実施（見立てのみ）:
+- R2（SumireLmTyped のブロック設定・表参照の前計算、`"$t.lp"` 文字列キーをやめる、左文脈の分割 1 回化）: 結果は同じになるはずだが、同一性の確認に h57 表つきのダンプ比較（`port-eval2.sh`、全セット）が要る。今回はレート節約で見送り。やるなら `lp/bw/cnt` の `cb.getValue("$t.lp")` を読み込み時に `DoubleArray` の配列へ解決し、`tabs.getValue(t)` も表番号で引く形に。確認はダンプ完全一致。半日弱。
+- R4（h56/h57 の 5 つの LM を 1 つずつ外す）: 変換結果が変わるので実施せず。表 5〜14 MB 減の見込みだが、外すたびに特徴の重みの再学習（train57）が要り、大検証 4,000 文と全セットで直し／壊しを見る必要がある。1 日以上。利用者判断。
+
+u008「ほらんとこのラーメンうまかった」（期待: ほらんとこ はひらがな）の調査（辞書は触っていない）:
+- mozc 辞書: 「ほらん」に ほらん（ひらがな、6094）・ホラン（6541）・掘らん（7144）がある。放らん は無い（放ら は ほら 7509・ほうら 6012）。「ほらんとこ」の語は無い。
+- ラティスの区切りは「ほらんと|この」（ほらん|とこ|の ではない）。表なし（dv0）の候補では 1 位 掘らんとこの（40480）、ひらがな ほらんとこの は 7 位前後（41039、差 559）。h57 は 掘らん を 1 位に採る。
+- つまり「辞書に無い」よりも「ひらがなの ほらん が接続コストで負け、とこ の区切りが取れない」が主因。見立て: (a) 一般語「ほらんとこ／ほらとこ（＝ほら、あそこ）」をひらがなで辞書に足す（方言の一般語、利用者判断）、(b) 何もしない（壊しは 1 文）。放らん（放る＝捨てる の方言）を足しても期待のひらがなには寄らないので不要。
+- 単体テスト（12-13 午後）: SumireLmTableStore 4・TopicCue 6・DiscRerank 7・SumireLmGate 14 = 31 件、失敗 0。
