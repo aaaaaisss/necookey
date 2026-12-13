@@ -45,17 +45,31 @@ class NextWordRepository @Inject constructor(
         if (contexts.isEmpty() || limit <= 0) return emptyList()
         if (readingPrefix.length > NextWordPolicy.MAX_READING_LENGTH) return emptyList()
         // 文脈ごとに回数・新しさの順で多めに取り、回数（減衰つき）＋文脈の長さで並べ替える（消えた語は除く）。
-        val pool = contexts.flatMap { context ->
-            dao.findByContext(
-                context = context,
+        val pool = pool(contexts, readingPrefix, limit * NextWordPolicy.POOL_FACTOR)
+        return NextWordPolicy.rank(pool, System.currentTimeMillis(), limit)
+    }
+
+    /** 文脈ごとに [perContextLimit] 件まで（文脈の順につなぐ）。[singleQueryLookup] なら 1 回の SQL で同じ行を引く。 */
+    internal suspend fun pool(contexts: List<String>, readingPrefix: String, perContextLimit: Int): List<NextWordEntity> =
+        if (singleQueryLookup && contexts.size > 1) {
+            dao.findByContextsEachLimited(
+                contexts = contexts,
                 readingPrefix = readingPrefix,
                 readingPrefixUpperBound = readingPrefix + '\uFFFF',
                 maxReadingLength = NextWordPolicy.MAX_READING_LENGTH,
-                limit = limit * NextWordPolicy.POOL_FACTOR,
+                limit = perContextLimit,
             )
+        } else {
+            contexts.flatMap { context ->
+                dao.findByContext(
+                    context = context,
+                    readingPrefix = readingPrefix,
+                    readingPrefixUpperBound = readingPrefix + '\uFFFF',
+                    maxReadingLength = NextWordPolicy.MAX_READING_LENGTH,
+                    limit = perContextLimit,
+                )
+            }
         }
-        return NextWordPolicy.rank(pool, System.currentTimeMillis(), limit)
-    }
 
     suspend fun delete(reading: String, output: String): Int =
         dao.deleteByReadingAndOutput(reading, output)
@@ -69,7 +83,12 @@ class NextWordRepository @Inject constructor(
 
     suspend fun deleteById(id: Int): Int = dao.deleteById(id)
 
-    private companion object {
-        const val PRUNE_EVERY = 100
+    companion object {
+        private const val PRUNE_EVERY = 100
+
+        /** 文脈ごとの引き（最大 8 回）を 1 回の SQL にまとめる（h1213 N1、結果は同じ）。false で従来の文脈ごとの引き。 */
+        @JvmStatic
+        @Volatile
+        var singleQueryLookup: Boolean = true
     }
 }

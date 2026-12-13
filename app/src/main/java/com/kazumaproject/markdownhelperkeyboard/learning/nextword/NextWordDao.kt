@@ -4,7 +4,10 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.RawQuery
 import androidx.room.Transaction
+import androidx.sqlite.db.SimpleSQLiteQuery
+import androidx.sqlite.db.SupportSQLiteQuery
 
 @Dao
 interface NextWordDao {
@@ -21,6 +24,39 @@ interface NextWordDao {
         maxReadingLength: Int,
         limit: Int,
     ): List<NextWordEntity>
+
+    @RawQuery(observedEntities = [NextWordEntity::class])
+    suspend fun findRaw(query: SupportSQLiteQuery): List<NextWordEntity>
+
+    /**
+     * [findByContext] を [contexts] の順に 1 回ずつ引いてつないだものと同じ行を、1 回の SQL で返す（h1213 N1）。
+     * 文脈ごとの副問い合わせ（同じ WHERE・ORDER BY・LIMIT）を UNION ALL でつなぎ、文脈の順に安定に並べ直す
+     * （文脈の中の順は副問い合わせのまま）。
+     */
+    suspend fun findByContextsEachLimited(
+        contexts: List<String>,
+        readingPrefix: String,
+        readingPrefixUpperBound: String,
+        maxReadingLength: Int,
+        limit: Int,
+    ): List<NextWordEntity> {
+        if (contexts.isEmpty()) return emptyList()
+        val sql = StringBuilder()
+        val args = ArrayList<Any>(contexts.size * 5)
+        contexts.forEachIndexed { i, context ->
+            if (i > 0) sql.append(" UNION ALL ")
+            sql.append(
+                "SELECT * FROM (SELECT * FROM next_word_table WHERE context = ? " +
+                    "AND reading >= ? AND reading < ? AND length(reading) <= ? " +
+                    "ORDER BY usageCount DESC, lastUsedAt DESC LIMIT ?)"
+            )
+            args += context; args += readingPrefix; args += readingPrefixUpperBound; args += maxReadingLength; args += limit
+        }
+        val rows = findRaw(SimpleSQLiteQuery(sql.toString(), args.toTypedArray()))
+        val order = HashMap<String, Int>(contexts.size * 2)
+        contexts.forEachIndexed { i, c -> order.putIfAbsent(c, i) }
+        return rows.sortedBy { order[it.context] ?: Int.MAX_VALUE }
+    }
 
     /** 1 つの文脈の後続語（回数・新しさの順に多めに取り、並べ替えは [NextWordPolicy.rank]）。 */
     @Query(
