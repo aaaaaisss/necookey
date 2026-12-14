@@ -1485,17 +1485,11 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         private const val DEFAULT_LIVE_CONVERSION_APPLY_DELAY_MS = 120L
         /**
          * ちらつき対策（[ComposingTextGate]、2026-12-11）のつまみ。true: 並べ替えが走る入力では、ラティスの 1 位を
-         * 入力欄にすぐ書かず、並べ替えの最終 1 位だけを書く（入力欄は 1 打鍵 1 回だけ変わる）。false: 従来どおり
+         * 入力欄にすぐ書かず、候補欄にも出さず、並べ替えが終わってから最終 1 位だけを 1 回書く（期限なし、
+         * 2026-12-14）。並べ替えが失敗・使えない・1 位が変わらないならラティスの結果を 1 回出す。false: 従来どおり
          * （ラティスの 1 位を書き、並べ替えの 1 位が違えばもう一度書き換える）。
          */
         private const val RERANK_COMPOSING_GATE_ENABLED = true
-        /**
-         * 並べ替えの最終 1 位を待つ上限（ms、ラティスの 1 位が出た時点から）。過ぎたらラティスの 1 位を書き、その後に
-         * 最終 1 位が違えば 1 回だけ差し替える。100ms は「打った直後」と感じられる上限の目安で、従来のライブ変換の
-         * 適用遅延（[DEFAULT_LIVE_CONVERSION_APPLY_DELAY_MS] = 120ms、トグル入力時）より短い。トグルなどの保護遅延が
-         * これより長いときはそちらを使う（従来より遅く書くことはない）。
-         */
-        private const val RERANK_COMPOSING_DEADLINE_MS = 100L
         private const val PAGE_SIZE: Int = 5
         /** Height of necookey's bottom (prediction) candidate row. */
         private const val NECOOKEY_PREDICTION_ROW_HEIGHT_DP = 44
@@ -1600,7 +1594,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
 
     /** ちらつき対策: 並べ替えの最終 1 位を待つ間、ラティスの 1 位を入力欄に書かずに持つ（[ComposingTextGate]）。 */
     private val composingGate = ComposingTextGate<Candidate> { SystemClock.uptimeMillis() }
-    private var composingGateDeadlineJob: Job? = null
+    /** ちらつき対策: 並べ替えが終わるまで出さずに持つ候補欄（ラティスの結果）。並べ替えが変えなければこれを 1 回出す。 */
+    private val heldCandidateUi = HeldCandidateUi<suspend () -> Unit>()
     /** Main. 門が自分で入力欄を書いている間 true（[setComposingText] が待ちを捨てないように）。 */
     private var composingGateWriting = false
 
@@ -2154,6 +2149,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
         dismissKeyboardSelectionPopups()
         clearComposingGate()
+        heldCandidateUi.clear()
         super.onStartInput(attribute, restarting)
         // 別の欄・キーボードの切り替え: 入力欄の前後は読み直す（onStartInputView・onUpdateSelection で変換中でないときに読む）
         ScreenContextStore.markEditorStale()
@@ -9066,6 +9062,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 ) return
                 val reranked = promoteRerankedCandidate(baseCandidates, top, insertString)
                 if (reranked == baseCandidates) return
+                // 最終結果だけを出す: 持っていたラティスの結果は捨てる
+                heldCandidateUi.drop(insertString)
                 withContext(Dispatchers.Main.immediate) { adoptRerankBunsetsuPath(insertString, top) }
                 updateDisplayedCandidates(
                     insertString = insertString,
@@ -9089,9 +9087,10 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 Timber.e(e, "sumire-lm rerank (list) failed")
                 null
             }
+            if (requestToken != rerankRequestToken) return@launch // 古い打鍵: 捨てる
             if (outcome != null) show(outcome.top, provisional = false)
-            // 1 位が変わらない・失敗: 待っていたラティスの 1 位を今書く（期限を待たない）
-            if (requestToken == rerankRequestToken) releaseComposingGate(insertString)
+            // 1 位が変わらない・失敗・使えない: 持っていたラティスの結果を今 1 回出す
+            if (requestToken == rerankRequestToken) releaseHeldRerankResult(insertString)
         }
     }
 
@@ -9802,6 +9801,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             }
             hasConvertedKatakana = false
             clearComposingGate()
+            heldCandidateUi.clear()
             filteredCandidateList = emptyList()
             resetInputString()
             lastCandidate = ""
@@ -10006,31 +10006,33 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         RERANK_COMPOSING_GATE_ENABLED && qwertyMode.value != TenKeyQWERTYMode.Custom
 
     /**
-     * Main. [insertString] のラティスの 1 位 [base] を入力欄に書かずに待つ。期限（[RERANK_COMPOSING_DEADLINE_MS]、
-     * 従来の保護遅延が長ければそちら）までに並べ替えの最終 1 位が書かれなければ、来ていた最終 1 位か base を書く。
+     * Main. [insertString] のラティスの 1 位 [base] を入力欄に書かずに待つ。期限は無い: 並べ替えの最終 1 位
+     * （[writeRerankFinalComposing]）か、並べ替えが何も書かずに終わったとき（[releaseComposingGate]）だけが書く。
      */
     private fun armComposingGate(insertString: String, base: Candidate) {
-        val protect = liveConversionApplyDelayMillis()
-        val generation = composingGate.arm(insertString, base, protect)
-        composingGateDeadlineJob?.cancel()
-        composingGateDeadlineJob = scope.launch {
-            delay(maxOf(RERANK_COMPOSING_DEADLINE_MS, protect))
-            val candidate = composingGate.onDeadline(generation) ?: return@launch
-            writeGatedComposing(insertString, candidate)
-        }
+        composingGate.arm(insertString, base, liveConversionApplyDelayMillis())
     }
 
     private fun clearComposingGate() {
         if (!composingGate.isWaiting()) return
         composingGate.clear()
-        composingGateDeadlineJob?.cancel()
-        composingGateDeadlineJob = null
     }
 
     /** 並べ替えが入力欄を書かずに終わった（失敗・1 位が変わらない）: まだ待っていれば今書く。 */
     private suspend fun releaseComposingGate(insertString: String) {
+        val wait = composingGate.remainingProtect(insertString)
+        if (wait > 0L) delay(wait)
         val candidate = composingGate.release(insertString) ?: return
         writeGatedComposing(insertString, candidate)
+    }
+
+    /**
+     * 並べ替えが候補欄・入力欄を変えずに終わった（失敗・使えない・1 位が変わらない）: 持っていたラティスの結果を
+     * 候補欄に 1 回出し、待っていたラティスの 1 位を入力欄に 1 回書く。古い打鍵のものは何もしない。
+     */
+    private suspend fun releaseHeldRerankResult(insertString: String) {
+        heldCandidateUi.take(insertString)?.invoke()
+        releaseComposingGate(insertString)
     }
 
     /** 門が持っていた候補を入力欄に書く（従来のラティスの 1 位の書き込みと同じ条件）。 */
@@ -10049,8 +10051,6 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
     /** Main. 確定・欄を離れる直前: 待っていれば（最終 1 位か、無ければラティスの 1 位を）書く。古い・空の文字列は確定しない。 */
     private fun flushComposingGateBeforeCommit() {
         if (!composingGate.isWaiting()) return
-        composingGateDeadlineJob?.cancel()
-        composingGateDeadlineJob = null
         val (_, candidate) = composingGate.flush() ?: return
         if (hasConvertedKatakana) return
         composingGateWriting = true
@@ -13871,10 +13871,12 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         }
         val shouldApplyLiveConversionNow =
             shouldStartLiveConversion(insertString) && !hasConvertedKatakana
-        // ちらつき対策: 並べ替えが走るならラティスの 1 位は書かずに待つ（並べ替えの最終 1 位だけを書く）
-        val gateComposing = shouldApplyLiveConversionNow && rerankContext != null && shouldGateComposing() &&
+        // ちらつき対策: 並べ替えが走るなら、ラティスの結果は候補欄にも入力欄にも出さずに待つ（並べ替えが終わってから 1 回だけ）
+        val holdForRerank = rerankContext != null && shouldGateComposing() &&
             displayedCandidates.isNotEmpty() && filtered.any { it.length.toInt() == insertString.length }
+        val gateComposing = shouldApplyLiveConversionNow && holdForRerank
         val shouldApplyLiveConversion = shouldApplyLiveConversionNow && !gateComposing
+        if (!holdForRerank) heldCandidateUi.drop(insertString)
         val applyLiveConversionBeforeCandidateStrip =
             shouldApplyLiveConversion && liveConversionApplyDelayMillis() == 0L
         if (applyLiveConversionBeforeCandidateStrip) {
@@ -13888,11 +13890,18 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 )
             ) return
         }
-        updateDisplayedCandidates(
-            insertString = insertString,
-            candidates = displayedCandidates,
-            token = token,
-        )
+        if (holdForRerank) {
+            heldCandidateUi.hold(insertString) {
+                updateDisplayedCandidates(insertString = insertString, candidates = displayedCandidates, token = token)
+                updateBunsetsuSpaceKeyIfNeeded(mainView, displayedCandidates, insertString)
+            }
+        } else {
+            updateDisplayedCandidates(
+                insertString = insertString,
+                candidates = displayedCandidates,
+                token = token,
+            )
+        }
 
         if (shouldApplyLiveConversion && !applyLiveConversionBeforeCandidateStrip) {
             delayBeforeApplyingLiveConversion()
@@ -13919,15 +13928,15 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             }
         }
         Timber.d("setCandidates called: $bunsetusMultipleDetect $bunsetsuPositionList i:[$insertString] s:[$stringInTail]")
-        updateBunsetsuSpaceKeyIfNeededOnMain(mainView, displayedCandidates, insertString)
+        if (!holdForRerank) updateBunsetsuSpaceKeyIfNeededOnMain(mainView, displayedCandidates, insertString)
 
         if (gateComposing) {
-            val armed = withContext(Dispatchers.Main.immediate) {
-                if (!shouldApplyCandidateResult(insertString, token) || hasConvertedKatakana) return@withContext false
-                armComposingGate(insertString, displayedCandidates.first())
+            val current = withContext(Dispatchers.Main.immediate) {
+                if (!shouldApplyCandidateResult(insertString, token)) return@withContext false
+                if (!hasConvertedKatakana) armComposingGate(insertString, displayedCandidates.first())
                 true
             }
-            if (!armed) return
+            if (!current) return
         }
         if (rerankContext != null) {
             launchRerankForList(
@@ -13961,10 +13970,12 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         }
         val shouldApplyLiveConversionNow =
             shouldStartLiveConversion(insertString) && !hasConvertedKatakana
-        // ちらつき対策: 並べ替えが走るならラティスの 1 位は書かずに待つ（並べ替えの最終 1 位だけを書く）
-        val gateComposing = shouldApplyLiveConversionNow && rerankContext != null && shouldGateComposing() &&
+        // ちらつき対策: 並べ替えが走るなら、ラティスの結果は候補欄にも入力欄にも出さずに待つ（並べ替えが終わってから 1 回だけ）
+        val holdForRerank = rerankContext != null && shouldGateComposing() &&
             displayedCandidates.isNotEmpty() && filtered.any { it.length.toInt() == insertString.length }
+        val gateComposing = shouldApplyLiveConversionNow && holdForRerank
         val shouldApplyLiveConversion = shouldApplyLiveConversionNow && !gateComposing
+        if (!holdForRerank) heldCandidateUi.drop(insertString)
         val applyLiveConversionBeforeCandidateStrip =
             shouldApplyLiveConversion && liveConversionApplyDelayMillis() == 0L
         if (applyLiveConversionBeforeCandidateStrip) {
@@ -13976,11 +13987,18 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 )
             ) return
         }
-        updateDisplayedCandidates(
-            insertString = insertString,
-            candidates = displayedCandidates,
-            token = token,
-        )
+        if (holdForRerank) {
+            heldCandidateUi.hold(insertString) {
+                updateDisplayedCandidates(insertString = insertString, candidates = displayedCandidates, token = token)
+                updateBunsetsuSpaceKeyIfNeeded(mainView, displayedCandidates, insertString)
+            }
+        } else {
+            updateDisplayedCandidates(
+                insertString = insertString,
+                candidates = displayedCandidates,
+                token = token,
+            )
+        }
 
         if (shouldApplyLiveConversion && !applyLiveConversionBeforeCandidateStrip) {
             delayBeforeApplyingLiveConversion()
@@ -14007,15 +14025,15 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             }
         }
         Timber.d("setCandidates called: $bunsetusMultipleDetect $bunsetsuPositionList i:[$insertString] s:[$stringInTail]")
-        updateBunsetsuSpaceKeyIfNeededOnMain(mainView, displayedCandidates, insertString)
+        if (!holdForRerank) updateBunsetsuSpaceKeyIfNeededOnMain(mainView, displayedCandidates, insertString)
 
         if (gateComposing) {
-            val armed = withContext(Dispatchers.Main.immediate) {
-                if (!shouldApplyCandidateResult(insertString, token) || hasConvertedKatakana) return@withContext false
-                armComposingGate(insertString, displayedCandidates.first())
+            val current = withContext(Dispatchers.Main.immediate) {
+                if (!shouldApplyCandidateResult(insertString, token)) return@withContext false
+                if (!hasConvertedKatakana) armComposingGate(insertString, displayedCandidates.first())
                 true
             }
-            if (!armed) return
+            if (!current) return
         }
         if (rerankContext != null) {
             launchRerankForList(
@@ -14271,14 +14289,23 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             isActionCandidate = ::isNecookeyActionCandidate,
             primaryFallback = if (contextHomophone != null) null else cached?.fallback,
         )
-        // ちらつき対策: この後で並べ替え（または同じ読みで走っている並べ替え）が最終 1 位を出すなら、
-        // ラティスの 1 位は入力欄に書かずに待つ（cached・学習・文脈の同音が先頭なら最終なのですぐ書く）。
-        val rerankPending = rerankOn && contextHomophone == null && historyPick == null && sumireTop != null &&
+        // ちらつき対策（2026-12-14）: この後で並べ替え（SUMIRE-LM と後段、または画面文脈の同音の対だけ）が走るなら、
+        // ラティスの結果は候補欄にも入力欄にも出さずに待ち、並べ替えが終わってから 1 回だけ出す（期限なし）。
+        // cached・学習・文脈の同音が先頭なら最終なのですぐ出す。同じ読み・同じ文脈で並べ替えがもう走っているなら、
+        // その並べ替えが出す（ここでは何も出さない。ラティスの結果を出し直すと、ちらつく）。
+        val rerankWillRun = contextHomophone == null && historyPick == null && sumireTop != null &&
             cacheKey != null && cached == null && context != null
-        publishNecookeyTwoRowBar(
-            insertString, bar, token, applyLiveConversion = true,
-            deferLiveConversion = rerankPending && shouldGateComposing(),
-        )
+        val rerankAlreadyRunning = rerankWillRun && necookeyRerankJobKey == cacheKey &&
+            necookeyRerankJob?.isActive == true
+        val holdForRerank = rerankWillRun && shouldGateComposing()
+        if (holdForRerank && rerankAlreadyRunning) {
+            // 走っている並べ替えが最終結果（か、持っているラティスの結果）を出す
+        } else if (holdForRerank) {
+            holdNecookeyTwoRowBar(insertString, bar, token)
+        } else {
+            heldCandidateUi.drop(insertString)
+            publishNecookeyTwoRowBar(insertString, bar, token, applyLiveConversion = true)
+        }
 
         if (contextHomophone != null) {
             necookeyRerankJob?.cancel()
@@ -14352,6 +14379,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                     primaryFallback = fallback,
                 )
                 shown = override
+                // 最終結果だけを出す: 持っていたラティスの結果は捨てる
+                if (!provisional) heldCandidateUi.drop(insertString)
                 publishNecookeyTwoRowBar(insertString, bar, necookeyRerankLatestToken ?: token, applyLiveConversion = false)
                 if (provisional) return
                 val primary = bar.primary ?: return
@@ -14370,8 +14399,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 null
             }
             if (outcome == null) {
-                // 失敗: 待っていたラティスの 1 位を今書く（期限を待たない）
-                if (stillCurrent()) releaseComposingGate(insertString)
+                // 失敗・使えない: 持っていたラティスの結果を今 1 回出す
+                if (stillCurrent()) releaseHeldRerankResult(insertString)
                 return@launch
             }
             if (!stillCurrent()) return@launch
@@ -14385,8 +14414,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             remember(outcome)
             fallback = outcome.beforeHybrid
             show(outcome.top, provisional = false)
-            // 1 位が変わらない（表示も同じ）: 待っていたラティスの 1 位を今書く
-            if (stillCurrent()) releaseComposingGate(insertString)
+            // 1 位が変わらない（表示も同じ）: 持っていたラティスの結果を今 1 回出す
+            if (stillCurrent()) releaseHeldRerankResult(insertString)
         }
     }
 
@@ -14438,8 +14467,6 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         bar: TwoRowCandidateBar,
         token: CandidateRequestToken,
         applyLiveConversion: Boolean,
-        /** true = 入力欄は書かずに門で待つ（並べ替えの最終 1 位を待つ。[armComposingGate]）。 */
-        deferLiveConversion: Boolean = false,
     ) {
         val topRow = bar.topRow
         if (!shouldApplyCandidateResult(insertString, token)) return
@@ -14479,15 +14506,6 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         if (applyLiveConversion && shouldStartLiveConversion(insertString) && !hasConvertedKatakana &&
             !isChipBarTouched(insertString)
         ) {
-            val primary = bar.primary
-            if (deferLiveConversion && primary != null) {
-                withContext(Dispatchers.Main.immediate) {
-                    if (shouldApplyCandidateResult(insertString, token) && !isChipBarTouched(insertString)) {
-                        armComposingGate(insertString, primary)
-                    }
-                }
-                return
-            }
             delayBeforeApplyingLiveConversion()
             if (!shouldApplyCandidateResult(insertString, token)) return
             if (isChipBarTouched(insertString)) return
@@ -14495,6 +14513,29 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 insertString = insertString,
                 candidate = bar.primary,
             )
+        }
+    }
+
+    /**
+     * ちらつき対策: ラティスの 2 段バー [bar] を出さずに持ち、ライブ変換の 1 位も入力欄に書かずに門で待つ。
+     * 並べ替えの最終結果が出たらそれだけを出す。並べ替えが変えなければ [releaseHeldRerankResult] がこれを 1 回出す。
+     */
+    private suspend fun holdNecookeyTwoRowBar(
+        insertString: String,
+        bar: TwoRowCandidateBar,
+        token: CandidateRequestToken,
+    ) {
+        if (!shouldApplyCandidateResult(insertString, token)) return
+        heldCandidateUi.hold(insertString) {
+            publishNecookeyTwoRowBar(insertString, bar, necookeyRerankLatestToken ?: token, applyLiveConversion = false)
+        }
+        val primary = bar.primary ?: return
+        withContext(Dispatchers.Main.immediate) {
+            if (shouldApplyCandidateResult(insertString, token) && shouldStartLiveConversion(insertString) &&
+                !hasConvertedKatakana && !isChipBarTouched(insertString)
+            ) {
+                armComposingGate(insertString, primary)
+            }
         }
     }
 

@@ -1,11 +1,12 @@
 package com.kazumaproject.markdownhelperkeyboard.ime_service
 
 /**
- * ライブ変換で入力欄（composing）を 1 打鍵につき 1 回だけ変えるための門（2026-12-11、ちらつき対策）。
+ * ライブ変換で入力欄（composing）を 1 打鍵につき 1 回だけ変えるための門（2026-12-11 / 12-14、ちらつき対策）。
  *
- * 並べ替え（SUMIRE-LM と後段）が走る入力では、ラティスの 1 位（[base]）をすぐ入力欄に書かずにここで待たせ、
- * 並べ替えの最終 1 位が来たらそれだけを書く。期限（[IMEService] の RERANK_COMPOSING_DEADLINE_MS）までに
- * 来なければ base を書く（その後の最終 1 位は従来どおり 1 回だけ差し替えてよい）。
+ * 並べ替え（SUMIRE-LM・DiscRerank・ガード・画面文脈の同音の対など、後段すべて）が走る入力では、ラティスの 1 位
+ * （[base]）をすぐ入力欄に書かずにここで待たせ、並べ替えが終わったら最終 1 位だけを書く。期限は無い（遅くても
+ * ラティスの 1 位を先に書かない。2026-12-14、期限 100ms で「ラティス→並べ替え」と 2 回変わっていたのをやめた）。
+ * 並べ替えが失敗・1 位が変わらない・使えないときは [release] で base を 1 回だけ書く。
  * 確定（finishComposingText）が待ちの間に来たら、来ていれば最終 1 位、無ければ base を書いてから確定する。
  *
  * 状態: 待ち（pending あり）か、閉じている（null）。書くのは呼び出し側（IMEService）。スレッドをまたぐので synchronized。
@@ -14,7 +15,6 @@ package com.kazumaproject.markdownhelperkeyboard.ime_service
 class ComposingTextGate<T : Any>(private val now: () -> Long) {
 
     private class Pending<T>(
-        val generation: Long,
         val input: String,
         val base: T,
         /** これより前には入力欄を変えない（トグル入力などの従来の保護遅延）。 */
@@ -22,15 +22,12 @@ class ComposingTextGate<T : Any>(private val now: () -> Long) {
         var final: T? = null,
     )
 
-    private var generation = 0L
     private var pending: Pending<T>? = null
 
-    /** [input] のラティス 1 位 [base] を書かずに待つ。前の待ちは捨てる。期限の照合に使う世代を返す。 */
+    /** [input] のラティス 1 位 [base] を書かずに待つ。前の待ち（古い打鍵）は捨てる。 */
     @Synchronized
-    fun arm(input: String, base: T, protectMs: Long): Long {
-        generation += 1
-        pending = Pending(generation, input, base, now() + protectMs.coerceAtLeast(0L))
-        return generation
+    fun arm(input: String, base: T, protectMs: Long) {
+        pending = Pending(input, base, now() + protectMs.coerceAtLeast(0L))
     }
 
     @Synchronized
@@ -41,12 +38,19 @@ class ComposingTextGate<T : Any>(private val now: () -> Long) {
 
     /**
      * 最終 1 位が出た（書く直前）。待ちならそれを覚え、書く前に待つべき残り ms を返す（保護遅延の残り）。
-     * 待ちでなければ 0（従来どおりすぐ書く）。
+     * 待ちでなければ 0（すぐ書く）。
      */
     @Synchronized
     fun offerFinal(input: String, final: T): Long {
         val p = pending?.takeIf { it.input == input } ?: return 0L
         p.final = final
+        return (p.notBefore - now()).coerceAtLeast(0L)
+    }
+
+    /** [input] を待っているなら、保護遅延の残り ms（[release] の前に待つ）。待っていなければ 0。 */
+    @Synchronized
+    fun remainingProtect(input: String): Long {
+        val p = pending?.takeIf { it.input == input } ?: return 0L
         return (p.notBefore - now()).coerceAtLeast(0L)
     }
 
@@ -56,22 +60,13 @@ class ComposingTextGate<T : Any>(private val now: () -> Long) {
         if (pending?.input == input) pending = null
     }
 
-    /** 期限: 同じ世代がまだ待っていれば、書くもの（最終 1 位があればそれ、無ければ base）を返して閉じる。 */
-    @Synchronized
-    fun onDeadline(generation: Long): T? {
-        val p = pending?.takeIf { it.generation == generation } ?: return null
-        pending = null
-        return p.final ?: p.base
-    }
-
     /**
-     * 並べ替えが何も書かずに終わった（失敗・1 位が変わらない・同じ表示）: まだ待っていれば書くものを返して閉じる。
-     * 保護遅延の前なら null を返し、待ちは残す（期限が書く）。
+     * 並べ替えが何も書かずに終わった（失敗・1 位が変わらない・使えない）: まだ [input] を待っていれば
+     * 書くもの（最終 1 位があればそれ、無ければ base）を返して閉じる。古い打鍵の [input] なら null。
      */
     @Synchronized
     fun release(input: String): T? {
         val p = pending?.takeIf { it.input == input } ?: return null
-        if (now() < p.notBefore) return null
         pending = null
         return p.final ?: p.base
     }
@@ -88,5 +83,41 @@ class ComposingTextGate<T : Any>(private val now: () -> Long) {
     @Synchronized
     fun clear() {
         pending = null
+    }
+}
+
+/**
+ * 候補欄（2 段バー・チップ列・従来の候補リスト）の「ラティスの結果」を、並べ替えが終わるまで出さずに持つ（2026-12-14）。
+ * 並べ替えの最終結果が出たら [drop] して最終結果だけを出す。失敗・1 位が変わらないなら [take] で持っていた
+ * ラティスの結果を 1 回だけ出す。読み（input）が違う＝古い打鍵の結果は取り出せない（新しい [hold] が上書き）。
+ */
+class HeldCandidateUi<U : Any> {
+    private var held: Pair<String, U>? = null
+
+    @Synchronized
+    fun hold(input: String, ui: U) {
+        held = input to ui
+    }
+
+    @Synchronized
+    fun isHolding(input: String): Boolean = held?.first == input
+
+    /** [input] のものを持っていれば返して手放す（出すのは呼び出し側）。 */
+    @Synchronized
+    fun take(input: String): U? {
+        val h = held?.takeIf { it.first == input } ?: return null
+        held = null
+        return h.second
+    }
+
+    /** 最終結果を出す・ほかの経路が出した: [input] のものを捨てる。 */
+    @Synchronized
+    fun drop(input: String) {
+        if (held?.first == input) held = null
+    }
+
+    @Synchronized
+    fun clear() {
+        held = null
     }
 }
