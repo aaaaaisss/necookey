@@ -121,8 +121,13 @@ sealed interface LowerRow {
         val candidates: List<String>,
         val kana: List<String>,
         val context: List<String> = emptyList(),
+        /**
+         * 読みがチップの読みとちょうど同じ辞書の語で、[candidates]・[kana] に無いもの（単語コスト順）。N-best・候補プールの上限や
+         * 経路コストで落ちた語（燗酒・掬う など）を、今の候補の並びを変えずに一番後ろへ足す（2026-12-14）。
+         */
+        val dictionary: List<String> = emptyList(),
     ) : LowerRow {
-        val all: List<String> get() = (candidates + kana).distinct()
+        val all: List<String> get() = (candidates + kana + dictionary).distinct()
     }
 }
 
@@ -165,6 +170,11 @@ data class ComposingView(val text: String, val selectedStart: Int = -1, val sele
 class ChipBarModel(
     private val converter: ChipConverter,
     private val config: ChipBarConfig = ChipBarConfig.DEFAULT,
+    /**
+     * チップの読み → 読みがちょうど同じ辞書の語の表記（単語コスト順）。[lowerRow] がチップ選択時に呼ぶ（実機では裏のスレッド・
+     * キャッシュ付き）。null なら足さない。
+     */
+    private val exactWords: ((String) -> List<String>)? = null,
 ) {
 
     fun initial(reading: String): ChipBarState {
@@ -211,7 +221,8 @@ class ChipBarModel(
         // 文全体の N-best 経路で、このチップと同じ範囲になった表記（区切りは変えない）
         val context = ArrayList<String>()
         for (path in state.whole.paths) addContext(context, chip, contextSurface(path, 0, chip))
-        return LowerRow.ChipCandidates(i, candidates, kana, context)
+        val dictionary = appendOnly(candidates + kana + context, exactWords?.invoke(chipReading).orEmpty())
+        return LowerRow.ChipCandidates(i, candidates, kana, context, dictionary)
     }
 
     /**
@@ -532,6 +543,12 @@ class ChipBarModel(
         if (config.advanceAfterPick) (if (index + 1 < size) index + 1 else -1) else index
 
     companion object {
+        /** [extra] のうち [shown] に無いものを順に（重複・空は除く）。今の候補の並びは変えずに後ろへ足す分。 */
+        fun appendOnly(shown: List<String>, extra: List<String>): List<String> {
+            val seen = HashSet(shown)
+            return extra.filter { it.isNotEmpty() && seen.add(it) }
+        }
+
         /** [at] が文字（コードポイント）の境目か（サロゲートペアの途中でない）。 */
         internal fun isCodePointBoundary(s: String, at: Int): Boolean =
             at <= 0 || at >= s.length || !(s[at - 1].isHighSurrogate() && s[at].isLowSurrogate())

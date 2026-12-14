@@ -138,6 +138,27 @@ class ChipBarTest {
     }
 
     @Test
+    fun exactDictionaryWordsAreAppendedAfterCurrentCandidatesDeduped() {
+        val lookups = ArrayList<String>()
+        val m = ChipBarModel(table, exactWords = { r ->
+            lookups += r
+            if (r == "きもの") listOf("着物", "肝物", "", "キモノ", "被物", "肝物") else emptyList()
+        })
+        val s = m.tap(m.initial("ではきもの"), 1)
+        val row = m.lowerRow(s) as LowerRow.ChipCandidates
+        // 今の候補・かなの並びはそのまま、辞書の語は重複・空を除いて後ろへ（辞書の順）
+        assertEquals(listOf("着物", "きもの"), row.candidates)
+        assertEquals(listOf("キモノ"), row.kana)
+        assertEquals(listOf("肝物", "被物"), row.dictionary)
+        assertEquals(listOf("着物", "きもの", "キモノ", "肝物", "被物"), row.all)
+        assertEquals(listOf("きもの"), lookups)
+        // チップを選んでいなければ引かない
+        m.lowerRow(m.initial("ではきもの"))
+        assertEquals(listOf("きもの"), lookups)
+        assertEquals(listOf("b", "c"), ChipBarModel.appendOnly(listOf("a"), listOf("a", "b", "", "b", "c")))
+    }
+
+    @Test
     fun tapShowsChipCandidatesAndTapAgainReturnsToPredictions() {
         val m = ChipBarModel(table)
         val s = m.tap(m.initial("ではきもの"), 1)

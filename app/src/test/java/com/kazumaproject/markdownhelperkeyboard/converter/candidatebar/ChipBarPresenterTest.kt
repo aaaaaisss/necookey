@@ -204,4 +204,19 @@ class ChipBarPresenterTest {
         assertEquals("↶" to "", ChipBarPresenter.markerAffixes(out[2].type))
         assertNull(ChipBarPresenter.markerAffixes(out[0].type))
     }
+
+    @Test
+    fun addWordButtonComesFirstAndDictionaryWordsLast() {
+        val m = ChipBarModel(table, exactWords = { r -> if (r == "きもの") listOf("肝物", "着物") else emptyList() })
+        val s = m.tap(m.initial("ではきもの"), 1)
+        val row = m.lowerRow(s) as LowerRow.ChipCandidates
+        val out = ChipBarPresenter.lowerRow(s, row, emptyList(), addWord = true)
+        assertEquals(listOf(ChipBarPresenter.ADD_WORD_LABEL, "着物", "きもの", "キモノ", "肝物"), out.map { it.string })
+        assertEquals(CANDIDATE_TYPE_CHIP_ADD_WORD, out[0].type)
+        assertEquals("きもの", out[0].yomi)
+        assertTrue(out.all { ChipBarPresenter.isChipCandidate(it) })
+        assertEquals("＋" to "", ChipBarPresenter.markerAffixes(out[0].type))
+        // 既定（addWord なし）は従来どおり
+        assertEquals(listOf("着物", "きもの", "キモノ", "肝物"), ChipBarPresenter.lowerRow(s, row, emptyList()).map { it.string })
+    }
 }

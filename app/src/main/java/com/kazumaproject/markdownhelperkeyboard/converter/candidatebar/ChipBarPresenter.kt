@@ -21,6 +21,9 @@ const val CANDIDATE_TYPE_CHIP_FULL_ALTERNATIVE: Byte = 61
 /** 下段の「戻す」（直前の区切りの変更を取り消す）。 */
 const val CANDIDATE_TYPE_CHIP_UNDO: Byte = 66
 
+/** 下段の先頭の「＋辞書に登録」（タップ = 選択チップの読みでユーザー辞書に語を足すポップアップ）。 */
+const val CANDIDATE_TYPE_CHIP_ADD_WORD: Byte = 67
+
 /**
  * 上段の 1 チップの表示。[reading] = チップの読み（区切り編集モードで読み全体をかな 1 文字ずつ並べる元。
  * 全チップの [reading] を繋げると読み全体、各チップの終わりが今の区切り）。
@@ -73,9 +76,13 @@ object ChipBarPresenter {
     /** 「戻す」の表記。 */
     const val UNDO_LABEL = "戻す"
 
+    /** 「辞書に登録」の表記（前に小さく「＋」）。 */
+    const val ADD_WORD_LABEL = "辞書に登録"
+
     /** 「戻す」の表示の前に付ける小さな印。それ以外は null。アダプタが小さく薄く描く。 */
     fun markerAffixes(type: Byte): Pair<String, String>? = when (type) {
         CANDIDATE_TYPE_CHIP_UNDO -> "↶" to ""
+        CANDIDATE_TYPE_CHIP_ADD_WORD -> "＋" to ""
         else -> null
     }
 
@@ -127,6 +134,8 @@ object ChipBarPresenter {
         row: LowerRow,
         predictions: List<Candidate>,
         undo: Boolean = false,
+        /** チップ選択中、先頭に「＋辞書に登録」を置く。 */
+        addWord: Boolean = false,
     ): List<Candidate> = when (row) {
         is LowerRow.ChipCandidates -> {
             val chip = state.chips.getOrNull(row.chipIndex)
@@ -149,7 +158,20 @@ object ChipBarPresenter {
                 } else {
                     emptyList()
                 }
-                head.map(::plain) + undoItem + context.map(::plain) + rest.map(::plain)
+                val addItem = if (addWord) {
+                    listOf(
+                        Candidate(
+                            string = ADD_WORD_LABEL,
+                            type = CANDIDATE_TYPE_CHIP_ADD_WORD,
+                            length = 0u,
+                            score = 0,
+                            yomi = reading,
+                        ),
+                    )
+                } else {
+                    emptyList()
+                }
+                addItem + head.map(::plain) + undoItem + context.map(::plain) + rest.map(::plain)
             }
         }
 
@@ -169,7 +191,7 @@ object ChipBarPresenter {
     }
 
     fun isChipCandidate(candidate: Candidate): Boolean =
-        candidate.type.toInt() in CANDIDATE_TYPE_CHIP_CANDIDATE.toInt()..CANDIDATE_TYPE_CHIP_UNDO.toInt()
+        candidate.type.toInt() in CANDIDATE_TYPE_CHIP_CANDIDATE.toInt()..CANDIDATE_TYPE_CHIP_ADD_WORD.toInt()
 
     /** チップの表記を変えたか（境界操作・候補選択・全体候補の選択）。選択だけなら false。 */
     fun isEdited(state: ChipBarState): Boolean =
