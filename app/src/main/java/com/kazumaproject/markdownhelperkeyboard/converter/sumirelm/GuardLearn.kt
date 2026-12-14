@@ -21,6 +21,11 @@ object GuardLearn {
     @Volatile @JvmStatic var threshold: Double = 0.7
     /** true なら固有名詞の歯止めの後に効かせる（big は大きく伸びるが、ありえない固有名詞を 2 文持ち込む）。既定オフ。 */
     @Volatile @JvmStatic var overProperNoun: Boolean = System.getenv("NK_GUARD_OVER_PN") == "1"
+    /**
+     * [overProperNoun] のとき、戻した 1 位が固有名詞を持ち込む区間のラティス 1 位が漢字を含まない（かな）なら戻さない
+     * （固有名詞の歯止めを前のまま効かせる）。漢字→固有名詞の漢字の置き換えだけ許す。false で無条件（前の overProperNoun）。
+     */
+    @Volatile @JvmStatic var pnLatticeKanjiOnly: Boolean = System.getenv("NK_GUARD_PN_KANJI") != "0"
 
     private val W = doubleArrayOf(1.097785, 0.241541, 0.080299, 0.074981, 0.516437, 0.026983, 0.029220, 0.116460, 0.337197, -0.150142)
     private const val B = 0.586469

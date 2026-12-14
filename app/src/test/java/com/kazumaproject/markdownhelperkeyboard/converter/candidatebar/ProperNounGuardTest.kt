@@ -55,4 +55,23 @@ class ProperNounGuardTest {
         assertEquals(false, ProperNounSpans.isProperOnly(inp, 0, 5, "給料"))
         assertEquals(false, ProperNounSpans.isProperOnly(inp, 0, 5, "ビルゲイツ"))
     }
+
+    @Test
+    fun onlyKanaLatticeSpansAllowsKanjiToProperNoun() {
+        record()
+        // ラティス 1 位が漢字（賭場）の区間なら、固有名詞（鳥羽）への置き換えは持ち込みとみなさない
+        assertNull(SumireLmGate.avoidIntroducedProperNoun(input, toks, reads, listOf(1, 0, 2), null, onlyKanaLatticeSpans = true))
+    }
+
+    @Test
+    fun onlyKanaLatticeSpansStillBlocksKanaToProperNoun() {
+        record()
+        // ラティス 1 位がかな（とば）の区間なら、前のとおり鳥羽を止める
+        val t = listOf(toks[2], toks[1], toks[0]); val r = listOf(reads[2], reads[1], reads[0])
+        assertEquals(listOf(0, 1, 2), SumireLmGate.avoidIntroducedProperNoun(input, t, r, listOf(1, 0, 2), null, onlyKanaLatticeSpans = true))
+        // 区切りが違っても、重なるラティスの語がかなだけなら止める
+        val t2 = listOf(listOf("とばに", "行く"), listOf("鳥羽", "に", "行く"))
+        val r2 = listOf(listOf("とばに", "いく"), listOf("とば", "に", "いく"))
+        assertEquals(listOf(0, 1), SumireLmGate.avoidIntroducedProperNoun(input, t2, r2, listOf(1, 0), null, onlyKanaLatticeSpans = true))
+    }
 }

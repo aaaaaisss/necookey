@@ -165,9 +165,19 @@ object SumireLmGate {
             }?.let { order = it }
         }
         // 歯止めの学習版を固有名詞の歯止めの後にも効かせる（既定オフ、[GuardLearn.overProperNoun]）。
+        // 条件つき（2026-12-14、[GuardLearn.pnLatticeKanjiOnly]）: 戻した 1 位が持ち込む固有名詞の区間で、ラティス 1 位が漢字を含まない
+        // （かな・ひらがな: とりま→鳥羽、ほたえな→保田）なら戻さず、固有名詞の歯止めの順のまま。
         if (!contextKept && com.kazumaproject.markdownhelperkeyboard.converter.sumirelm.GuardLearn.overProperNoun) com.kazumaproject.markdownhelperkeyboard.converter.sumirelm.GuardLearn.apply(
             pool.map { it.string }, inputs.map { it.readings }, scores, order,
-        )?.let { order = it }
+        )?.let { restored ->
+            val blocked = properNounGuard && com.kazumaproject.markdownhelperkeyboard.converter.sumirelm.GuardLearn.pnLatticeKanjiOnly && run {
+                val ctx = isContextWord ?: com.kazumaproject.markdownhelperkeyboard.converter.graph.ContextLexicon.current()?.let { lex -> { t: String -> lex.wordBonus(t) > 0 } }
+                avoidIntroducedProperNoun(input, inputs.map { it.tokens }, inputs.map { it.readings }, restored, ctx, onlyKanaLatticeSpans = true) { k ->
+                    pool[k].type == CANDIDATE_TYPE_USER_DICTIONARY || pool[k].type == CANDIDATE_TYPE_LEARNED_DICTIONARY
+                } != null
+            }
+            if (!blocked) order = restored
+        }
         // 同音異義語はひらがな優先（2026-12-13、既定オフ、[HomophoneHiragana]）: 1 位と同音の別漢字が僅差なら、その語をひらがなにした候補を 1 位に。
         com.kazumaproject.markdownhelperkeyboard.converter.sumirelm.HomophoneHiragana.apply(
             pool.map { it.string }, inputs.map { it.tokens }, inputs.map { it.readings }, scores, order,
@@ -201,6 +211,7 @@ object SumireLmGate {
         readings: List<List<String>>,
         order: List<Int>,
         isContextWord: ((String) -> Boolean)?,
+        onlyKanaLatticeSpans: Boolean = false,
         protectedAt: (Int) -> Boolean = { false },
     ): List<Int>? {
         if (order.isEmpty() || order[0] == 0) return null
@@ -215,13 +226,19 @@ object SumireLmGate {
             }
             return out
         }
-        val lattice = spans(0).toHashSet()
+        val latticeList = spans(0)
+        val lattice = latticeList.toHashSet()
+        fun latticeHasKanji(from: Int, to: Int): Boolean = latticeList.any { l ->
+            l.first < to && l.second > from && l.third.any { ch -> ch in '\u4E00'..'\u9FFF' || ch in '\u3400'..'\u4DBF' || ch == '々' }
+        }
         // 画面の名前（ScreenNames）が読める区間は許す（後段の名前の差し替えが、並べ替えの選んだ名前の表記を画面の表記に直す: 西城→西條）
         val nameSpans = com.kazumaproject.markdownhelperkeyboard.converter.graph.ScreenNames.matchesFor(input).mapTo(HashSet()) { it.start to it.end }
         fun introduces(c: Int): Boolean {
             if (c == 0 || protectedAt(c)) return false
             for (s in spans(c)) {
                 if (s.first == s.second || s in lattice || (s.first to s.second) in nameSpans) continue
+                // onlyKanaLatticeSpans: ラティス 1 位のその区間（重なる語）が漢字を含むなら持ち込みとみなさない（漢字→漢字の置き換えは許す）
+                if (onlyKanaLatticeSpans && latticeHasKanji(s.first, s.second)) continue
                 // ひらがなだけの語（えいが 等、人名の読みだけの項目）は名前の持ち込みとみなさない
                 if (s.third.all { it in '\u3041'..'\u309F' || it == 'ー' }) continue
                 if (!com.kazumaproject.markdownhelperkeyboard.converter.graph.ProperNounSpans.isProperOnly(input, s.first, s.second, s.third)) continue
