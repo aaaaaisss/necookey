@@ -186,6 +186,8 @@
     <string name="ng_word_match_mode_title">照合方式</string>
     <string name="ng_word_match_mode_partial">部分一致</string>
     <string name="ng_word_match_mode_exact">完全一致</string>
+    <string name="chip_add_word_dialog_title">辞書に登録</string>
+    <string name="chip_add_word_already_registered">この語は登録済みです。</string>
     <string name="ng_word_register_dialog_title">NG ワードを登録</string>
     <string name="candidate_action_hide_word">この単語を非表示</string>
     <string name="ng_word_empty_input_message">読みと単語を入力してください。</string>

@@ -56,6 +56,7 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.ExtractedText
 import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InputConnection
+import com.kazumaproject.markdownhelperkeyboard.user_dictionary.database.UserWord
 import android.view.inputmethod.InputContentInfo
 import android.view.inputmethod.InputMethodInfo
 import android.view.inputmethod.InputMethodManager
@@ -196,6 +197,7 @@ import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.BunsetsuA
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.BunsetsuRangeEditor
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.CANDIDATE_TYPE_CHIP_CANDIDATE
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.CANDIDATE_TYPE_CHIP_UNDO
+import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.CANDIDATE_TYPE_CHIP_ADD_WORD
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.CANDIDATE_TYPE_CHIP_FULL_ALTERNATIVE
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.ChipBarModel
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.ChipBarPresenter
@@ -1495,6 +1497,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         private const val NECOOKEY_PREDICTION_ROW_HEIGHT_DP = 44
         /** チップの再変換でエンジンに頼む候補数（リランカーの並べ替え元にもなる）。 */
         private const val CHIP_RECONVERT_N_BEST = 20
+        private const val CHIP_EXACT_WORDS_CACHE = 64
+        private const val CHIP_EXACT_WORDS_MAX = 300
         /** スペースを押したときにチップ状態ができるのを待つ上限（間に合わなければ従来のスペース変換）。 */
         private const val CHIP_SPACE_WAIT_MS = 600L
         private const val CHIP_STATE_POLL_MS = 16L
@@ -2060,9 +2064,16 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
     override fun getCurrentInputEditorInfo(): EditorInfo? =
         dictionaryEditorInfo ?: super.getCurrentInputEditorInfo()
 
-    private fun switchDictionaryInputTarget(editor: EditText?) {
+    /**
+     * [keepAppComposition] = アプリの入力欄の変換中の文字を確定せずに残す（チップの「＋辞書に登録」: 閉じたら
+     * [restoreChipBarAfterAddWord] が読み・チップを戻す）。アプリ → ポップアップへ移るときだけ効く。
+     */
+    private fun switchDictionaryInputTarget(editor: EditText?, keepAppComposition: Boolean = false) {
         if (ngWordRegistrationPopup != null && editor !in ngWordRegistrationEditors) {
             ngWordRegistrationPopup?.dismiss()
+        }
+        if (chipAddWordPopup != null && editor !in chipAddWordEditors) {
+            chipAddWordPopup?.dismiss()
         }
         val targetChanged = dictionaryInputEditor !== editor
         if (targetChanged) {
@@ -2074,7 +2085,11 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         forwardDeleteCoordinator.cancel()
         // Finish the old composition before changing targets; never transfer it to another field.
         flickInputPreviewCoordinator.cancel(restore = true)
-        finishComposingText()
+        if (keepAppComposition && dictionaryInputConnection == null && editor != null) {
+            clearComposingGate()
+        } else {
+            finishComposingText()
+        }
         candidateRequestTracker.invalidate()
         candidateRefreshCoordinator.invalidate()
         defaultInputFinalizeJob?.cancel()
@@ -14629,7 +14644,10 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             )
             chipBarEditorLeftContext = source?.editorLeftContext.orEmpty()
             val engine = ChipConverter { reading, context -> chipEngineConvert(reading, context) }
-            val model = ChipBarModel(MemoChipConverter(SeededChipConverter(whole, engine)))
+            val model = ChipBarModel(
+                MemoChipConverter(SeededChipConverter(whole, engine)),
+                exactWords = ::chipExactWords,
+            )
             val fresh = model.initial(insertString)
             val carried = previous?.let { model.carryOver(it, fresh, reconvert = false) }
             val state = carried ?: fresh
@@ -14645,7 +14663,9 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         }
         val state = chipBarState ?: return bar.predictions
         val row = chipBarLowerRow ?: return bar.predictions
-        return ChipBarPresenter.lowerRow(state, row, bar.predictions, undo = chipBarUndoAvailable(state))
+        return ChipBarPresenter.lowerRow(
+            state, row, bar.predictions, undo = chipBarUndoAvailable(state), addWord = chipAddWordAvailable(),
+        )
     }
 
     /**
@@ -14694,6 +14714,233 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         } catch (e: Exception) {
             Timber.w(e, "chip reconversion failed: %s", reading)
             ChipConversion.unconverted(reading)
+        }
+    }
+
+    /** 読み → (ユーザー辞書・学習の版, 辞書の語)。チップの読みの完全一致の辞書引き（[chipExactWords]）のキャッシュ。 */
+    private val chipExactWordsCache = object : LinkedHashMap<String, Pair<Long, List<String>>>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Long, List<String>>>?): Boolean =
+            size > CHIP_EXACT_WORDS_CACHE
+    }
+
+    private fun chipExactWordsRevision(): Long =
+        userDictionaryRepository.conversionRevision * 31 + (learnRepository.conversionRevision)
+
+    /**
+     * チップの読みとちょうど同じ読みの辞書の語（システム辞書・補い・ユーザー辞書・学習、単語コスト順。docs/CHIP_BAR.md
+     * 「2026-12-14 辞書の全部・＋辞書に登録」）。裏のスレッド（チップ操作）で引く。メインスレッドからはキャッシュだけ（無ければ空）。
+     */
+    private fun chipExactWords(reading: String): List<String> {
+        if (reading.isEmpty() || currentInputType in passwordTypes) return emptyList()
+        val revision = chipExactWordsRevision()
+        synchronized(chipExactWordsCache) {
+            chipExactWordsCache[reading]?.takeIf { it.first == revision }?.let { return it.second }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) return emptyList()
+        val session = kanaKanjiConversionSession ?: return emptyList()
+        val request = lastKanaKanjiQueryRequest?.copy(input = reading) ?: return emptyList()
+        val words = try {
+            runBlocking { session.exactReadingSurfaces(request) }.map { it.first }.take(CHIP_EXACT_WORDS_MAX)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Timber.w(e, "chip exact-reading lookup failed: %s", reading)
+            return emptyList()
+        }
+        synchronized(chipExactWordsCache) { chipExactWordsCache[reading] = revision to words }
+        return words
+    }
+
+    private fun chipAddWordAvailable(): Boolean =
+        dictionaryInputEditor == null && currentInputType !in passwordTypes
+
+    private var chipAddWordPopup: PopupWindow? = null
+    private var chipAddWordEditors: Set<EditText> = emptySet()
+
+    /** 「＋辞書に登録」を開く前の入力中の状態（閉じたらアプリの入力欄にそのまま戻す）。 */
+    private class ChipAddWordSnapshot(
+        val input: String,
+        val state: ChipBarState,
+        val model: ChipBarModel,
+        val source: ChipBarSource?,
+        val editorLeftContext: String,
+        val predictions: List<Candidate>,
+        val connection: InputConnection,
+        val chipReading: String,
+    )
+
+    private var chipAddWordSnapshot: ChipAddWordSnapshot? = null
+
+    /**
+     * 選択チップの下段の先頭「＋辞書に登録」: 読み（チップの読み、変えられる）と単語（空・入力先）のポップアップ。
+     * NG ワード登録と同じ作り（[ImeLocalTextInputEditText] に IME 自身の入力を向ける [switchDictionaryInputTarget]）。
+     * ただしアプリ側の変換中の文字は確定せずに残し、閉じたら読み・チップ・選択を戻す。保存したらユーザー辞書に足して
+     * チップの候補を引き直し、読みがチップと同じならその語をチップに選ぶ。
+     */
+    private fun showChipAddWordPopup(chipReading: String) {
+        val input = inputString.value
+        val state = chipBarState ?: return
+        val model = chipBarModel ?: return
+        if (input.isEmpty() || state.reading != input || stringInTail.get().isNotEmpty() ||
+            dictionaryInputEditor != null || chipReading.isEmpty()
+        ) return
+        val appConnection = super.getCurrentInputConnection() ?: return
+        val request = beginKeyboardPopupRequest() ?: return
+        val mainView = request.mainView
+        val anchor = resolveShowListPopupAnchor(mainView) ?: return
+        val popupView = LayoutInflater.from(mainView.root.context).inflate(
+            R.layout.popup_chip_add_word, mainView.root, false,
+        )
+        val yomi = popupView.findViewById<ImeLocalTextInputEditText>(R.id.edit_text_chip_add_word_yomi)
+        val tango = popupView.findViewById<ImeLocalTextInputEditText>(R.id.edit_text_chip_add_word_tango)
+        yomi.setText(chipReading)
+        val editors = setOf<EditText>(yomi, tango)
+        for (editor in listOf(yomi, tango)) {
+            editor.showSoftInputOnFocus = false
+            editor.onSelectionChangedListener = ::onDictionaryEditorSelectionChanged
+            editor.setOnTouchListener { _, event ->
+                if (event.actionMasked == MotionEvent.ACTION_DOWN && editor in chipAddWordEditors &&
+                    chipAddWordPopup?.isShowing == true && dictionaryInputEditor !== editor) {
+                    switchDictionaryInputTarget(editor)
+                }
+                false
+            }
+            editor.onFocusChangeListener = View.OnFocusChangeListener { _, focused ->
+                if (focused && editor in chipAddWordEditors && chipAddWordPopup?.isShowing == true &&
+                    dictionaryInputEditor !== editor) switchDictionaryInputTarget(editor)
+            }
+        }
+        val available = Rect().also(anchor::getWindowVisibleDisplayFrame)
+        val keyboardLocation = IntArray(2)
+        (requireActiveKeyboardSurface()?.rootView ?: mainView.root).getLocationOnScreen(keyboardLocation)
+        available.bottom = minOf(available.bottom, keyboardLocation[1])
+        val margin = (12 * resources.displayMetrics.density).toInt()
+        available.inset(margin, margin)
+        if (available.width() <= 0 || available.height() < margin * 4) {
+            showToastMessage(getString(R.string.ime_popup_unavailable))
+            return
+        }
+        val formWidth = minOf((320 * resources.displayMetrics.density).toInt(), available.width())
+        popupView.measure(
+            View.MeasureSpec.makeMeasureSpec(formWidth, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(available.height(), View.MeasureSpec.AT_MOST),
+        )
+        val popup = PopupWindow(popupView, formWidth, popupView.measuredHeight, false).apply {
+            setBackgroundDrawable(popupView.background)
+            isOutsideTouchable = false
+            inputMethodMode = PopupWindow.INPUT_METHOD_NEEDED
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) setIsLaidOutInScreen(true)
+        }
+        chipAddWordPopup = popup
+        chipAddWordEditors = editors
+        var saved: Pair<String, String>? = null
+        popupView.findViewById<View>(R.id.button_chip_add_word_cancel).setOnClickListener { popup.dismiss() }
+        popupView.findViewById<View>(R.id.button_chip_add_word_save).setOnClickListener {
+            if (chipAddWordPopup !== popup) return@setOnClickListener
+            finishComposingText() // ポップアップの欄の変換中の文字を確定（入力先はポップアップ）
+            val reading = yomi.text.toString().trim()
+            val word = tango.text.toString().trim()
+            if (reading.isEmpty() || word.isEmpty()) {
+                showToastMessage(getString(R.string.enter_word_and_yomi_string))
+                return@setOnClickListener
+            }
+            saved = reading to word
+            popup.dismiss()
+        }
+        var x = available.left + (available.width() - formWidth) / 2
+        var y = available.top + (available.height() - popupView.measuredHeight) / 2
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            val screen = IntArray(2).also(anchor::getLocationOnScreen)
+            val inWindow = IntArray(2).also(anchor::getLocationInWindow)
+            x -= screen[0] - inWindow[0]
+            y -= screen[1] - inWindow[1]
+        }
+        val shown = showKeyboardSelectionPopup(
+            popup, anchor, Gravity.TOP or Gravity.LEFT, y, "chip add word", x = x,
+            onDismiss = {
+                if (chipAddWordPopup === popup) {
+                    chipAddWordPopup = null
+                    chipAddWordEditors = emptySet()
+                    if (dictionaryInputEditor in editors) switchDictionaryInputTarget(null)
+                    chipAddWordSnapshot?.let { snap ->
+                        chipAddWordSnapshot = null
+                        restoreChipBarAfterAddWord(snap, saved)
+                    }
+                }
+            },
+        )
+        if (shown) {
+            chipAddWordSnapshot = ChipAddWordSnapshot(
+                input = input,
+                state = state,
+                model = model,
+                source = chipBarSource,
+                editorLeftContext = chipBarEditorLeftContext,
+                predictions = chipBarPredictions,
+                connection = appConnection,
+                chipReading = chipReading,
+            )
+            tango.requestFocus()
+            switchDictionaryInputTarget(tango, keepAppComposition = true)
+        } else {
+            showToastMessage(getString(R.string.ime_popup_unavailable))
+        }
+    }
+
+    /**
+     * Main. 「＋辞書に登録」を閉じた後: 入力先がアプリに戻っていれば、開く前の読み・チップ・選択を戻して入力欄に描き直す。
+     * [saved] = (読み, 単語) ならユーザー辞書に足し（既にあれば足さない）、チップの候補を引き直す（読みがチップと同じなら
+     * その語をチップに選ぶ）。アプリが替わった・キーボードが閉じたなら戻さず、残っていた変換中の文字を確定するだけ。
+     */
+    private fun restoreChipBarAfterAddWord(snap: ChipAddWordSnapshot, saved: Pair<String, String>?) {
+        val connection = super.getCurrentInputConnection()
+        val restorable = dictionaryInputConnection == null && connection === snap.connection && isInputViewShown &&
+            inputString.value.isEmpty() && stringInTail.get().isEmpty()
+        if (!restorable) {
+            snap.connection.finishComposingText()
+            saved?.let { (reading, word) -> ioScope.launch { addChipUserWord(reading, word) } }
+            return
+        }
+        chipBarSource = snap.source
+        chipBarEditorLeftContext = snap.editorLeftContext
+        chipBarPredictions = snap.predictions
+        chipBarModel = snap.model
+        chipBarState = snap.state
+        chipBarUndo = null
+        chipBarCarryFrom = null
+        chipBarLowerRow = null
+        _inputString.update { snap.input }
+        applyChipComposingText(snap.state)
+        scope.launch {
+            val word = saved?.let { (reading, w) ->
+                withContext(Dispatchers.IO) { addChipUserWord(reading, w) }
+                w.takeIf { reading == snap.chipReading }
+            }
+            if (inputString.value != snap.input) return@launch
+            // 候補を引き直す（辞書引きのキャッシュは版で外れる）。同じ読みで登録したらその語をチップに選ぶ
+            runChipBarOp(recordUndo = false) { m, s ->
+                // pickCandidate は設定で選択を進めることがあるので、登録したチップの選択のまま
+                val picked = if (word != null) m.pickCandidate(s, word)?.copy(selected = s.selected) else null
+                picked ?: s
+            }
+        }
+    }
+
+    /** ユーザー辞書に 1 語足す（設定の単語登録と同じ既定: 名詞・4000）。既にあれば足さない。IO スレッド。 */
+    private suspend fun addChipUserWord(reading: String, word: String) {
+        try {
+            if (userDictionaryRepository.searchByReadingExactMatchSuspend(reading).any { it.word == word }) {
+                showToastMessage(getString(R.string.chip_add_word_already_registered))
+                return
+            }
+            val posList = resources.getStringArray(com.kazumaproject.core.R.array.parts_of_speech).toList()
+            val posIndex = posList.indexOf("名詞").takeIf { it != -1 } ?: 0
+            userDictionaryRepository.insert(UserWord(word = word, reading = reading, posIndex = posIndex, posScore = 4000))
+            showToastMessage("「$word${getString(R.string.is_registered_string)}")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Timber.w(e, "chip add word failed")
         }
     }
 
@@ -14839,7 +15086,9 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         chipBarLowerRow = row
         necookeyPredictionRowInput = input
         necookeyPredictionRowCandidates =
-            ChipBarPresenter.lowerRow(state, row, chipBarPredictions, undo = chipBarUndoAvailable(state))
+            ChipBarPresenter.lowerRow(
+                state, row, chipBarPredictions, undo = chipBarUndoAvailable(state), addWord = chipAddWordAvailable(),
+            )
         applyChipComposingText(state)
         syncNecookeyPredictionRow(candidatesShown = true)
     }
@@ -14850,6 +15099,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             CANDIDATE_TYPE_CHIP_CANDIDATE -> runChipBarOp { m, s -> m.pickCandidate(s, candidate.string) }
             CANDIDATE_TYPE_CHIP_FULL_ALTERNATIVE -> runChipBarOp { m, s -> m.pickFullAlternative(s, candidate.string) }
             // 区切りの変更を戻す（docs/CHIP_BAR.md「2026-11-07 端のハンドル・戻す」）
+            // ＋辞書に登録（2026-12-14）
+            CANDIDATE_TYPE_CHIP_ADD_WORD -> showChipAddWordPopup(candidate.yomi.orEmpty())
             CANDIDATE_TYPE_CHIP_UNDO -> runChipBarOp(recordUndo = false) { _, s ->
                 chipBarUndo?.takeIf { it.first === s }?.second
             }

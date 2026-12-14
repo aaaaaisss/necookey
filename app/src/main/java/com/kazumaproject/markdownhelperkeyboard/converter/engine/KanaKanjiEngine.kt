@@ -2373,6 +2373,70 @@ class KanaKanjiEngine {
         enablePrediction = enablePrediction,
     )
 
+    /**
+     * 読み [input] 全体にちょうど当たる辞書の語（システム辞書・補い・ユーザー辞書・学習・数詞など、ラティスの 0..input.length の
+     * ノード）の表記を単語コストの安い順に（重複なし）。N-best・候補プールの上限や経路コストで落ちた語もそのまま返す。
+     * 文節チップの候補の後ろに足す用（docs/CHIP_BAR.md「2026-12-14 辞書の全部」）。並べ替え・変換結果は変えない。
+     */
+    suspend fun exactReadingSurfaces(
+        input: String,
+        userDictionaryRepository: UserDictionaryRepository?,
+        learnRepository: LearnRepository?,
+        beamWidth: Int = 20,
+    ): List<Pair<String, Int>> {
+        if (input.isEmpty()) return emptyList()
+        val graph = graphBuilder.constructGraph(
+            input,
+            systemYomiTrie,
+            systemTangoTrie,
+            systemTokenArray,
+            succinctBitVectorLBSYomi = systemSuccinctBitVectorLBSYomi,
+            succinctBitVectorIsLeafYomi = systemSuccinctBitVectorIsLeafYomi,
+            succinctBitVectorTokenArray = systemSuccinctBitVectorTokenArray,
+            succinctBitVectorTangoLBS = systemSuccinctBitVectorTangoLBS,
+            userDictionaryRepository = userDictionaryRepository,
+            learnRepository = learnRepository,
+            wikiYomiTrie = wikiYomiTrie,
+            wikiTangoTrie = wikiTangoTrie,
+            wikiTokenArray = wikiTokenArray,
+            succinctBitVectorLBSWikiYomi = wikiSuccinctBitVectorLBSYomi,
+            succinctBitVectorWikiTangoLBS = wikiSuccinctBitVectorLBSTango,
+            succinctBitVectorWikiTokenArray = wikiSuccinctBitVectorTokenArray,
+            succinctBitVectorIsLeafWikiYomi = wikiSuccinctBitVectorIsLeaf,
+            webYomiTrie = webYomiTrie,
+            webTangoTrie = webTangoTrie,
+            webTokenArray = webTokenArray,
+            succinctBitVectorLBSwebYomi = webSuccinctBitVectorLBSYomi,
+            succinctBitVectorwebTangoLBS = webSuccinctBitVectorLBSTango,
+            succinctBitVectorwebTokenArray = webSuccinctBitVectorTokenArray,
+            succinctBitVectorIsLeafwebYomi = webSuccinctBitVectorIsLeaf,
+            personYomiTrie = personYomiTrie,
+            personTangoTrie = personTangoTrie,
+            personTokenArray = personTokenArray,
+            succinctBitVectorLBSpersonYomi = personSuccinctBitVectorLBSYomi,
+            succinctBitVectorpersonTangoLBS = personSuccinctBitVectorLBSTango,
+            succinctBitVectorpersonTokenArray = personSuccinctBitVectorTokenArray,
+            succinctBitVectorIsLeafpersonYomi = personSuccinctBitVectorIsLeaf,
+            neologdYomiTrie = neologdYomiTrie,
+            neologdTangoTrie = neologdTangoTrie,
+            neologdTokenArray = neologdTokenArray,
+            succinctBitVectorLBSneologdYomi = neologdSuccinctBitVectorLBSYomi,
+            succinctBitVectorneologdTangoLBS = neologdSuccinctBitVectorLBSTango,
+            succinctBitVectorneologdTokenArray = neologdSuccinctBitVectorTokenArray,
+            succinctBitVectorIsLeafneologdYomi = neologdSuccinctBitVectorIsLeaf,
+            graphNodeDedupMode = graphNodeDedupModeForCurrentDictionary(),
+            mozcNodeAttributeTable = mozcNodeAttributeTableForCurrentDictionary(),
+            beamWidth = beamWidth,
+        )
+        val best = LinkedHashMap<String, Int>()
+        for (node in graph[input.length].orEmpty()) {
+            if (node.sPos != 0 || node.len.toInt() != input.length || node.tango.isEmpty()) continue
+            val prev = best[node.tango]
+            if (prev == null || node.score < prev) best[node.tango] = node.score
+        }
+        return best.entries.sortedBy { it.value }.map { it.key to it.value }
+    }
+
     fun getCandidatesEnglishKana(
         input: String,
         predictionConfig: PredictionConfig = PredictionConfig(),

@@ -130,6 +130,17 @@ class KanaKanjiConversionSession(
             ).asQueryResult(segmentCollector)
         }
 
+    /** 読み全体にちょうど当たる辞書の語（表記, 単語コスト）。文節チップの候補の後ろに足す用。 */
+    suspend fun exactReadingSurfaces(request: KanaKanjiQueryRequest): List<Pair<String, Int>> =
+        mutex.withLock {
+            engine.exactReadingSurfaces(
+                input = request.input,
+                userDictionaryRepository = request.userDictionaryRepository,
+                learnRepository = request.learnRepository,
+                beamWidth = request.beamWidth,
+            )
+        }
+
     private suspend fun queryConversion(request: KanaKanjiQueryRequest): KanaKanjiQueryResult {
         val segmentCollector = request.newCandidateSegmentCollector()
         return engine.getCandidatesWithoutPredictionWithBunsetsu(
