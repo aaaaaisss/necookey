@@ -51,6 +51,7 @@ extern "C" __attribute__((visibility("default"))) void* s9_open(const char* lex,
     if (!h->e) { unmap(h->lex); unmap(h->model); delete h; return nullptr; }
     kkc_set_threads(h->e, threads > 0 ? threads : 2);
     kkc_set_typo(h->e, 0, 0.0f);   // 打ち間違いの直しは切る（necookey では入力をそのまま変換。kkc_open は既定でオン）
+    kkc_set_latin(h->e, 0);     // 英語への変換（ローマ字で打った英単語）は切る (2026-12-16 user)
     kkc_set_suggest(h->e, 1);   // typo fixes / dates / addresses go to kkc_last_suggest, not into the candidates
     return h;
 }
