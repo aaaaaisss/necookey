@@ -100,10 +100,6 @@ object LatticeLmCost {
     @JvmStatic
     fun probeLmWord(node: Node): String = lmWord(node)
 
-    /** ラティス LM 表がその語（[lmWord]）を知っているか。表が無ければ null（[LatticeRules]）。 */
-    @JvmStatic
-    fun knownWord(node: Node): Boolean? = table?.isKnown(lmWord(node))
-
     /** 直前の語として引く語。方言の活用語尾の合成ノードは語尾の標準形の末尾（せんと → と）、ほかは [lmWord]。 */
     private fun lmContextWord(node: Node): String =
         if ((node.mozcAttributes and MozcNodeAttributes.DIALECT_INFLECTION) != 0) DialectInflectionNodes.lmTail(node.tango) ?: lmWord(node) else lmWord(node)
