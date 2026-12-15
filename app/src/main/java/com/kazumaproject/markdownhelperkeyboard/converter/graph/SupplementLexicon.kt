@@ -129,7 +129,7 @@ internal object SupplementLexicon {
 
     /**
      * 2026-12-15 ネット語（nk-dia/h1215/combo の big 大きい誤り「S」行と pairs の同じ語）。big・pairs・小 12 セット・regress_*・歯止めで
-     * 直りがあり崩れ 0 の語だけ残す（nk-dia/h1215/S9MARK_APP.md。big pain 3125→2952・pairs 2454→2349、崩れ 0、小 12・regress_*・
+     * 直りがあり崩れ 0 の語だけ残す（nk-dia/h1215/S9MARK_APP.md。big pain 3125→2956・pairs 2454→2349（最終の 9 語で実測）、崩れ 0、小 12・regress_*・
      * 歯止め不変）。直りの無かった ネキ・着エロ・ンゴ・陽キャ は外した。[slang1215] = false で入れない。
      */
     val ENTRIES_SLANG_1215: List<Entry> = listOf(
