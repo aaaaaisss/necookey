@@ -1000,6 +1000,12 @@ class FindPath(
         private val bosNodes: List<Node> = listOf(BOS)
         private const val MAX_BUNSETSU_SPLIT_PATTERNS = 4
 
+        /** 文節チップ: 元の区切り規則に戻す（NK_CHIP_V0=1）。 */
+        @Volatile
+        @JvmStatic
+        var chipV0: Boolean = System.getenv("NK_CHIP_V0") == "1"
+        private val CHIP_PUNCT = Regex("[、。，．！？!?…・「」『』（）()\\[\\]〜~ー―\\s,.:;：；]+")
+
         /** 算用数字の候補を漢数字の同じ候補より前に出すときの、許すスコア差の上限。 */
         private const val ARABIC_PREFERENCE_MAX_GAP = 6000
         private const val DIGIT_OUTPUT_PENALTY = 2000
@@ -1019,7 +1025,7 @@ class FindPath(
         fun probeEdgeCost(prev: Node, node: Node, connectionMatrix: ConnectionMatrix.CostTable): Int =
             if (LearnedCost.table != null) LearnedCost.edgeCost(prev, node, connectionMatrix) else
             ParticleDropConnection.cost(prev, node, connectionMatrix, connectionMatrix.cost(prev.r.toInt(), node.l.toInt())) +
-                PosPairPenalty.cost(prev, node) + ContextRules.cost(prev, node) + LatticeLmCost.correction(prev, node)
+                PosPairPenalty.cost(prev, node) + ContextRules.cost(prev, node) + LatticeLmCost.correction(prev, node) + LatticeRules.cost(prev, node)
 
         @JvmStatic
         fun probeBos(): Node = bosNodes[0]
@@ -1485,7 +1491,8 @@ class FindPath(
         return ParticleDropConnection.cost(prev, node, connectionMatrix, connectionMatrix.cost(prev.r.toInt(), node.l.toInt())) +
             PosPairPenalty.cost(prev, node) +
             ContextRules.cost(prev, node) +
-            LatticeLmCost.correction(prev, node) // 案2（表が null なら 0）
+            LatticeLmCost.correction(prev, node) + // 案2（表が null なら 0）
+            LatticeRules.cost(prev, node)
     }
 
     private fun getStringFromNode(node: Node): String {
@@ -2362,7 +2369,7 @@ class FindPath(
         val splitPathId = if (
             currentNode.tango != "EOS" &&
             currentNode.sPos > 0 &&
-            isIndependentWord(currentNode.l)
+            isChipBoundary(previousNode, currentNode)
         ) {
             scratch.prependSplitPosition(currentNode.sPos, element.outputPathId)
         } else {
@@ -2533,6 +2540,7 @@ class FindPath(
     ): List<Int> {
         val positions = mutableListOf<Int>()
         var currentPosition = 0
+        var prevNode: Node? = null
 
         var current: PathQueueElement? = path
         while (current != null) {
@@ -2542,12 +2550,13 @@ class FindPath(
                     // Mozc's boundary table constrains conversion paths; it does not represent
                     // the split points used by the IME's sequential bunsetsu conversion UI.
                     // Keep display splitting on the original POS-based rule.
-                    val isBoundary = isIndependentWord(node.l)
+                    val isBoundary = isChipBoundary(prevNode, node)
                     if (isBoundary) {
                         positions.add(currentPosition)
                     }
                 }
                 currentPosition += node.len.toInt()
+                prevNode = node
             }
             current = current.next
         }
@@ -2562,18 +2571,33 @@ class FindPath(
         var currentPosition = 0
         var tempNode = bosNode.next
 
+        var prevNode: Node? = null
         while (tempNode != null && tempNode.tango != "EOS") {
             if (currentPosition > 0) {
-                val isBoundary = isIndependentWord(tempNode.l)
+                val isBoundary = isChipBoundary(prevNode, tempNode)
                 if (isBoundary) {
                     positions.add(currentPosition)
                 }
             }
             currentPosition += tempNode.len.toInt()
+            prevNode = tempNode
             tempNode = tempNode.next
         }
 
         return positions
+    }
+
+    /**
+     * 文節チップの区切り（表示だけ。変換結果は変わらない）。2026-12-15（h1215 audit/b4 の V1、ok 行のチップ＝文節 28%→43%）:
+     * サ変名詞（1841）も自立語。句読点・記号は左のチップに付ける。接頭詞（2596..2642）の次の語は接頭詞と同じチップ。
+     * NK_CHIP_V0=1 で元の規則（[isIndependentWord] だけ）。
+     */
+    private fun isChipBoundary(prev: Node?, node: Node): Boolean {
+        if (chipV0) return isIndependentWord(node.l)
+        if (!isIndependentWord(node.l) && node.l.toInt() != 1841) return false
+        if (CHIP_PUNCT.matches(node.tango)) return false
+        if (prev != null && prev.l.toInt() in 2596..2642) return false
+        return true
     }
 
     private fun isIndependentWord(id: Short): Boolean {

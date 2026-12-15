@@ -133,6 +133,8 @@ class SumireNbestDumpTest {
         ScreenNames.enabled = System.getenv("NK_NAMES") == "1"
         ScreenNames.clearRecent()
         val outNames = if (ScreenNames.enabled) File("$outPath.names").bufferedWriter() else null
+        // 文節チップの区切り（最終 1 位の分割位置、表示だけ。2026-12-15）: id, 表記, 位置（カンマ区切り）
+        val outChips = File("$outPath.chips").bufferedWriter()
         // NK_SCREEN_FIXED: 画面の列が空の行にも、この文を画面の文として入れる（名前だらけの画面で既存セットが壊れないかの確認）
         val fixedScreen = System.getenv("NK_SCREEN_FIXED").orEmpty()
         // NK_FEAT=1: 並べ替えの特徴量（プール先頭＝ラティス 1 位と並べ替え後の上位 5）を .feat に（歯止め・手がかり表の評価用）
@@ -228,7 +230,9 @@ class SumireNbestDumpTest {
             // 1) 実機上段（CONVERSION, n=8）
             val segDev = LinkedHashMap<String, List<CandidateConversionSegment>>()
             var devTop: Candidate? = null
+            var devRes: BunsetsuCandidateResult? = null
             if (!trainMode) call(id, reading) { e -> dc.conversion(e, reading, deviceN, segDev) }?.let { res ->
+                devRes = res
                 val promoted = ExactInputCandidatePromotionPolicy.promote(input = reading, candidates = res.candidates)
                 devTop = promoted.firstOrNull { it.length.toInt() == reading.length }
                 write(outDev, id, reading, promoted, segDev, deviceN)
@@ -253,6 +257,11 @@ class SumireNbestDumpTest {
                     screenPair(ctxLex, fin, finSegs, poolRes.candidates, segPool, reading)?.let { fin = it.string; note = "scr:" + it.replaced.joinToString(" ") { r -> "${r.from}/${r.to}" } }
                     outHy.write(listOf(id, fin, note).joinToString("\t")); outHy.newLine()
                 }
+            }
+            if (!trainMode) {
+                val t = clsTop?.string ?: devTop?.string
+                val pos = t?.let { poolRes?.splitPatternByCandidateString?.get(it) ?: devRes?.splitPatternByCandidateString?.get(it) }
+                outChips.write(listOf(id, t.orEmpty(), pos?.joinToString(",") ?: "-").joinToString("\t")); outChips.newLine()
             }
             // 3b) 並べ替えをしない長い読み（33 字以上）: 古典の 1 位（実機上段の先頭）のまま同音の対の段だけ（実機と同じ）
             if (outHy != null && poolRes != null && reading.length > NecookeyCandidateBarConfig.DEFAULT.maxRerankInputLength) {
@@ -305,7 +314,7 @@ class SumireNbestDumpTest {
                 println("dumped $n in ${(System.nanoTime() - t0) / 1_000_000_000}s")
             }
         }
-        listOfNotNull(outDev, outPool, outLegacy, outRr, outHy, outFeat, outPsc, outNames).forEach { it.close() }
+        listOfNotNull(outDev, outPool, outLegacy, outRr, outHy, outFeat, outPsc, outNames, outChips).forEach { it.close() }
         outAll?.close()
         ScreenNames.enabled = ScreenNames.DEFAULT_ON
         SumireLmGate.debugSink = null
