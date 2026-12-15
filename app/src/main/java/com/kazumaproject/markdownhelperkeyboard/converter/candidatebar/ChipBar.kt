@@ -102,7 +102,14 @@ class MemoChipConverter(private val base: ChipConverter) : ChipConverter {
 }
 
 /** 上段の 1 チップ。オフセットは入力全体の読みの位置。 */
-data class Chip(val start: Int, val end: Int, val output: String, val origin: Origin = Origin.BUNSETSU) {
+data class Chip(
+    val start: Int,
+    val end: Int,
+    val output: String,
+    val origin: Origin = Origin.BUNSETSU,
+    /** AI の印を受け入れたチップの、受け入れる前の表記（候補の 2 番目に置く。1 タップで戻せる）。 */
+    val before: String? = null,
+) {
     /** BUNSETSU = 1 位経路の文節、WORD_SPLIT = 長い文節を割った片、RESIZED = 境界操作（切る・くっつける・ずらす）で再変換、PICKED = 候補を選んだ。 */
     enum class Origin { BUNSETSU, WORD_SPLIT, RESIZED, PICKED }
 
@@ -157,6 +164,8 @@ data class ChipBarState(
     val remembered: Map<Pair<Int, Int>, Chip> = emptyMap(),
     /** 長押しでかな 1 文字ずつに展開しているチップ。-1 = なし。 */
     val expanded: Int = -1,
+    /** AI（S9）の印（[AiMarks]）。打つ手が止まったときに裏で付く。表記・確定は変えない。 */
+    val aiMarks: List<AiMark> = emptyList(),
 ) {
     val text: String get() = chips.joinToString("") { it.output }
     val boundaries: List<Int> get() = listOf(0) + chips.map { it.end }
@@ -215,7 +224,9 @@ class ChipBarModel(
         val chipReading = state.reading.substring(chip.start, chip.end)
         val conv = converter.convert(chipReading, leftContext(state.reading, state.chips, i))
         val classical = classicalSurface(state, chip)
-        val candidates = (listOf(chip.output) + listOfNotNull(classical) + conv.paths.map { it.output })
+        // AI の印のチップ: S9 の表記を 1 番目に（今の表記は 2 番目）。受け入れた後は受け入れる前の表記を 2 番目に。
+        val ai = AiMarks.chipSurface(state, chip)
+        val candidates = (listOfNotNull(ai) + chip.output + listOfNotNull(chip.before, classical) + conv.paths.map { it.output })
             .distinct().take(config.maxCandidates + 1)
         val kana = listOf(chipReading, toKatakana(chipReading)).distinct().filter { it !in candidates }
         // 文全体の N-best 経路で、このチップと同じ範囲になった表記（区切りは変えない）
@@ -249,6 +260,21 @@ class ChipBarModel(
         if (inside.isEmpty() || inside.first().start + offset != chip.start || inside.last().end + offset != chip.end) return null
         if (inside.zipWithNext().any { (a, b) -> a.end != b.start }) return null
         return inside.joinToString("") { it.output }
+    }
+
+    /** チップ [index] に AI の印があるか（[aiAccept] でき、表示に印を付ける）。 */
+    fun hasAiMark(state: ChipBarState, index: Int): Boolean =
+        state.chips.getOrNull(index)?.let { AiMarks.chipSurface(state, it) } != null
+
+    /**
+     * 印のチップのタップ: S9 の表記を受け入れてそのチップを選ぶ（候補の 2 番目に受け入れる前の表記）。印が無ければ null。
+     */
+    fun aiAccept(state: ChipBarState, index: Int): ChipBarState? {
+        val chip = state.chips.getOrNull(index) ?: return null
+        val ai = AiMarks.chipSurface(state, chip) ?: return null
+        val chips = state.chips.toMutableList()
+        chips[index] = chip.copy(output = ai, origin = Chip.Origin.PICKED, before = chip.output)
+        return state.copy(chips = chips, selected = index, expanded = -1)
     }
 
     /** チップのタップ = 選択 / 選択解除（展開は閉じる）。 */

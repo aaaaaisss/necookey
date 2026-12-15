@@ -202,6 +202,9 @@ import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.CANDIDATE
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.ChipBarModel
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.ChipBarPresenter
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.ChipBarState
+import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.AiMarks
+import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.ChipWord
+import com.kazumaproject.markdownhelperkeyboard.s9.S9Engine
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.ChipSegmentation
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.LearnedChipSplit
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.ChipContext
@@ -1502,6 +1505,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         /** スペースを押したときにチップ状態ができるのを待つ上限（間に合わなければ従来のスペース変換）。 */
         private const val CHIP_SPACE_WAIT_MS = 600L
         private const val CHIP_STATE_POLL_MS = 16L
+        /** AI の印: 打つ手がこれだけ止まったら S9 を走らせる（2026-12-15）。 */
+        private const val S9_MARK_PAUSE_MS = 150L
         /** チップ確定の学習で使う候補スコア（文節セッションの既定と同じ）。 */
         private const val CHIP_LEARNING_CANDIDATE_SCORE = 3000
         /** 打ち直しで書く新しい表記の候補スコア（候補順 1 扱い）。 */
@@ -2931,6 +2936,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
     }
 
     override fun onWindowHidden() {
+        cancelS9Marks()
+        S9Engine.release()
         dismissKeyboardSelectionPopups()
         imeSwitchPopupWindow?.dismiss()
         flickInputPreviewCoordinator.cancel(restore = true)
@@ -14663,6 +14670,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         }
         val state = chipBarState ?: return bar.predictions
         val row = chipBarLowerRow ?: return bar.predictions
+        if (!keep) scheduleS9Marks(insertString, bar.primary)
         return ChipBarPresenter.lowerRow(
             state, row, bar.predictions, undo = chipBarUndoAvailable(state), addWord = chipAddWordAvailable(),
         )
@@ -14945,7 +14953,10 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
     }
 
     private val chipStripListener = object : ChipStripView.Listener {
-        override fun onChipTap(index: Int) = runChipBarOp { m, s -> m.tap(s, index) }
+        // AI の印のチップ（選んでいないとき）のタップ = S9 の表記を受け入れて選ぶ（2026-12-15）。それ以外は選択 / 選択解除。
+        override fun onChipTap(index: Int) = runChipBarOp { m, s ->
+            if (s.selected != index && s.expanded < 0) m.aiAccept(s, index) ?: m.tap(s, index) else m.tap(s, index)
+        }
         // チップの間のタップ = くっつけて再変換・選択（docs/CHIP_BAR.md「2026-11-04 くっつけるの復活」）
         override fun onJoin(index: Int) = runChipBarOp { m, s -> m.join(s, index) }
         override fun onConfirm() = confirmChipBar()
@@ -15079,6 +15090,76 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
     }
 
     private fun chipBarUndoAvailable(state: ChipBarState): Boolean = chipBarUndo?.first === state
+
+    // ---- AI（S9）の印（2026-12-15、converter/candidatebar/AiMarks.kt・nk-dia/h1215/S9MARK_APP.md） ----
+
+    private var s9MarkJob: Job? = null
+
+    private fun cancelS9Marks() {
+        s9MarkJob?.cancel()
+        s9MarkJob = null
+    }
+
+    /**
+     * Main. 打つ手が [S9_MARK_PAUSE_MS] 止まったら裏で S9 の 1 位を出し、古典の 1 位と違う範囲に印を付ける（表記・確定は変えない）。
+     * 次の打鍵（読みが変わる）で取り消す。かな [AiMarks.MIN_READING_KANA] 字未満・かな以外の混じる読み・パスワード欄・設定オフ・
+     * 学習やユーザー辞書が 1 位の文は走らせない。同じ読み・文脈は 1 回だけ S9 を走らせる（キャッシュ）。
+     */
+    private fun scheduleS9Marks(input: String, primary: Candidate?) {
+        cancelS9Marks()
+        if (!isChipBarMode() || currentInputType in passwordTypes) return
+        if (!S9Engine.marksEnabled(applicationContext)) return
+        if (S9Engine.kanaCount(input) < AiMarks.MIN_READING_KANA || !S9Engine.acceptsReading(input)) return
+        if (primary != null && (primary.type == CANDIDATE_TYPE_LEARNED_DICTIONARY || primary.type == CANDIDATE_TYPE_USER_DICTIONARY)) return
+        val state = chipBarState?.takeIf { it.reading == input } ?: return
+        val path = state.whole.primary ?: return
+        val left = chipBarEditorLeftContext
+        s9MarkJob = scope.launch {
+            delay(S9_MARK_PAUSE_MS)
+            if (inputString.value != input) return@launch
+            val top = S9Engine.mark(applicationContext, left, input) ?: return@launch
+            val protectedSpans = s9ProtectedSpans(input, path.words)
+            val marks = AiMarks.compute(input, path.words, top) { w -> (w.start to w.end) in protectedSpans }
+            if (marks.isEmpty()) return@launch
+            chipBarOpMutex.withLock {
+                val cur = chipBarState ?: return@withLock
+                if (cur.reading != input || inputString.value != input || cur.whole.primary?.output != path.output) return@withLock
+                val next = cur.copy(aiMarks = marks)
+                chipBarState = next
+                mainLayoutBinding?.necookeyChipStrip?.let { strip ->
+                    if (strip.visibility == View.VISIBLE) strip.setData(ChipBarPresenter.strip(next))
+                }
+                // 選択中のチップがあれば下段（候補の 1 番目が S9 の表記）も更新
+                val model = chipBarModel
+                if (model != null && next.selected >= 0) {
+                    val row = withContext(Dispatchers.Default) { runCatching { model.lowerRow(next) }.getOrNull() }
+                    if (row != null && chipBarState === next) applyChipBarState(input, next, row)
+                }
+            }
+        }
+    }
+
+    /** 古典の 1 位の語のうち、学習・ユーザー辞書・確定履歴で決まった語の範囲（印を付けない）。 */
+    private suspend fun s9ProtectedSpans(input: String, words: List<ChipWord>): Set<Pair<Int, Int>> {
+        val segments = words.map { CandidateConversionSegment(it.start, it.end, it.output) }
+        val out = HashSet<Pair<Int, Int>>()
+        runCatching { out += learnedSpans(input, segments) }.onFailure { if (it is CancellationException) throw it }
+        val userCache = HashMap<String, Set<String>>()
+        suspend fun userWords(r: String): Set<String> = userCache.getOrPut(r) {
+            try {
+                userDictionaryRepository.exactMatchesForConversion(r).mapTo(HashSet()) { it.word }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                emptySet()
+            }
+        }
+        for (w in words) {
+            val r = input.substring(w.start, w.end)
+            if (UserHistoryStage.knows(r, w.output) || w.output in userWords(r)) out += w.start to w.end
+        }
+        return out
+    }
 
     /** Main. */
     private fun applyChipBarState(input: String, state: ChipBarState, row: LowerRow) {

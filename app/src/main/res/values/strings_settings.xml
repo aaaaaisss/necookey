@@ -163,4 +163,18 @@
     <string name="st_sumire_lm_table_delete">変換の表を削除</string>
     <string name="st_sumire_lm_table_delete_confirm">変換の表（リランカー）を削除しますか？ 変換は表なしで続けて使えます。</string>
     <string name="st_sumire_lm_table_deleted">変換の表を削除しました</string>
+    <string name="st_section_s9_marks">AI の印（S9）</string>
+    <string name="st_s9_marks">AI の印を出す</string>
+    <string name="st_s9_marks_summary">打つ手が止まったとき、AI（S9）が別の変換をはっきり勧めるチップに小さな点を付けます。点のチップをタップで AI の変換に。入力中の文字は変わりません</string>
+    <string name="st_s9_model_import">AI のモデルを読み込む</string>
+    <string name="st_s9_model_not_loaded">未読み込み: shuntelligence-v9 の kkc_lex_v6.bin と kkc_model_s9v5.bin（計 約 105MB）を選んでください（1 つずつでも可）</string>
+    <string name="st_s9_model_loaded">読み込み済み（%1$s）</string>
+    <string name="st_s9_model_partial">片方だけ読み込み済み: もう 1 つのファイルを選んでください</string>
+    <string name="st_s9_model_bundled">アプリに同梱（初回に端末へ写します）</string>
+    <string name="st_s9_model_importing">読み込み中…</string>
+    <string name="st_s9_model_done">AI のモデルを読み込みました</string>
+    <string name="st_s9_model_invalid">S9 のモデルのファイルではありません</string>
+    <string name="st_s9_model_failed">読み込みに失敗しました: %1$s</string>
+    <string name="st_s9_model_delete">AI のモデルを削除</string>
+    <string name="st_s9_model_deleted">AI のモデルを削除しました</string>
 </resources>

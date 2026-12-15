@@ -82,6 +82,26 @@ jobs:
 
       # SUMIRE-LM リランカー表 h56（約 55 MB）は APK に入れない（-PsumireLmTable=false）。端末で設定
       # 「変換の表（リランカー）を読み込む」から sumire_lm_h57.zip を読み込む（既に files/sumire_lm/ にある端末はそのまま使える）。
+      # S9（shuntelligence かな漢字エンジン）の libs9.so を作って jniLibs に置く（AI の印、2026-12-15）。ソースは S9 リポジトリの
+      # 固定コミット 0f58258 から取り、native/s9/s9-neon-dot.patch を当てる。失敗しても APK は作る（AI の印が出ないだけ）。
+      # モデル（約 105MB）は APK に入れない: 端末で設定「AI のモデルを読み込む」から読み込む。
+      - name: Build libs9.so (S9, arm64-v8a)
+        continue-on-error: true
+        run: |
+          NDK="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -1)}}"
+          echo "NDK=$NDK"
+          SRC="$RUNNER_TEMP/s9src"
+          mkdir -p "$SRC/entry/src/main/cpp"
+          for f in engine.cpp engine.h engine_simd.h glide.cpp glide.h glide_nn.cpp glide_nn.h phrase_ends.h ai_learn.h; do
+            curl -fsSL -o "$SRC/entry/src/main/cpp/$f" "https://raw.githubusercontent.com/shuntilettuce/Japanese-IME-for-HarmonyOS-next/0f58258/entry/src/main/cpp/$f"
+          done
+          (cd "$SRC" && git init -q . && git apply "$GITHUB_WORKSPACE/native/s9/s9-neon-dot.patch")
+          TC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          (cd native/s9 && NDK_ROOT="$NDK" S9_SRC="$SRC/entry/src/main/cpp" CXX="$TC/clang++" STRIP="$TC/llvm-strip" OUT="$RUNNER_TEMP/s9out" sh build-android.sh)
+          mkdir -p app/src/main/jniLibs/arm64-v8a
+          cp "$RUNNER_TEMP/s9out/libs9.so" app/src/main/jniLibs/arm64-v8a/libs9.so
+          ls -la app/src/main/jniLibs/arm64-v8a/
+
       - name: Build fullStandard release APK (arm64-v8a)
         id: assemble
         run: ./gradlew :app:assembleFullStandardRelease $GRADLE_FLAGS $LATTICE_LM_FLAGS -PsumireLmTable=false

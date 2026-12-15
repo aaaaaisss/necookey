@@ -34,6 +34,8 @@ data class ChipStripItem(
     val selected: Boolean,
     val letters: List<String> = emptyList(),
     val reading: String = "",
+    /** AI（S9）の印（小さな点）。タップで S9 の表記を受け入れる（[ChipBarModel.aiAccept]）。 */
+    val marked: Boolean = false,
 ) {
     val expanded: Boolean get() = letters.isNotEmpty()
 }
@@ -95,6 +97,7 @@ object ChipBarPresenter {
                     selected = i == state.selected,
                     letters = if (i == state.expanded) letters(state.reading, chip) else emptyList(),
                     reading = state.reading.substring(chip.start, chip.end),
+                    marked = AiMarks.chipSurface(state, chip) != null,
                 )
             },
         )

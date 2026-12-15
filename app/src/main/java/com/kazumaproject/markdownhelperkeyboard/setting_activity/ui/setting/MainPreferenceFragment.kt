@@ -99,6 +99,13 @@ class MainPreferenceFragment : AsyncPreferenceFragment() {
             importSumireLmTable(uri)
         }
 
+    /** AI（S9）のモデル（kkc_lex*.bin・kkc_model*.bin）を選ぶ（SAF、複数可）。 */
+    private val s9ModelLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+            if (uris.isNullOrEmpty()) return@registerForActivityResult
+            importS9Model(uris)
+        }
+
     override fun onViewCreated(view: android.view.View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
         setDivider(null)
@@ -140,6 +147,7 @@ class MainPreferenceFragment : AsyncPreferenceFragment() {
         refreshCorrectionLogSummary()
         refreshScreenContextStatus()
         refreshSumireLmTableSummary()
+        refreshS9ModelSummary()
         promptScreenContextAccessibilityOnce()
     }
 
@@ -277,6 +285,7 @@ class MainPreferenceFragment : AsyncPreferenceFragment() {
         refreshNextWordSummary()
         bindCorrectionLogSection()
         bindSumireLmTableSection()
+        bindS9ModelSection()
     }
 
     // ---- 変換ミスの記録・画面の文脈の状態 ----
@@ -381,6 +390,75 @@ class MainPreferenceFragment : AsyncPreferenceFragment() {
                     dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled = entries.isNotEmpty()
                     dialog.getButton(AlertDialog.BUTTON_NEUTRAL)?.isEnabled = entries.isNotEmpty()
                 }
+        }
+    }
+
+    // ---- AI の印（S9）のモデル ----
+
+    private var s9Importing = false
+
+    private fun bindS9ModelSection() {
+        findPreference<Preference>("s9_model_import_preference")?.setOnPreferenceClickListener {
+            if (!s9Importing) s9ModelLauncher.launch(arrayOf("application/octet-stream", "*/*"))
+            true
+        }
+        findPreference<Preference>("s9_model_delete_preference")?.setOnPreferenceClickListener {
+            val context = requireContext().applicationContext
+            com.kazumaproject.markdownhelperkeyboard.s9.S9Engine.delete(context)
+            toast(getString(R.string.st_s9_model_deleted))
+            view?.postDelayed({ if (isAdded) refreshS9ModelSummary() }, 300)
+            true
+        }
+        refreshS9ModelSummary()
+    }
+
+    private fun refreshS9ModelSummary() {
+        val pref = findPreference<Preference>("s9_model_import_preference") ?: return
+        if (view == null || s9Importing) return
+        val context = requireContext().applicationContext
+        viewLifecycleOwner.lifecycleScope.launch {
+            val (bytes, partial, bundled) = withContext(Dispatchers.IO) {
+                val e = com.kazumaproject.markdownhelperkeyboard.s9.S9Engine
+                val d = e.modelDir(context)
+                val any = java.io.File(d, e.LEX).isFile || java.io.File(d, e.MODEL).isFile
+                val b = e.installedBytes(context)
+                Triple(b, b == null && any, e.bundled(context))
+            }
+            if (!isAdded) return@launch
+            pref.summary = when {
+                bytes != null -> getString(R.string.st_s9_model_loaded, formatBytes(bytes))
+                partial -> getString(R.string.st_s9_model_partial)
+                bundled -> getString(R.string.st_s9_model_bundled)
+                else -> getString(R.string.st_s9_model_not_loaded)
+            }
+            findPreference<Preference>("s9_model_delete_preference")?.isEnabled = bytes != null || partial
+        }
+    }
+
+    private fun importS9Model(uris: List<Uri>) {
+        val context = requireContext().applicationContext
+        val pref = findPreference<Preference>("s9_model_import_preference")
+        s9Importing = true
+        pref?.summary = getString(R.string.st_s9_model_importing)
+        viewLifecycleOwner.lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    com.kazumaproject.markdownhelperkeyboard.s9.S9Engine.importFiles(
+                        context,
+                        uris.map { u -> { context.contentResolver.openInputStream(u) } },
+                    )
+                }
+            }
+            s9Importing = false
+            if (!isAdded) return@launch
+            result.onSuccess { toast(getString(R.string.st_s9_model_done)) }.onFailure { e ->
+                Timber.w(e, "s9 model import failed")
+                toast(
+                    if (e is com.kazumaproject.markdownhelperkeyboard.s9.S9Engine.InvalidModelException) getString(R.string.st_s9_model_invalid)
+                    else getString(R.string.st_s9_model_failed, e.message ?: e.javaClass.simpleName)
+                )
+            }
+            refreshS9ModelSummary()
         }
     }
 

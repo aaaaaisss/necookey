@@ -147,6 +147,21 @@
                 android:title="@string/st_screen_context_status" />
         </PreferenceCategory>
         <PreferenceCategory
+            android:key="group_s9_marks"
+            android:title="@string/st_section_s9_marks">
+            <SwitchPreferenceCompat
+                android:defaultValue="true"
+                android:key="necookey_s9_marks"
+                android:summary="@string/st_s9_marks_summary"
+                android:title="@string/st_s9_marks" />
+            <Preference
+                android:key="s9_model_import_preference"
+                android:title="@string/st_s9_model_import" />
+            <Preference
+                android:key="s9_model_delete_preference"
+                android:title="@string/st_s9_model_delete" />
+        </PreferenceCategory>
+        <PreferenceCategory
             android:key="group_sumire_lm_table"
             android:title="@string/st_section_sumire_lm_table">
             <Preference

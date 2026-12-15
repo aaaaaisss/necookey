@@ -74,6 +74,7 @@ class ChipStripView @JvmOverloads constructor(
     private val baseTextSize = 17f * density
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = baseTextSize }
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val markPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val checkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 2.2f * density
@@ -374,6 +375,12 @@ class ChipStripView @JvmOverloads constructor(
             canvas.drawRoundRect(rect, radius, radius, fillPaint)
             textPaint.color = if (item.selected) selectedText else chipText
             canvas.drawText(item.label, box.left + layoutSpec.chipPadding, baseline, textPaint)
+            if (item.marked) {
+                // AI の印: チップの右上に小さく薄い点（タップで S9 の表記を受け入れる）
+                markPaint.color = ColorUtils.setAlphaComponent(textPaint.color, 0x99)
+                val r = 2.2f * density
+                canvas.drawCircle(box.right - radius * 0.55f, vPad + r + 1.5f * density, r, markPaint)
+            }
         }
         drawHandles(canvas, h, vPad)
         canvas.restore()

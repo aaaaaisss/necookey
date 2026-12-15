@@ -76,3 +76,6 @@
     public *** d(...);
     public *** v(...);
 }
+
+# S9 (JNI, AI marks 2026-12-15): native method names are bound by symbol name.
+-keep class com.kazumaproject.markdownhelperkeyboard.s9.S9Native { *; }

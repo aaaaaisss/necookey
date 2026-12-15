@@ -1,0 +1,141 @@
+package com.kazumaproject.markdownhelperkeyboard.converter.candidatebar
+
+import java.text.Normalizer
+
+/**
+ * 「古典の上に AI の印」（2026-12-15、nk-dia/h1215/mark/MARK_RESULTS.md）。入力欄・確定は古典の 1 位のまま。打つ手が止まったとき
+ * S9 の 1 位を読みでそろえ、違う範囲（同じ読み）のうち S9 が自信のあるものだけ、その範囲を含むチップに小さな印を付け、
+ * チップの候補の 1 番目に S9 の表記を置く。印のチップのタップで S9 の表記を 1 回で受け入れる（古典の表記は 2 番目に残る）。
+ *
+ * [AiMark] の [start]..[end] は読みの位置（UTF-16）で、古典の 1 位と S9 の 1 位の両方で語の境目になる位置（共通の切れ目）。
+ */
+data class AiMark(val start: Int, val end: Int, val surface: String)
+
+/** S9 の 1 位（語の読みの範囲と表記）と 1 位・2 位の経路コストの差。 */
+data class AiTop(val margin: Double, val words: List<ChipWord>)
+
+object AiMarks {
+    /**
+     * S9 の 1 位・2 位の差の下限（mark/grid.txt の margin だけのゲート。big: m500 精度 60%・正しい文 100 あたり誤った印 4.6、
+     * m1000 66%・1.9。目標「100 あたり 5 以下」で印の多い 500 を採る）。
+     */
+    const val DEFAULT_MIN_MARGIN = 500.0
+
+    /** これより短い読み（かなの字数）では S9 を走らせない。 */
+    const val MIN_READING_KANA = 4
+
+    /**
+     * 古典の 1 位 [ours] と S9 の 1 位 [ai] を読みでそろえ、印を付ける範囲を返す。
+     * - [margin] < [minMargin] なら印なし（文ごとの自信）。
+     * - 範囲 = 隣り合う共通の切れ目の間で、表記が違い、表記の揺れ（わかる/分かる・カナ/かな・漢数字/数字 など）でないもの。
+     * - [isProtected] が真の古典の語（学習・ユーザー辞書で決まった語）を含む範囲には付けない。
+     * どちらかの経路が読み全体を隙間なく覆っていなければ空。
+     */
+    fun compute(
+        reading: String,
+        ours: List<ChipWord>,
+        ai: AiTop,
+        minMargin: Double = DEFAULT_MIN_MARGIN,
+        isProtected: (ChipWord) -> Boolean = { false },
+    ): List<AiMark> {
+        if (ai.margin < minMargin) return emptyList()
+        if (!covers(ours, reading.length) || !covers(ai.words, reading.length)) return emptyList()
+        val ourCuts = ours.mapTo(HashSet()) { it.end }
+        val common = listOf(0) + ai.words.map { it.end }.filter { it in ourCuts }
+        val out = ArrayList<AiMark>()
+        for ((a, b) in common.zipWithNext()) {
+            val mine = ours.filter { it.start >= a && it.end <= b }
+            val theirs = ai.words.filter { it.start >= a && it.end <= b }
+            val s1 = mine.joinToString("") { it.output }
+            val s2 = theirs.joinToString("") { it.output }
+            if (s1 == s2 || s2.isEmpty() || isVariant(s1, s2)) continue
+            if (mine.any(isProtected)) continue
+            out += AiMark(a, b, s2)
+        }
+        return out
+    }
+
+    private fun covers(words: List<ChipWord>, length: Int): Boolean =
+        words.isNotEmpty() && words.first().start == 0 && words.last().end == length &&
+            words.zipWithNext().all { (x, y) -> x.end == y.start } && words.all { it.start < it.end }
+
+    /**
+     * チップ [chip] に出す S9 の表記（チップの中の印の範囲を S9 の表記に替えたもの）。印が無い・チップが印の範囲をまたぐ・
+     * チップの表記を利用者が変えた（選んだ・区切りを変えた）・チップの表記が 1 位経路の同じ範囲と合わない、なら null。
+     */
+    fun chipSurface(state: ChipBarState, chip: Chip): String? {
+        if (state.aiMarks.isEmpty()) return null
+        if (chip.origin != Chip.Origin.BUNSETSU && chip.origin != Chip.Origin.WORD_SPLIT) return null
+        val primary = state.whole.primary ?: return null
+        val marks = state.aiMarks.filter { it.end > chip.start && it.start < chip.end }
+        if (marks.isEmpty() || marks.any { it.start < chip.start || it.end > chip.end }) return null
+        val words = primary.words.filter { it.start >= chip.start && it.end <= chip.end }
+        if (words.isEmpty() || words.first().start != chip.start || words.last().end != chip.end) return null
+        if (words.joinToString("") { it.output } != chip.output) return null
+        val sb = StringBuilder()
+        var i = 0
+        while (i < words.size) {
+            val w = words[i]
+            val m = marks.firstOrNull { it.start == w.start }
+            if (m == null) {
+                sb.append(w.output)
+                i++
+                continue
+            }
+            sb.append(m.surface)
+            while (i < words.size && words[i].end <= m.end) i++
+            if (words.getOrNull(i - 1)?.end != m.end) return null
+        }
+        val s = sb.toString()
+        return s.takeIf { it.isNotEmpty() && it != chip.output }
+    }
+
+    // ---- 表記の揺れ（評価の ev3_metrics.variant を簡単にしたもの） ----
+
+    private fun nfkc(s: String): String = Normalizer.normalize(s, Normalizer.Form.NFKC)
+
+    private fun hira(s: String): String = buildString(s.length) {
+        for (c in s) append(if (c in 'ァ'..'ヶ') (c - 0x60) else c)
+    }
+
+    private val KNUM = mapOf('〇' to '0', '零' to '0', '一' to '1', '二' to '2', '三' to '3', '四' to '4', '五' to '5',
+        '六' to '6', '七' to '7', '八' to '8', '九' to '9')
+
+    private fun digits(s: String): String = buildString(s.length) { for (c in s) append(KNUM[c] ?: c) }
+
+    private val VARIANT_KANA: Map<String, Set<String>> = mapOf(
+        "何" to setOf("なに", "なん"), "来" to setOf("く", "き", "こ"), "事" to setOf("こと"), "時" to setOf("とき"),
+        "物" to setOf("もの"), "無" to setOf("な"), "出来" to setOf("でき"), "下さ" to setOf("くださ"), "下" to setOf("くだ"),
+        "行" to setOf("い", "ゆ"), "見" to setOf("み"), "出" to setOf("で"), "前" to setOf("まえ"), "為" to setOf("ため"),
+        "所" to setOf("ところ"), "方" to setOf("ほう", "かた"), "達" to setOf("たち"), "様" to setOf("さま", "よう"),
+        "位" to setOf("くらい", "ぐらい"), "程" to setOf("ほど"), "迄" to setOf("まで"), "頃" to setOf("ころ", "ごろ"),
+        "中" to setOf("なか", "じゅう"), "良" to setOf("よ", "い"), "色々" to setOf("いろいろ"), "皆" to setOf("みんな", "みな"),
+        "今日" to setOf("きょう"), "明日" to setOf("あした", "あす"), "昨日" to setOf("きのう"), "一緒" to setOf("いっしょ"),
+        "有" to setOf("あ"), "居" to setOf("い"), "貰" to setOf("もら"), "頂" to setOf("いただ"), "致" to setOf("いた"),
+        "言" to setOf("い"), "分" to setOf("わ"),
+    )
+    private val VARIANT_KANJI: List<Set<String>> = listOf(
+        setOf("測", "量", "計"), setOf("作", "造"), setOf("聞", "聴"), setOf("見", "観"), setOf("付", "附"), setOf("渡", "亘"),
+        setOf("1日", "一日"),
+    )
+
+    /** 表記の揺れだけの違いか（NFKC・カタカナ/ひらがな・漢数字/数字・よくある送り/かな書き）。 */
+    fun isVariant(a0: String, b0: String): Boolean {
+        val a = nfkc(a0)
+        val b = nfkc(b0)
+        if (a == b) return true
+        val a2 = nfkc(digits(a))
+        val b2 = nfkc(digits(b))
+        if (a2 == b2 || hira(a2) == hira(b2)) return true
+        // 共通の頭と尾を除いた真ん中だけを比べる（difflib の代わり。真ん中が 1 か所の違いのとき）
+        var p = 0
+        while (p < a2.length && p < b2.length && a2[p] == b2[p]) p++
+        var q = 0
+        while (q < a2.length - p && q < b2.length - p && a2[a2.length - 1 - q] == b2[b2.length - 1 - q]) q++
+        val x = a2.substring(p, a2.length - q)
+        val y = b2.substring(p, b2.length - q)
+        if (hira(x) == hira(y)) return true
+        if (y in VARIANT_KANA[x].orEmpty() || x in VARIANT_KANA[y].orEmpty()) return true
+        return VARIANT_KANJI.any { x in it && y in it }
+    }
+}
