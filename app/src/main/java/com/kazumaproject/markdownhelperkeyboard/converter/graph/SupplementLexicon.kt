@@ -22,6 +22,7 @@ internal object SupplementLexicon {
     private const val ADJ_BASE: Short = 2425 // 形容詞,自立,アウオ段,基本形
     private const val ADJ_TE: Short = 2454 // 形容詞,自立,アウオ段,連用テ接続
     private const val ADJ_TA: Short = 2449 // 形容詞,自立,アウオ段,連用タ接続
+    private const val SUFFIX_PERSON: Short = 1999 // 名詞,接尾,人名（〜ニキ）
 
     /** 足す語（辞書に無いか、あっても経路に乗らない語）。 */
     val ENTRIES: List<Entry> = listOf(
@@ -126,18 +127,43 @@ internal object SupplementLexicon {
     @JvmStatic
     var vocab1213: Boolean = true
 
+    /**
+     * 2026-12-15 ネット語（nk-dia/h1215/combo の big 大きい誤り「S」行と pairs の同じ語）。big・pairs・小 12 セット・regress_*・歯止めで
+     * 直りがあり崩れ 0 の語だけ残す（nk-dia/h1215/S9MARK_APP.md。big pain 3125→2952・pairs 2454→2349、崩れ 0、小 12・regress_*・
+     * 歯止め不変）。直りの無かった ネキ・着エロ・ンゴ・陽キャ は外した。[slang1215] = false で入れない。
+     */
+    val ENTRIES_SLANG_1215: List<Entry> = listOf(
+        Entry("がいじ", "ガイジ", NOUN, NOUN, 5800),
+        Entry("にき", "ニキ", SUFFIX_PERSON, SUFFIX_PERSON, 4500),
+        Entry("にき", "ニキ", NOUN, NOUN, 5500),
+        Entry("いっち", "イッチ", NOUN, NOUN, 5500),
+        Entry("さんがつ", "サンガツ", INTERJ, INTERJ, 5000),
+        Entry("のんけ", "ノンケ", NOUN, NOUN, 5000),
+        Entry("ねとうよ", "ネトウヨ", NOUN, NOUN, 5000),
+        Entry("やきう", "やきう", NOUN, NOUN, 5500),
+        Entry("やきうみん", "やきう民", NOUN, NOUN, 5500),
+        Entry("ついかす", "ツイカス", NOUN, NOUN, 6000),
+    )
+
+    @Volatile
+    @JvmStatic
+    var slang1215: Boolean = true
+
     private fun group(vararg l: List<Entry>): Map<Char, List<Entry>> = l.toList().flatten().groupBy { it.yomi[0] }
     private val BY_FIRST: Map<Char, List<Entry>> = group(ENTRIES)
     private val BY_FIRST_ALL: Map<Char, List<Entry>> = group(ENTRIES, ENTRIES_1213)
     private val BY_FIRST_V: Map<Char, List<Entry>> = group(ENTRIES, ENTRIES_VOCAB_1213)
     private val BY_FIRST_ALL_V: Map<Char, List<Entry>> = group(ENTRIES, ENTRIES_1213, ENTRIES_VOCAB_1213)
+    private val BY_FIRST_SLANG: Map<Char, List<Entry>> = group(ENTRIES_SLANG_1215)
 
     /** str[i..) から始まる補いの語。 */
     fun at(str: String, i: Int): List<Entry> {
         if (!enabled || i >= str.length) return emptyList()
         val m = if (entries1213) (if (vocab1213) BY_FIRST_ALL_V else BY_FIRST_ALL) else (if (vocab1213) BY_FIRST_V else BY_FIRST)
-        val c = m[str[i]] ?: return emptyList()
-        return c.filter { str.startsWith(it.yomi, i) }
+        val base = m[str[i]]?.filter { str.startsWith(it.yomi, i) }.orEmpty()
+        if (!slang1215) return base
+        val sl = BY_FIRST_SLANG[str[i]]?.filter { str.startsWith(it.yomi, i) }.orEmpty()
+        return if (sl.isEmpty()) base else base + sl
     }
 
     /**

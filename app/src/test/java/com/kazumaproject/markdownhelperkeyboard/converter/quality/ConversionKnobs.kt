@@ -57,6 +57,7 @@ internal object ConversionKnobs {
         com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.ContextRules.senPenalty = com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.ContextRules.DEFAULT_SEN_PENALTY
         com.kazumaproject.markdownhelperkeyboard.converter.graph.SupplementLexicon.enabled = true
         com.kazumaproject.markdownhelperkeyboard.converter.graph.SupplementLexicon.vocab1213 = true
+        com.kazumaproject.markdownhelperkeyboard.converter.graph.SupplementLexicon.slang1215 = true
         SystemDictionaryErrata.oddPenalty = 0
         SystemDictionaryErrata.oddKana = 0
         SystemDictionaryErrata.oddPenaltyB = 0
@@ -138,6 +139,7 @@ internal object ConversionKnobs {
             "kadjm" -> com.kazumaproject.markdownhelperkeyboard.converter.graph.KatakanaStemAdjective.margin = value.toInt()
             "sup1213" -> com.kazumaproject.markdownhelperkeyboard.converter.graph.SupplementLexicon.entries1213 = value == "1"
             "voc1213" -> com.kazumaproject.markdownhelperkeyboard.converter.graph.SupplementLexicon.vocab1213 = value == "1"
+            "slang1215" -> com.kazumaproject.markdownhelperkeyboard.converter.graph.SupplementLexicon.slang1215 = value == "1"
             "nkyu" -> com.kazumaproject.markdownhelperkeyboard.converter.graph.NumberCounterNodes.kyuCounter = value == "1"
             "ntw" -> com.kazumaproject.markdownhelperkeyboard.converter.graph.NumberCounterNodes.dictTwins = value == "1"
             "ntwx" -> com.kazumaproject.markdownhelperkeyboard.converter.graph.NumberCounterNodes.dictTwinExtra = value.toInt()
