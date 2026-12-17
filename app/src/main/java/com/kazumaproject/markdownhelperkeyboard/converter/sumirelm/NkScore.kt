@@ -40,94 +40,238 @@ class NkScore private constructor(
 
     internal class Edge(
         val j: Int, val wid: Int, val surface: String, val lid: Int, val rid: Int,
-        val stat: Double, val cls: Int, val pw: Double,
+        val stat: Double, val cls: Int, val pw: Double, val hid: Int,
     )
 
-    private data class St(val tp: Int, val u: Int, val v: Int, val rid: Int, val c1: Int, val c2: Int)
 
     /** 読み [rd] の辺（候補どうしで共有）。 */
-    class Edges internal constructor(val rd: String, internal val at: Array<MutableList<Edge>>)
+    class Edges internal constructor(val rd: String, internal val at: Array<MutableList<Edge>>, internal val byFirst: Array<Map<Char, List<Edge>>>)
 
+    /** 読み [rd] の辺（候補どうしで共有）。位置ごとの辺は、その位置からの 16 字だけで決まるので覚えておく（打鍵で伸びた末尾だけ作り直す）。 */
     fun edges(rd: String, dict: Dict): Edges {
         val n = rd.length
+        val at = Array(n) { i -> posEdges(rd.substring(i, minOf(n, i + L)), dict) }
+        return Edges(rd, Array(n) { at[it].first }, Array(n) { at[it].second })
+    }
+
+    /** 位置 0 から始まる辺（終わりは相対位置）と、表記の 1 字目ごとの索引。 */
+    private fun posEdges(rd: String, dict: Dict): Pair<MutableList<Edge>, Map<Char, List<Edge>>> {
+        synchronized(edgeCache) {
+            if (edgeCacheDict !== dict) { edgeCache.clear(); edgeCacheDict = dict }
+            edgeCache[rd]?.let { return it }
+        }
+        val n = rd.length
         val w = wDec
-        val at = Array(n) { ArrayList<Edge>() as MutableList<Edge> }
         val bigK = lex.k
-        for (i in 0 until n) {
-            val list = at[i]
-            val jmax = minOf(n, i + L)
-            for (j in i + 1..jmax) {
-                val idx = lex.readings.lowerBound(rd, i, j)
-                if (idx >= lex.readings.n) break
-                val cmp = lex.readings.comparePrefix(idx, rd, i, j)
-                if (cmp == 0) {
-                    for (e in lex.roff(idx) until lex.roff(idx + 1)) {
-                        val wid = lex.wid(e)
-                        val s = lex.surfaces.get(wid)
-                        val c = lex.mcost(e)
-                        val st = (if (c >= 0) w[3] * (c / 1000.0) else w[4]) + w[7] + (if (isKata(s)) w[8] else 0.0) +
-                            (if (isKan1(s)) w[9] else 0.0) + w[12] * lex.alias(e)
-                        list.add(Edge(j, wid, s, lex.lid(e), lex.rid(e), st, lex.ucls(wid), lex.pwc(wid)))
-                    }
-                } else if (cmp != 1) break // どの読みもこの区間で始まらない
-            }
-            val mz = dict.prefixEntries(rd, i, jmax - i)
-            for (len in 1 until mz.size) {
-                val ents = mz[len] ?: continue
-                if (i + len > n) break
-                // 表記ごとに最小コストの 1 件（同点は先の 1 件）、コーパスの表記は除く（コーパス単位・別読みとして lex にある）
-                val best = LinkedHashMap<String, Mz>()
-                for (m in ents) {
-                    val o = best[m.surface]
-                    if (o == null || m.cost < o.cost) best[m.surface] = m
+        val i = 0
+        val list = ArrayList<Edge>()
+        val jmax = minOf(n, i + L)
+        for (j in i + 1..jmax) {
+            val idx = lex.readings.lowerBound(rd, i, j)
+            if (idx >= lex.readings.n) break
+            val cmp = lex.readings.comparePrefix(idx, rd, i, j)
+            if (cmp == 0) {
+                for (e in lex.roff(idx) until lex.roff(idx + 1)) {
+                    val wid = lex.wid(e)
+                    val s = lex.surfaces.get(wid)
+                    val c = lex.mcost(e)
+                    val st = (if (c >= 0) w[3] * (c / 1000.0) else w[4]) + w[7] + (if (isKata(s)) w[8] else 0.0) +
+                        (if (isKan1(s)) w[9] else 0.0) + w[12] * lex.alias(e)
+                    list.add(Edge(j, wid, s, lex.lid(e), lex.rid(e), st, lex.ucls(wid), lex.pwc(wid), wid))
                 }
-                for (m in best.values) {
-                    if (lex.isCorpusSurface(m.surface)) continue
-                    val s = m.surface
-                    val st = w[1] + w[2] * (m.cost / 1000.0) + w[7] + (if (isKata(s)) w[8] else 0.0) + (if (isKan1(s)) w[9] else 0.0)
-                    list.add(Edge(i + len, UNK, s, m.lid, m.rid, st, if (m.lid >= 0) bigK + m.lid else bigK + 2672, 0.0))
-                }
-            }
-            for ((j, v) in NkNumber.parse(rd, i)) {
-                if (j - i <= L) list.add(Edge(j, lex.num, v.toString(), -1, -1, w[4] + w[7] + w[13], lex.ucls(lex.num), lex.pwc(lex.num)))
-            }
-            if (list.none { it.j == i + 1 }) {
-                list.add(Edge(i + 1, UNK, rd.substring(i, i + 1), -1, -1, w[1] + w[4] + w[7] + w[10], bigK + 2672, 0.0))
+            } else if (cmp != 1) break // どの読みもこの区間で始まらない
+        }
+        val mz = mzFiltered(dict, rd.substring(i, jmax))
+        for (len in 1 until mz.size) {
+            val ents = mz[len] ?: continue
+            for (m in ents) {
+                val sf = m.surface
+                val st = w[1] + w[2] * (m.cost / 1000.0) + w[7] + (if (isKata(sf)) w[8] else 0.0) + (if (isKan1(sf)) w[9] else 0.0)
+                list.add(Edge(i + len, UNK, sf, m.lid, m.rid, st, if (m.lid >= 0) bigK + m.lid else bigK + 2672, 0.0, lex.v + (if (m.lid >= 0) m.lid else 2672)))
             }
         }
-        return Edges(rd, at)
+        for ((j, v) in NkNumber.parse(rd, i)) {
+            if (j - i <= L) list.add(Edge(j, lex.num, v.toString(), -1, -1, w[4] + w[7] + w[13], lex.ucls(lex.num), lex.pwc(lex.num), lex.num))
+        }
+        if (list.none { it.j == i + 1 }) {
+            list.add(Edge(i + 1, UNK, rd.substring(i, i + 1), -1, -1, w[1] + w[4] + w[7] + w[10], bigK + 2672, 0.0, lex.v + 2672))
+        }
+        val r = Pair(list as MutableList<Edge>, list.filter { it.surface.isNotEmpty() }.groupBy { it.surface[0] })
+        synchronized(edgeCache) { edgeCache[rd] = r }
+        return r
+    }
+
+    private var edgeCacheDict: Dict? = null
+    private val edgeCache = object : LinkedHashMap<String, Pair<MutableList<Edge>, Map<Char, List<Edge>>>>(256, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<MutableList<Edge>, Map<Char, List<Edge>>>>?) = size > 512
+    }
+
+    /** 読み [sub]（位置 i からの最大 16 字）の前方一致のシステム辞書の語（表記ごとに最小コストの 1 件、コーパスの表記は除く）。
+     *  打鍵ごとに読みが 1 字伸びても前の位置の結果は同じなので覚えておく（LRU）。 */
+    private fun mzFiltered(dict: Dict, sub: String): Array<List<Mz>?> {
+        synchronized(mzCache) {
+            if (mzCacheDict !== dict) { mzCache.clear(); mzCacheDict = dict }
+            mzCache[sub]?.let { return it }
+        }
+        val raw = dict.prefixEntries(sub, 0, sub.length)
+        val out = arrayOfNulls<List<Mz>>(raw.size)
+        for (len in 1 until raw.size) {
+            val ents = raw[len] ?: continue
+            val best = LinkedHashMap<String, Mz>()
+            for (m in ents) {
+                val o = best[m.surface]
+                if (o == null || m.cost < o.cost) best[m.surface] = m
+            }
+            out[len] = best.values.filter { !lex.isCorpusSurface(it.surface) }
+        }
+        synchronized(mzCache) { mzCache[sub] = out }
+        return out
+    }
+
+    private var mzCacheDict: Dict? = null
+    private val mzCache = object : LinkedHashMap<String, Array<List<Mz>?>>(256, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Array<List<Mz>?>>?) = size > 2048
+    }
+
+    /** 覚えた辞書引き・LM の値を捨てる（測定用）。 */
+    fun clearCaches() {
+        synchronized(mzCache) { mzCache.clear() }
+        synchronized(edgeCache) { edgeCache.clear() }
+        lm.clear(); lm2.clear(); lmc.clear()
     }
 
     /** 読み [e] で表記 [target]（[normalize] 済み）になる最良の経路の点。作れなければ null。 */
-    fun score(e: Edges, target: String, dict: Dict): Double? {
+    fun score(e: Edges, target: String, dict: Dict): Double? = scoreAll(e, listOf(target), dict)[0]
+
+    /**
+     * [targets] それぞれの最良の経路の点（作れなければ null）。候補どうしで共通の先頭は 1 度だけ計算する（状態に
+     * 「その先頭を持つ最小の候補番号」を入れる）。状態 = (表記の位置, 直前 2 語の履歴 id, 右 id, 候補の組) を 1 つの Long に詰める。
+     * 履歴 id: コーパス単位・数 = 語 id、システム辞書の未知語 = V + 左 id、1 字の逃げ道 = V + 2672（LM では <unk>、クラスは K + …）。
+     */
+    fun scoreAll(e: Edges, targets: List<String>, dict: Dict): Array<Double?> {
         val n = e.rd.length
+        val m = targets.size
+        val out = arrayOfNulls<Double>(m)
+        if (m == 0 || m > 15 || targets.any { it.length > 120 }) return out
         val w = wDec
-        val bigK = lex.k
-        val bc = bigK + 2673
-        val h = Array(n + 1) { HashMap<St, Double>() }
-        h[0][St(0, 0, 0, -1, bc, bc)] = 0.0
+        val lcp = IntArray(m * m)
+        for (a in 0 until m) for (b in 0 until m) {
+            val x = targets[a]; val y = targets[b]
+            var k = 0
+            val lim = minOf(x.length, y.length)
+            while (k < lim && x[k] == y[k]) k++
+            lcp[a * m + b] = k
+        }
+        val h = Array(n + 1) { LongDoubleMap() }
+        h[0].put(pack(0, 0, 0, -1, 0), 0.0)
+        val members = IntArray(m)
         for (i in 0 until n) {
-            if (h[i].isEmpty()) continue
-            for ((s, sc) in h[i]) {
-                for (ed in e.at[i]) {
-                    if (!target.startsWith(ed.surface, s.tp)) continue
-                    var t = sc + ed.stat + w[0] * lm.logp(s.u, s.v, ed.wid, true) + w[11] * lm2.logp(s.u, s.v, ed.wid, true) +
-                        w[14] * (lmc.logp(s.c1, s.c2, ed.cls, false) + ed.pw)
-                    t += if (s.rid >= 0 && ed.lid >= 0) w[5] * (dict.conn(s.rid, ed.lid) / 1000.0) else w[6]
-                    val key = St(s.tp + ed.surface.length, s.v, ed.wid, ed.rid, s.c2, ed.cls)
-                    val m = h[ed.j]
-                    val o = m[key]
-                    if (o == null || t > o) m[key] = t
+            val cur = h[i]
+            if (cur.size == 0) continue
+            val byFirst = e.byFirst[i]
+            for (slot in 0 until cur.capacity) {
+                if (!cur.used(slot)) continue
+                val key = cur.keyAt(slot)
+                val sc = cur.valAt(slot)
+                val tp = (key ushr 57).toInt()
+                val hu = ((key ushr 39) and 0x3FFFF).toInt()
+                val hv = ((key ushr 21) and 0x3FFFF).toInt()
+                val rid = ((key ushr 8) and 0x1FFF).toInt() - 1
+                val g = (key and 0xFF).toInt()
+                var nm = 0
+                for (q in g until m) if (lcp[g * m + q] >= tp && targets[q].length > tp) members[nm++] = q
+                if (nm == 0) continue
+                val u = lmId(hu); val v = lmId(hv); val c1 = clsOf(hu); val c2 = clsOf(hv)
+                var lastCh = '\u0000'
+                for (mi in 0 until nm) {
+                    val ch = targets[members[mi]][tp]
+                    if (mi > 0 && ch == lastCh) continue
+                    lastCh = ch
+                    var dupCh = false
+                    for (mj in 0 until mi) if (targets[members[mj]][tp] == ch) { dupCh = true; break }
+                    if (dupCh) continue
+                    val cand = byFirst[ch] ?: continue
+                    for (ed in cand) {
+                        var g2 = -1
+                        for (mj in mi until nm) {
+                            val q = members[mj]
+                            if (targets[q].startsWith(ed.surface, tp)) { g2 = q; break }
+                        }
+                        if (g2 < 0) continue
+                        var t = sc + ed.stat + w[0] * lm.logp(u, v, ed.wid, true) + w[11] * lm2.logp(u, v, ed.wid, true) +
+                            w[14] * (lmc.logp(c1, c2, ed.cls, false) + ed.pw)
+                        t += if (rid >= 0 && ed.lid >= 0) w[5] * (dict.conn(rid, ed.lid) / 1000.0) else w[6]
+                        h[i + ed.j].putMax(pack(tp + ed.surface.length, hv, ed.hid, ed.rid, g2), t)
+                    }
                 }
             }
         }
-        var best: Double? = null
-        for ((s, sc) in h[n]) {
-            if (s.tp != target.length) continue
-            val t = sc + w[0] * lm.logp(s.u, s.v, EOS, true) + w[11] * lm2.logp(s.u, s.v, EOS, true) + w[14] * lmc.logp(s.c1, s.c2, bigK + 2674, false)
-            if (best == null || t > best) best = t
+        val fin = h[n]
+        val bigK = lex.k
+        for (slot in 0 until fin.capacity) {
+            if (!fin.used(slot)) continue
+            val key = fin.keyAt(slot)
+            val tp = (key ushr 57).toInt()
+            val hu = ((key ushr 39) and 0x3FFFF).toInt()
+            val hv = ((key ushr 21) and 0x3FFFF).toInt()
+            val g = (key and 0xFF).toInt()
+            var t = Double.NaN
+            for (q in g until m) {
+                if (targets[q].length != tp || lcp[g * m + q] < tp) continue
+                if (t.isNaN()) {
+                    val u = lmId(hu); val v = lmId(hv)
+                    t = fin.valAt(slot) + w[0] * lm.logp(u, v, EOS, true) + w[11] * lm2.logp(u, v, EOS, true) +
+                        w[14] * lmc.logp(clsOf(hu), clsOf(hv), bigK + 2674, false)
+                }
+                val o = out[q]
+                if (o == null || t > o) out[q] = t
+            }
         }
-        return best
+        return out
+    }
+
+    private fun lmId(hid: Int): Int = if (hid < lex.v) hid else UNK
+    private fun clsOf(hid: Int): Int = when {
+        hid == 0 -> lex.k + 2673
+        hid < lex.v -> lex.ucls(hid)
+        else -> lex.k + (hid - lex.v)
+    }
+
+    private fun pack(tp: Int, hu: Int, hv: Int, rid: Int, g: Int): Long =
+        (tp.toLong() shl 57) or (hu.toLong() shl 39) or (hv.toLong() shl 21) or ((rid + 1).toLong() shl 8) or g.toLong()
+
+    /** 小さな Long → Double の表（開番地法、最大値で上書き）。 */
+    internal class LongDoubleMap {
+        var capacity = 64
+            private set
+        var size = 0
+            private set
+        private var keys = LongArray(capacity)
+        private var vals = DoubleArray(capacity)
+        private var flags = BooleanArray(capacity)
+        fun used(i: Int) = flags[i]
+        fun keyAt(i: Int) = keys[i]
+        fun valAt(i: Int) = vals[i]
+        private fun idx(k: Long): Int {
+            var x = k * -0x61c8864680b583ebL
+            x = x xor (x ushr 29)
+            return (x.toInt()) and (capacity - 1)
+        }
+        fun put(k: Long, v: Double) = putMax(k, v, force = true)
+        fun putMax(k: Long, v: Double, force: Boolean = false) {
+            if ((size + 1) * 2 > capacity) grow()
+            var i = idx(k)
+            while (flags[i]) {
+                if (keys[i] == k) { if (force || v > vals[i]) vals[i] = v; return }
+                i = (i + 1) and (capacity - 1)
+            }
+            flags[i] = true; keys[i] = k; vals[i] = v; size++
+        }
+        private fun grow() {
+            val ok = keys; val ov = vals; val of = flags
+            capacity *= 2; keys = LongArray(capacity); vals = DoubleArray(capacity); flags = BooleanArray(capacity); size = 0
+            for (i in of.indices) if (of[i]) putMax(ok[i], ov[i], force = true)
+        }
     }
 
     /**
@@ -144,8 +288,10 @@ class NkScore private constructor(
         for (p in 0 until minOf(k, order.size)) {
             val s = pool[order[p]]
             if (!seen.add(dedupKey(s))) continue
-            idx.add(order[p]); cr.add(p); my.add(score(e, normalize(s), dict))
+            idx.add(order[p]); cr.add(p)
         }
+        val all = scoreAll(e, idx.map { normalize(pool[it]) }, dict)
+        for (q in idx.indices) my.add(all[q])
         if (idx.size < 2) return null
         val mx = my.filterNotNull().maxOrNull() ?: 0.0
         val fused = DoubleArray(idx.size) { q ->
@@ -305,7 +451,8 @@ class NkScore private constructor(
         private val bqB: Int
         private val toffB: Int
         private val twB: Int
-        private val cache = HashMap<Long, Double>()
+        private val ckeys = LongArray(1 shl 16)
+        private val cvals = DoubleArray(1 shl 16)
 
         init {
             require(b.getInt(0) == 0x314C_4B4E) { "lm: bad magic" } // "NKL1"
@@ -332,9 +479,14 @@ class NkScore private constructor(
             return -1
         }
 
+        fun clear() = synchronized(ckeys) { ckeys.fill(0L) }
+
         fun logp(u: Int, vv: Int, w: Int, unk: Boolean): Double {
-            val key = (u.toLong() shl 40) or (vv.toLong() shl 20) or w.toLong()
-            synchronized(cache) { cache[key]?.let { return it } }
+            val key = ((u.toLong() shl 40) or (vv.toLong() shl 20) or w.toLong()) + 1
+            var hx = key * -0x61c8864680b583ebL
+            hx = hx xor (hx ushr 31)
+            val slot = hx.toInt() and 0xFFFF
+            synchronized(ckeys) { if (ckeys[slot] == key) return cvals[slot] }
             val p1 = if (unk && w == UNK) 1.0 else b.getFloat(p1B + 4 * w).toDouble()
             val i = find(bwB, b.getInt(boffB + 4 * vv), b.getInt(boffB + 4 * (vv + 1)), w)
             val a2 = if (i >= 0) qa[b.getInt(bwB + 4 * i) ushr 24] else 0.0
@@ -350,10 +502,7 @@ class NkScore private constructor(
                 bw3 = 1.0; a3 = 0.0
             }
             val r = ln(max(a3 + bw3 * p2, 1e-300))
-            synchronized(cache) {
-                if (cache.size > 200_000) cache.clear()
-                cache[key] = r
-            }
+            synchronized(ckeys) { ckeys[slot] = key; cvals[slot] = r }
             return r
         }
     }

@@ -38,14 +38,18 @@ class NkScoreParityTest {
         var orderSame = 0
         var scoreMax = 0.0
         val times = ArrayList<Long>()
+        val cold = ArrayList<Long>()
+        val typing = ArrayList<Long>()
         val bad = ArrayList<String>()
-        repeat(2) { pass ->
+        repeat(3) { pass ->
             for (line in fixture.readLines(Charsets.UTF_8)) {
                 val f = line.split('\t')
                 val rd = f[0]
                 val surfaces = f[1].split('\u001f')
                 val my = f[2].split('\u001f')
                 val want = f[3].split(',').map { it.toInt() }
+                if (pass == 0) model.clearCaches()
+                if (pass == 1) { model.clearCaches(); model.edges(rd.dropLast(1), dict) }
                 val t0 = System.nanoTime()
                 val got = model.rerank(rd, surfaces, surfaces.indices.toList(), dict) ?: surfaces.indices.toList()
                 val dt = System.nanoTime() - t0
@@ -60,13 +64,13 @@ class NkScoreParityTest {
                         if (d > scoreMax) scoreMax = d
                         if (d > 1e-4) bad.add("$rd $s py=${my[p]} kt=$k")
                     }
-                } else times.add(dt)
+                    cold.add(dt)
+                } else if (pass == 1) typing.add(dt) else times.add(dt)
             }
         }
-        times.sort()
-        val mean = times.average() / 1e6
-        val p95 = times[(times.size * 95) / 100] / 1e6
-        println("nks parity: rows=$rows order_same=$orderSame max_score_diff=$scoreMax rerank_ms mean=%.3f p95=%.3f".format(mean, p95))
+        fun st(t: ArrayList<Long>): String { t.sort(); return "mean=%.3f p50=%.3f p95=%.3f".format(t.average() / 1e6, t[t.size / 2] / 1e6, t[(t.size * 95) / 100] / 1e6) }
+        println("nks parity: rows=$rows order_same=$orderSame max_score_diff=$scoreMax")
+        println("nks rerank_ms cold(all caches cleared): ${st(cold)} | typing(dict cache from previous keystroke, LM cold): ${st(typing)} | warm: ${st(times)}")
         bad.take(20).forEach { println("nks diff: $it") }
         assertEquals(rows, orderSame)
         assertTrue("score diff $scoreMax", scoreMax <= 1e-4)
