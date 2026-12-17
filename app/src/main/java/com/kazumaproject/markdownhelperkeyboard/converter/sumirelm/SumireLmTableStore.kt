@@ -16,6 +16,11 @@ import java.util.zip.ZipInputStream
 object SumireLmTableStore {
     const val DIR_NAME = "sumire_lm"
     const val EXPECTED_SHA256 = "5b040b8f9401adcfefe19daf67e4717468b308fea0b9bc5e8003db68e57e8196"
+    /** ほかに知っている zip（点数表つき・点数表だけ、2026-12-17）。 */
+    val KNOWN_SHA256 = setOf(
+        "13f9ff4e60ae391d3514050914400a0a83a21fb58bca627f3e355c17f3638c23", // sumire_lm_h56_nks1.zip（h56 ＋ nks/）
+        "6dfd4d912fbbe88133794e69bd8e131894ddf4b15cf4155dac57b4b79560313c", // nks1.zip（点数表だけ）
+    )
     /** 1 ファイル・合計の上限（壊れた・別の zip で端末を埋めないため）。h56 は展開後 約 60 MB。 */
     const val MAX_ENTRY_BYTES = 200L * 1024 * 1024
     const val MAX_TOTAL_BYTES = 400L * 1024 * 1024
@@ -51,7 +56,7 @@ object SumireLmTableStore {
     }
 
     class Result(val bytes: Long, val sha256: String) {
-        val hashMatches: Boolean get() = sha256 == EXPECTED_SHA256
+        val hashMatches: Boolean get() = sha256 == EXPECTED_SHA256 || sha256 in KNOWN_SHA256
     }
 
     class InvalidTableException(message: String) : IOException(message)
@@ -130,7 +135,7 @@ object SumireLmTableStore {
             // zip の中が sumire_lm/ の下に入っている形も受け付ける
             val root = if (CandidateRerankers.isCompleteTable(tmp.list()?.toList().orEmpty())) tmp
             else tmp.listFiles()?.singleOrNull { it.isDirectory && CandidateRerankers.isCompleteTable(it.list()?.toList().orEmpty()) }
-                ?: throw InvalidTableException("meta.tsv missing")
+                ?: return importNkScoreOnly(filesDir, tmp, digest.digest().joinToString("") { "%02x".format(it) }, total, progress)
             val sha = digest.digest().joinToString("") { "%02x".format(it) }
             writeMarker(root, sourceName, sha, total)
             val target = dir(filesDir)
@@ -145,6 +150,26 @@ object SumireLmTableStore {
         } finally {
             tmp.deleteRecursively()
         }
+    }
+
+    /**
+     * 点数表だけの zip（nks1_*.zip、2026-12-17）: 中身（meta.tsv が format nks1、または nks/ の下）を、既に入っているリランカー表の
+     * files/sumire_lm/nks/ に入れ替える。リランカー表が無ければ [InvalidTableException]（点数表はリランカーの段の中で動く）。
+     */
+    private fun importNkScoreOnly(filesDir: File, tmp: File, sha: String, total: Long, progress: (Int) -> Unit): Result {
+        fun isNks(d: File) = NkScore.REQUIRED_FILES.all { File(d, it).isFile } &&
+            File(d, "meta.tsv").readLines(Charsets.UTF_8).any { it == "format\tnks1" }
+        val src = listOf(tmp, File(tmp, NkScore.DIR)).firstOrNull { isNks(it) }
+            ?: tmp.listFiles()?.firstOrNull { it.isDirectory && isNks(File(it, NkScore.DIR)) }?.let { File(it, NkScore.DIR) }
+            ?: throw InvalidTableException("meta.tsv missing")
+        val target = dir(filesDir)
+        if (!CandidateRerankers.isCompleteTable(target.list()?.toList().orEmpty())) throw InvalidTableException("reranker table (sumire_lm) not installed")
+        val dst = File(target, NkScore.DIR)
+        dst.deleteRecursively()
+        if (!src.renameTo(dst)) throw IOException("could not move nks table into place")
+        generation++
+        progress(100)
+        return Result(total, sha)
     }
 
     /**

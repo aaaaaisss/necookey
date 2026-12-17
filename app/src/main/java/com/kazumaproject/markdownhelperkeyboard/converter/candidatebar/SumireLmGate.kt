@@ -182,6 +182,11 @@ object SumireLmGate {
         com.kazumaproject.markdownhelperkeyboard.converter.sumirelm.HomophoneHiragana.apply(
             pool.map { it.string }, inputs.map { it.tokens }, inputs.map { it.readings }, scores, order,
         ) { k -> pool[k].type == CANDIDATE_TYPE_USER_DICTIONARY || pool[k].type == CANDIDATE_TYPE_LEARNED_DICTIONARY }?.let { order = it }
+        // 点数表（2026-12-17、[NkScoreStage]）: 歯止めまで済んだ並びの上位 12 件だけを新しい採点モデル（強制デコードの点＋古典の順位）で
+        // 並べ替える。候補は増やさない。先頭がユーザー辞書・学習なら何もしない。表（files/sumire_lm/nks/）が無い・無効なら従来どおり。
+        com.kazumaproject.markdownhelperkeyboard.converter.sumirelm.NkScoreStage.apply(input, pool.map { it.string }, order) { k ->
+            pool[k].type == CANDIDATE_TYPE_USER_DICTIONARY || pool[k].type == CANDIDATE_TYPE_LEARNED_DICTIONARY
+        }?.let { order = it }
         debugSink?.invoke(pool, inputs, feats, scores, order)
         val margin = if (order.size > 1) scores[order[0]] - scores[order[1]] else null
         return Decision(top = pool[order[0]], margin = margin, ranked = order.map { pool[it] }, scores = order.map { scores[it] })

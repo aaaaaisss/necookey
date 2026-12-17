@@ -589,6 +589,8 @@ class KanaKanjiEngine {
         this@KanaKanjiEngine.systemSuccinctBitVectorIsLeafYomi = systemSuccinctBitVectorIsLeafYomi
         this@KanaKanjiEngine.systemSuccinctBitVectorTokenArray = systemSuccinctBitVectorTokenArray
         this@KanaKanjiEngine.systemSuccinctBitVectorTangoLBS = systemSuccinctBitVectorTangoLBS
+        // 点数表（NkScore）の未知語・接続コストの口（2026-12-17）。表が無ければ使われない。
+        com.kazumaproject.markdownhelperkeyboard.converter.sumirelm.NkScoreStage.dict = nkScoreDict()
 
 
         // Single Kanji
@@ -3167,6 +3169,46 @@ class KanaKanjiEngine {
         )
     }
 
+
+    /**
+     * 点数表（[com.kazumaproject.markdownhelperkeyboard.converter.sumirelm.NkScore]）用のシステム辞書の口（2026-12-17）:
+     * 読みの前方一致ごとの語（表記は辞書そのまま、SystemDictionaryErrata は当てない = SystemDictionaryDumpTest と同じ）と接続コスト。
+     */
+    private fun nkScoreDict(): com.kazumaproject.markdownhelperkeyboard.converter.sumirelm.NkScore.Dict {
+        val yomi = systemYomiTrie
+        val tango = systemTangoTrie
+        val token = systemTokenArray
+        val lbs = systemSuccinctBitVectorLBSYomi
+        val leaf = systemSuccinctBitVectorIsLeafYomi
+        val tok = systemSuccinctBitVectorTokenArray
+        val tangoLbs = systemSuccinctBitVectorTangoLBS
+        val matrix = connectionMatrix
+        return object : com.kazumaproject.markdownhelperkeyboard.converter.sumirelm.NkScore.Dict {
+            override fun prefixEntries(s: String, from: Int, maxLen: Int): Array<List<com.kazumaproject.markdownhelperkeyboard.converter.sumirelm.NkScore.Mz>?> {
+                val out = arrayOfNulls<List<com.kazumaproject.markdownhelperkeyboard.converter.sumirelm.NkScore.Mz>>(maxLen + 1)
+                val sub = s.substring(from, minOf(s.length, from + maxLen))
+                for (hit in yomi.commonPrefixSearchWithNodeIndex(sub, 0, lbs)) {
+                    val p = hit.yomi
+                    if (p.isEmpty() || p.length > maxLen || hit.nodeIndex <= 0) continue
+                    val termId = yomi.getTermId(hit.nodeIndex, leaf)
+                    if (termId < 0) continue
+                    val list = ArrayList<com.kazumaproject.markdownhelperkeyboard.converter.sumirelm.NkScore.Mz>()
+                    token.forEachDictionaryByYomiTermId(termId, tok) { pti, cost, nodeId ->
+                        val t = when (nodeId) {
+                            -2 -> p
+                            -1 -> buildString(p.length) { for (c in p) append(if (c in '\u3041'..'\u3096') c + 0x60 else c) }
+                            else -> tango.getLetter(nodeId, succinctBitVector = tangoLbs)
+                        }
+                        list.add(com.kazumaproject.markdownhelperkeyboard.converter.sumirelm.NkScore.Mz(t, token.leftIds[pti.toInt()].toInt(), token.rightIds[pti.toInt()].toInt(), cost.toInt()))
+                    }
+                    out[p.length] = list
+                }
+                return out
+            }
+
+            override fun conn(rid: Int, lid: Int): Int = matrix.cost(rid, lid)
+        }
+    }
 }
 
 /** TextUtils.isDigitsOnly と同じ判定（空文字は true）。android 非依存にして JVM テストから変換を呼べるようにする。 */
