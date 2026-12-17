@@ -575,6 +575,7 @@ object NkScoreStage {
         if (!enabled) return null
         val m = model ?: return null
         val d = dict ?: return null
-        return try { m.rerank(input, pool, order, d, isProtected) } catch (e: RuntimeException) { null }
+        // 表の mmap が読めない（端末の記憶域の不調など）ときも変換は従来どおり続ける
+        return try { m.rerank(input, pool, order, d, isProtected) } catch (e: RuntimeException) { null } catch (e: InternalError) { null }
     }
 }

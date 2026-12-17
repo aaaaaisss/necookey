@@ -436,3 +436,18 @@ kt 行数（`git ls-files '*.kt'` の合計）: 204,548 → 176,083（**-28,465 
   正しい文 100 あたり誤った印 約 4.6、誤った範囲の 26% に印。
 - ネット語（SupplementLexicon.ENTRIES_SLANG_1215、knob slang1215）: ガイジ ニキ イッチ サンガツ ノンケ ネトウヨ やきう やきう民 ツイカス。
   big pain 3125→2956（big 55 文・pairs 37 文が変化、すべてこの語で直り）・pairs 2454→2349、崩れ 0、小 12 セット・regress_*・歯止め（買って/県庁/困難/広島県/三年）不変。
+
+## 2026-12-17（点数表 nks1: 新しい採点モデルで古典の上位 12 を並べ替え、ブランチ hark-1215）
+
+- 英語への変換（latin 辺）はオフ（551dee6）。
+- 点数表（`converter/sumirelm/NkScore.kt`、`NkScoreStage`）: リランカーの段（SumireLmGate、歯止めまで済んだ並び）の上位 12 件だけを、
+  UniDic の (表記, 読み) 3-gram（チャット o2c ＋ CC-100）＋ 分布クラス 3-gram ＋ Mozc 語コスト・接続コストの点（強制デコード、正確な Viterbi）と
+  古典の順位で並べ替える（条件付きロジット、壊し罰つき学習）。候補は増やさない。先頭がユーザー辞書・学習なら何もしない。歯止め・学習・ユーザー辞書はそのまま。
+  未知語はアプリのシステム辞書（KanaKanjiEngine.nkScoreDict）。zenz は一切使っていない。
+- 表は APK に入れない。lm-data ブランチの `nks1.zip`（29.7MB、展開 61MB、sha256 6dfd4d91…）を設定 → 辞書 →「変換の表を読み込む」で選ぶと
+  files/sumire_lm/nks/ に入る（リランカー表 h56 などが先に入っていること）。表が無ければ従来どおり。`NkScoreStage.enabled=false` で無効。
+- オフライン（h1217、pain.py、保留セット）: big_te 1467→1321（−10.0%、直り 79 / 壊し 4）、pairs 2454→2240（−8.7%、102 / 12）、
+  小 12 セット 364→351（−3.6%、18 / 14、reg 3→3、rdev 70→65）。
+- 一致: NkScoreParityTest（tools/nks/parity.tsv、182 文）で Python 参照実装（tools/nks/nks.py）と並び 182/182、点の差 3e-14。
+  1 回の並べ替え（JVM、この VM）: 打鍵中（辞書引きは前の打鍵で済み）中央値 1.5ms、初回 3.7ms。非同期の並べ替えの段の中で走る（打鍵の道ではない）。
+- 作り方: tools/nks/（export.py → 表、fsc2.py → 点、rr.py → 重み、mkparity.py → 見本、mkzip.py → zip）。
