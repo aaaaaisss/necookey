@@ -24,6 +24,14 @@ object SumireLmGate {
     @Volatile
     @JvmStatic
     var guards1107: Boolean = true
+    /** カタカナ化差し戻しガード（A/B 検証用）。 */
+    @Volatile
+    @JvmStatic
+    var katakanaSwapGuard: Boolean = true
+    /** ガード適用の上限読み長（A/B 検証用。実測で 16+ 文字が変更の 66.3% / net -57）。既定は制限なし。 */
+    @Volatile
+    @JvmStatic
+    var maxGuardReadingLen: Int = Int.MAX_VALUE
     /** 設定値（百分の一単位）の既定 = マージン 0.50。 */
     const val DEFAULT_MARGIN_THRESHOLD_CENTS = 50
 
@@ -117,8 +125,9 @@ object SumireLmGate {
             // 短い読み（2〜3 字）を、Sumire が 1 位にしていない 1 字漢字（おけ→岡、くさ→日 のような稀な読み）に替えない。
             order = listOf(0) + order.filter { it != 0 }
         }
-        keepHiraganaOverKatakanaSwap(pool, order, scores)?.let { order = it }
-        if (guards1107) {
+        val withinGuardLen = input.length <= maxGuardReadingLen
+        if (katakanaSwapGuard && withinGuardLen) keepHiraganaOverKatakanaSwap(pool, order, scores)?.let { order = it }
+        if (guards1107 && withinGuardLen) {
             val toks = inputs.map { it.tokens }
             keepHiraganaOverSingleKanjiSwap(toks, order, scores)?.let { order = it }
             avoidSentenceInitialParticle(leftContext, toks, inputs.map { it.readings }, order, scores)?.let { order = it }
@@ -184,11 +193,23 @@ object SumireLmGate {
         ) { k -> pool[k].type == CANDIDATE_TYPE_USER_DICTIONARY || pool[k].type == CANDIDATE_TYPE_LEARNED_DICTIONARY }?.let { order = it }
         // 点数表（2026-12-17、[NkScoreStage]）: 歯止めまで済んだ並びの上位 12 件だけを新しい採点モデル（強制デコードの点＋古典の順位）で
         // 並べ替える。候補は増やさない。先頭がユーザー辞書・学習なら何もしない。表（files/sumire_lm/nks/）が無い・無効なら従来どおり。
-        com.kazumaproject.markdownhelperkeyboard.converter.sumirelm.NkScoreStage.apply(input, pool.map { it.string }, order) { k ->
-            pool[k].type == CANDIDATE_TYPE_USER_DICTIONARY || pool[k].type == CANDIDATE_TYPE_LEARNED_DICTIONARY
-        }?.let { order = it }
+        val preNkOrder = order
+        var nkReordered = false
+        if (!contextKept) {
+            com.kazumaproject.markdownhelperkeyboard.converter.sumirelm.NkScoreStage.apply(input, pool.map { it.string }, order) { k ->
+                pool[k].type == CANDIDATE_TYPE_USER_DICTIONARY || pool[k].type == CANDIDATE_TYPE_LEARNED_DICTIONARY
+            }?.let { order = it; nkReordered = (it != preNkOrder) }
+        }
         debugSink?.invoke(pool, inputs, feats, scores, order)
-        val margin = if (order.size > 1) scores[order[0]] - scores[order[1]] else null
+        val margin = if (order.size > 1) {
+            if (nkReordered) {
+                val fs = com.kazumaproject.markdownhelperkeyboard.converter.sumirelm.NkScoreStage.model?.lastScores
+                if (fs != null && fs.size >= 2) {
+                    val s = fs.sortedArrayDescending()
+                    s[0] - s[1]
+                } else null
+            } else scores[order[0]] - scores[order[1]]
+        } else null
         return Decision(top = pool[order[0]], margin = margin, ranked = order.map { pool[it] }, scores = order.map { scores[it] })
     }
 

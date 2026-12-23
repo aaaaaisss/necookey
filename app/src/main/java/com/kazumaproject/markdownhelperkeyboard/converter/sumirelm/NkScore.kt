@@ -122,7 +122,7 @@ class NkScore private constructor(
                 val o = best[m.surface]
                 if (o == null || m.cost < o.cost) best[m.surface] = m
             }
-            out[len] = best.values.filter { !lex.isCorpusSurface(it.surface) }
+            out[len] = best.values.filter { !lex.hasReadingSurface(sub, 0, len, it.surface) }
         }
         synchronized(mzCache) { mzCache[sub] = out }
         return out
@@ -198,8 +198,10 @@ class NkScore private constructor(
                             if (targets[q].startsWith(ed.surface, tp)) { g2 = q; break }
                         }
                         if (g2 < 0) continue
-                        var t = sc + ed.stat + w[0] * lm.logp(u, v, ed.wid, true) + w[11] * lm2.logp(u, v, ed.wid, true) +
-                            w[14] * (lmc.logp(c1, c2, ed.cls, false) + ed.pw)
+                        val lp1 = lm.logp(u, v, ed.wid, true)
+                        val lp2 = lm2.logp(u, v, ed.wid, true)
+                        val lmTerm = NkScoreStage.combineLm(w[0], lp1, w[11], lp2)
+                        var t = sc + ed.stat + lmTerm + w[14] * (lmc.logp(c1, c2, ed.cls, false) + ed.pw)
                         t += if (rid >= 0 && ed.lid >= 0) w[5] * (dict.conn(rid, ed.lid) / 1000.0) else w[6]
                         h[i + ed.j].putMax(pack(tp + ed.surface.length, hv, ed.hid, ed.rid, g2), t)
                     }
@@ -220,7 +222,10 @@ class NkScore private constructor(
                 if (targets[q].length != tp || lcp[g * m + q] < tp) continue
                 if (t.isNaN()) {
                     val u = lmId(hu); val v = lmId(hv)
-                    t = fin.valAt(slot) + w[0] * lm.logp(u, v, EOS, true) + w[11] * lm2.logp(u, v, EOS, true) +
+                    val lp1 = lm.logp(u, v, EOS, true)
+                    val lp2 = lm2.logp(u, v, EOS, true)
+                    val lmTerm = NkScoreStage.combineLm(w[0], lp1, w[11], lp2)
+                    t = fin.valAt(slot) + lmTerm +
                         w[14] * lmc.logp(clsOf(hu), clsOf(hv), bigK + 2674, false)
                 }
                 val o = out[q]
@@ -436,6 +441,15 @@ class NkScore private constructor(
         fun ucls(w: Int) = b.getInt(uclsB + 4 * w)
         fun pwc(w: Int) = b.getFloat(pwcB + 4 * w).toDouble()
         fun isCorpusSurface(s: String) = bys.contains(s)
+        /** (reading, surface) の組がコーパス語彙にあるか（別読みで出た表記をシステム辞書から誤って落とさない）。 */
+        fun hasReadingSurface(reading: CharSequence, from: Int, to: Int, surface: String): Boolean {
+            val idx = readings.lowerBound(reading, from, to)
+            if (idx >= readings.n || readings.compare(idx, reading, from, to) != 0) return false
+            for (e in roff(idx) until roff(idx + 1)) {
+                if (surfaces.compare(wid(e), surface, 0, surface.length) == 0) return true
+            }
+            return false
+        }
     }
 
     /** 3-gram（補間・絶対ディスカウント、刈り込み・8 bit 量子化）。書式は h1217/export.py。 */
@@ -570,6 +584,25 @@ object NkScoreStage {
 
     /** 無効化の口（設定・評価）。false なら従来どおり。 */
     @Volatile var enabled: Boolean = true
+
+    /** o2c.lm / cc.lm の線形混合係数（null = 従来の対数線形加算、0.0..1.0 = log-sum-exp 線形混合）。 */
+    @Volatile var linearMixAlpha: Double? = null
+
+    fun combineLm(w0: Double, lp1: Double, w11: Double, lp2: Double): Double {
+        val alpha = linearMixAlpha ?: return w0 * lp1 + w11 * lp2
+        val pSum = w0 + w11
+        val a = when {
+            alpha <= 0.0 -> lp2
+            alpha >= 1.0 -> lp1
+            else -> {
+                val x = kotlin.math.ln(alpha) + lp1
+                val y = kotlin.math.ln(1.0 - alpha) + lp2
+                val m = max(x, y)
+                m + kotlin.math.ln(kotlin.math.exp(x - m) + kotlin.math.exp(y - m))
+            }
+        }
+        return pSum * a
+    }
 
     fun apply(input: String, pool: List<String>, order: List<Int>, isProtected: (Int) -> Boolean): List<Int>? {
         if (!enabled) return null

@@ -4,4 +4,6 @@
 <full-backup-content>
     <exclude domain="file" path="sumire_lm/"/>
     <exclude domain="external" path="sumire_lm/"/>
+    <exclude domain="file" path="s9/"/>
+    <exclude domain="external" path="s9/"/>
 </full-backup-content>

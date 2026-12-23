@@ -39,7 +39,7 @@ object CandidateRerankers {
     /** [src]（ディレクトリ、または端末のアセット sumire_lm/ を直接 mmap する読み口）から読む。 */
     fun load(src: TableSource): CandidateReranker? =
         formats.firstNotNullOfOrNull { f -> if (f.requiredFiles.all { src.isFile(it) }) f.load(src) else null }
-            ?.also { loadNkScore(src) }
+            .also { if (it != null) loadNkScore(src) else NkScoreStage.model = null }
 
     /** 点数表（表の下位 nks/、2026-12-17）を [NkScoreStage.model] に入れる。無い・壊れていれば null（従来どおり）。 */
     private fun loadNkScore(src: TableSource) {

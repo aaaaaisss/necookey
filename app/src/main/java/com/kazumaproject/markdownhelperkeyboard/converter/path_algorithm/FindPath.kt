@@ -998,7 +998,7 @@ class FindPath(
 
         private val defaultNgramRuleScorer: NgramRuleScorer = NgramRuleScorer.createDefault()
         private val bosNodes: List<Node> = listOf(BOS)
-        private const val MAX_BUNSETSU_SPLIT_PATTERNS = 4
+        private const val MAX_BUNSETSU_SPLIT_PATTERNS = 8
 
         /** 文節チップ: 元の区切り規則に戻す（NK_CHIP_V0=1）。 */
         @Volatile
@@ -2251,7 +2251,6 @@ class FindPath(
             if (!first.containsAll(second) && !second.containsAll(first)) {
                 val combined = (first + second).distinct().sorted()
                 if (result.none { it == combined }) result.add(combined)
-                return result
             }
         }
         val examinedPatterns = ArrayList<List<Int>>(MAX_BUNSETSU_SPLIT_PATTERNS)

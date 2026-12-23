@@ -115,8 +115,16 @@ class SumireLmTyped private constructor(
         }
         val isP = { j: Int -> seq[j].cls == 3 || seq[j].cls == 4 }
         for (i in 0 until n - 1) {
-            if (seq[i].cls == 1 && seq[i + 1].cls == 2 && seq[i + 1].s in caseP) {
-                val j = nxt(i + 1, 4, isP); if (j >= p0) add(mixk(1, seq[i].id, seq[i + 1].id, seq[j].id), seq[i].id, seq[j].id)
+            if (seq[i].cls == 1) {
+                val cp = when {
+                    seq[i + 1].cls == 2 && seq[i + 1].s in caseP -> i + 1
+                    i + 2 < n && seq[i + 2].cls == 2 && seq[i + 2].s in caseP &&
+                        seq[i + 1].s in setOf("なんか", "とか", "だけ", "って", "など", "こそ", "すら", "まで", "ばかり") -> i + 2
+                    else -> -1
+                }
+                if (cp >= 0) {
+                    val j = nxt(cp, 4, isP); if (j >= p0) add(mixk(1, seq[i].id, seq[cp].id, seq[j].id), seq[i].id, seq[j].id)
+                }
             }
             if (seq[i].cls == 1 && seq[i + 1].s == "の") {
                 val j = nxt(i + 1, 2) { seq[it].cls == 1 }; if (j >= p0) add(mixk(2, seq[i].id, seq[i + 1].id, seq[j].id), seq[i].id, seq[j].id)
@@ -150,16 +158,19 @@ class SumireLmTyped private constructor(
     }
 
     private fun rs(b: Map<String, String>, cand: List<Tok>, f: HashMap<String, Double>) {
-        val t = b.getValue("table"); val out = b.getValue("out"); var s = 0.0; var mn = 0.0; var kana = 0; var any = false
+        val t = b.getValue("table"); val out = b.getValue("out")
+        val oovLp = b["oov_lp"]?.toDoubleOrNull() ?: -8.0
+        var s = 0.0; var mn = 0.0; var kana = 0; var oov = 0; var any = false
         for (x in cand) {
             if (x.r.isEmpty()) continue
             val key = SumireLmReranker.strHash(x.r + "\t" + x.s, 0, x.r.length + 1 + x.s.length)
             val i = tabs.getValue(t).find(key)
-            val v = if (i >= 0) lp(t, i) else 0.0
+            val v = if (i >= 0) lp(t, i) else { oov++; oovLp }
             s += v; mn = if (!any) v else min(mn, v); any = true
             if (i >= 0 && x.s.all { it in 'ぁ'..'ゖ' }) kana++
         }
         f["${out}_sum"] = s; f["${out}_min"] = mn; f["${out}_kana"] = kana.toDouble()
+        f["${out}_oov"] = oov.toDouble()
     }
 
     override fun score(context: String, cands: List<SumireLmReranker.Input>): DoubleArray = run(context, cands, null)
@@ -193,6 +204,7 @@ class SumireLmTyped private constructor(
         val nctx = nfkc(context)
         val ctxT = (if (nctx.isEmpty()) emptyList() else viterbi(nctx)).map { tok(it, "") }
         val pre = if (ctxT.isEmpty()) listOf(Tok("", 0L, 0, "")) else ctxT.takeLast(3)
+        val spmiCtx = ctxT.filter { isContent(it) }.takeLast(6)
         val toks = cands.map { c ->
             val norm = nfkc(c.surface); val t = c.tokens.map { nfkc(it) }
             val ok = t.isNotEmpty() && t.joinToString("") == norm
@@ -210,7 +222,7 @@ class SumireLmTyped private constructor(
                     val x = (cch + st.codePoints().toArray().map { it.toLong() }).toLongArray(); lm(b, x, cch.size, f)
                 } else lm(b, seq.map { it.id }.toLongArray(), pre.size, f)
                 "frame" -> frame(b, seq, pre.size, f)
-                "spmi" -> spmi(b, ct, ctxT.takeLast(3), common, f)
+                "spmi" -> spmi(b, ct, spmiCtx, common, f)
                 "rs" -> rs(b, ct, f)
             }
             f["cost"] = cd.cost / 1000.0; f["dcost"] = (cd.cost - c0) / 1000.0; f["lrank"] = ln1p(cd.rank.toDouble())

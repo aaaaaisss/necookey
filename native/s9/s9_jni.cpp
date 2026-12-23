@@ -109,6 +109,71 @@ extern "C" __attribute__((visibility("default"))) int s9_mark(void* hp, const ui
     return n;
 }
 
+
+// Per-span margin mode: keeps s9_mark ABI intact and additionally computes spanMargins[i] =
+// min_{p in 1..np-1: path p does not contain exact same (start, end, surface) word as top path[i]} (costs[p] - costs[0]).
+// Prevents a harmless variant tie at one span in a long sentence from collapsing margins on unrelated spans.
+extern "C" __attribute__((visibility("default"))) int s9_mark_spans(void* hp, const uint16_t* ctx, int nctx, const uint16_t* kana, int nk,
+                                                                    int k, int32_t* ends, int32_t* lens, int wcap, uint16_t* text, int tcap,
+                                                                    double* margin, double* spanMargins) {
+    auto* h = static_cast<Handle*>(hp);
+    if (margin) *margin = 0;
+    if (!h || !h->e || nk <= 0 || k <= 0) return 0;
+    std::lock_guard<std::mutex> lk(h->mu);
+    std::vector<uint16_t> out(1 << 16);
+    const int r = kkc_convert(h->e, ctx, nctx, kana, nk, k, 1, out.data(), int(out.size()));
+    if (r <= 0) return 0;
+    std::vector<double> costs(static_cast<size_t>(k));
+    std::vector<int32_t> counts(static_cast<size_t>(k));
+    std::vector<int32_t> e2(static_cast<size_t>(1) << 14), l2(static_cast<size_t>(1) << 14);
+    std::vector<uint16_t> t2(static_cast<size_t>(1) << 16);
+    const int np = kkc_last_paths(h->e, k, costs.data(), counts.data(), e2.data(), l2.data(), int(e2.size()), t2.data(), int(t2.size()));
+    if (np <= 0) return 0;
+    if (margin) *margin = np > 1 ? costs[1] - costs[0] : 1e9;
+    const int n = counts[0];
+    if (n <= 0 || n > wcap) return 0;
+    int tl = 0;
+    std::vector<int32_t> topStart(static_cast<size_t>(n)), topOff(static_cast<size_t>(n));
+    for (int i = 0; i < n; i++) {
+        topStart[size_t(i)] = (i == 0) ? 0 : e2[size_t(i - 1)];
+        topOff[size_t(i)] = tl;
+        ends[i] = e2[size_t(i)];
+        lens[i] = l2[size_t(i)];
+        tl += l2[size_t(i)];
+    }
+    if (tl > tcap) return 0;
+    std::memcpy(text, t2.data(), size_t(tl) * sizeof(uint16_t));
+    if (spanMargins) {
+        for (int i = 0; i < n; i++) spanMargins[i] = 1e9;
+        int wp = counts[0];
+        int tp = tl;
+        for (int p = 1; p < np; p++) {
+            const double diff = costs[size_t(p)] - costs[0];
+            const int pc = counts[size_t(p)];
+            for (int i = 0; i < n; i++) {
+                if (diff >= spanMargins[i]) continue;
+                bool matched = false;
+                int curT = tp;
+                for (int j = 0; j < pc; j++) {
+                    const int ps = (j == 0) ? 0 : e2[size_t(wp + j - 1)];
+                    const int pe = e2[size_t(wp + j)];
+                    const int pl = l2[size_t(wp + j)];
+                    if (ps == topStart[size_t(i)] && pe == ends[i] && pl == lens[i] &&
+                        std::memcmp(t2.data() + curT, t2.data() + topOff[size_t(i)], size_t(pl) * sizeof(uint16_t)) == 0) {
+                        matched = true;
+                        break;
+                    }
+                    curT += pl;
+                }
+                if (!matched) spanMargins[i] = diff;
+            }
+            for (int j = 0; j < pc; j++) tp += l2[size_t(wp + j)];
+            wp += pc;
+        }
+    }
+    return n;
+}
+
 extern "C" {
 
 JNIEXPORT jlong JNICALL Java_com_kazumaproject_markdownhelperkeyboard_s9_S9Native_nativeOpen(

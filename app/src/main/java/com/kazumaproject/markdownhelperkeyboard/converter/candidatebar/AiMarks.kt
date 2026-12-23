@@ -12,7 +12,7 @@ import java.text.Normalizer
 data class AiMark(val start: Int, val end: Int, val surface: String)
 
 /** S9 の 1 位（語の読みの範囲と表記）と 1 位・2 位の経路コストの差。 */
-data class AiTop(val margin: Double, val words: List<ChipWord>)
+data class AiTop(val margin: Double, val words: List<ChipWord>, val spanMargins: DoubleArray? = null)
 
 object AiMarks {
     /**
@@ -38,18 +38,24 @@ object AiMarks {
         minMargin: Double = DEFAULT_MIN_MARGIN,
         isProtected: (ChipWord) -> Boolean = { false },
     ): List<AiMark> {
-        if (ai.margin < minMargin) return emptyList()
+        val perSpan = ai.spanMargins?.takeIf { it.size == ai.words.size }
+        if (perSpan == null && ai.margin < minMargin) return emptyList()
         if (!covers(ours, reading.length) || !covers(ai.words, reading.length)) return emptyList()
         val ourCuts = ours.mapTo(HashSet()) { it.end }
         val common = listOf(0) + ai.words.map { it.end }.filter { it in ourCuts }
         val out = ArrayList<AiMark>()
         for ((a, b) in common.zipWithNext()) {
             val mine = ours.filter { it.start >= a && it.end <= b }
-            val theirs = ai.words.filter { it.start >= a && it.end <= b }
+            val theirIdx = ai.words.indices.filter { ai.words[it].start >= a && ai.words[it].end <= b }
+            val theirs = theirIdx.map { ai.words[it] }
             val s1 = mine.joinToString("") { it.output }
             val s2 = theirs.joinToString("") { it.output }
             if (s1 == s2 || s2.isEmpty() || isVariant(s1, s2)) continue
             if (mine.any(isProtected)) continue
+            if (perSpan != null) {
+                val spanMargin = theirIdx.minOfOrNull { perSpan[it] } ?: 0.0
+                if (spanMargin < minMargin) continue
+            }
             out += AiMark(a, b, s2)
         }
         return out

@@ -19,6 +19,11 @@ object DependencyCue {
         val size: Int get() = keys.size
         /** 名詞\t語幹 の PPMI×16、無ければ null。 */
         fun ppmi(pair: String): Int? = keys.find(pair).let { if (it >= 0) keys.intValue(it) else null }
+        /** 格助詞付きキー（名詞\t助詞\t語幹）を優先し、無ければ 名詞\t語幹 へバックオフ。 */
+        fun ppmiWithCase(noun: String, particle: String, stem: String): Int? {
+            val exact = ppmi("$noun\t$particle\t$stem")
+            return exact ?: ppmi("$noun\t$stem")
+        }
         /** 表の名詞か（表のいずれかの組の名詞）。 */
         fun isNoun(s: String): Boolean = '\t' !in s && keys.hasPrefix(s + "\t")
     }
@@ -29,6 +34,10 @@ object DependencyCue {
     /** PPMI 1 あたりの並べ替えの点（h56 の線形モデルの単位）。dev/in で選んだ値（オフライン近似 in +1/−0、他 0/0）。 */
     @Volatile
     var weight: Double = 0.25
+
+    /** クロス境界・かな混じり比較を有効化（評価フラグ、既定 false）。 */
+    @Volatile
+    var allowCrossBoundary: Boolean = false
 
     /** 確認用（メモリだけ）: 加点で 1 位が替わった回数。 */
     @Volatile
@@ -110,6 +119,12 @@ object DependencyCue {
 
     /** 読みの区切りが同じで、違う節点がどれも両方に漢字を含む。 */
     internal fun eligible(at: List<String>, ar: List<String>, xt: List<String>, xr: List<String>): Boolean {
+        if (allowCrossBoundary) {
+            if (at.isEmpty() || xt.isEmpty() || ar.isEmpty() || xr.isEmpty()) return false
+            if (at == xt) return false
+            if (ar.joinToString("") != xr.joinToString("")) return false
+            return at.any(::hasKanji) || xt.any(::hasKanji)
+        }
         if (ar != xr || at.size != xt.size || at.size != ar.size) return false
         var diff = false
         for (i in at.indices) {

@@ -15,9 +15,10 @@ import java.util.zip.ZipInputStream
  */
 object SumireLmTableStore {
     const val DIR_NAME = "sumire_lm"
-    const val EXPECTED_SHA256 = "5b040b8f9401adcfefe19daf67e4717468b308fea0b9bc5e8003db68e57e8196"
+    const val EXPECTED_SHA256 = "5b7a966f9bc0996202195325af760f7796100c14d16534ef79fa29db7116deb3"
     /** ほかに知っている zip（点数表つき・点数表だけ、2026-12-17）。 */
     val KNOWN_SHA256 = setOf(
+        "5b040b8f9401adcfefe19daf67e4717468b308fea0b9bc5e8003db68e57e8196", // sumire_lm_h56.zip（旧互換）
         "13f9ff4e60ae391d3514050914400a0a83a21fb58bca627f3e355c17f3638c23", // sumire_lm_h56_nks1.zip（h56 ＋ nks/）
         "6dfd4d912fbbe88133794e69bd8e131894ddf4b15cf4155dac57b4b79560313c", // nks1.zip（点数表だけ）
     )
@@ -165,8 +166,16 @@ object SumireLmTableStore {
         val target = dir(filesDir)
         if (!CandidateRerankers.isCompleteTable(target.list()?.toList().orEmpty())) throw InvalidTableException("reranker table (sumire_lm) not installed")
         val dst = File(target, NkScore.DIR)
-        dst.deleteRecursively()
-        if (!src.renameTo(dst)) throw IOException("could not move nks table into place")
+        val bak = File(target, "${NkScore.DIR}.bak")
+        bak.deleteRecursively()
+        val hadOld = dst.exists()
+        if (hadOld && !dst.renameTo(bak)) throw IOException("could not back up existing nks table")
+        if (!src.renameTo(dst)) {
+            if (hadOld) bak.renameTo(dst)
+            throw IOException("could not move nks table into place")
+        }
+        if (hadOld) bak.deleteRecursively()
+        runCatching { File(target, ".imported").writeText(sha, Charsets.UTF_8) }
         generation++
         progress(100)
         return Result(total, sha)

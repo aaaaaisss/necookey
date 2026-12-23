@@ -114,12 +114,22 @@ object DiscRerank {
     /**
      * [order] の 1 位が点の 1 位（歯止めが替えていない）ときだけ、替える候補を探す。替えるなら新しい順、替えないなら null。
      */
+    /** 再学習済み重みでの評価切替用フラグ（既存重み保護のため既定 false）。 */
+    @Volatile
+    var allowAfterGuard: Boolean = false
+
+    @Volatile
+    var allowScriptReduction: Boolean = false
+
+    @Volatile
+    var allowBoundaryChange: Boolean = false
+
     fun apply(surfaces: List<String>, tokens: List<List<String>>, readings: List<List<String>>, scores: DoubleArray, order: List<Int>, table: ByteBuffer? = weights): List<Int>? {
         val w = table ?: return null
         if (!enabled || order.size < 2) return null
         val byScore = scores.indices.sortedWith(compareByDescending<Int> { scores[it] }.thenBy { it })
         val top = byScore[0]
-        if (order[0] != top) return null
+        if (!allowAfterGuard && order[0] != top) return null
         val cands = byScore.take(TOPK).toMutableList()
         if (0 !in cands) cands.add(0)
         val crc = CRC32()
@@ -134,8 +144,8 @@ object DiscRerank {
             val c = cands[i]
             val s = scores[c] + dv[i]
             if (s <= s0 || dv[i] - dv[0] < margin || s <= bestS) continue
-            if (surfaces[c].count(::isKanji) < kan0 || surfaces[c].count(::isKatakana) < kat0) continue
-            if (segSig(readings[c]) != sig0) continue
+            if (!allowScriptReduction && (surfaces[c].count(::isKanji) < kan0 || surfaces[c].count(::isKatakana) < kat0)) continue
+            if (!allowBoundaryChange && segSig(readings[c]) != sig0) continue
             best = c; bestS = s
         }
         if (best < 0) return null

@@ -50,7 +50,7 @@ def nvar(corp, kind, k, ctxkeys, alpha=1.0):
         n += np.bincount(i[ok], minlength=len(ctxkeys))
     return n
 
-def build_lm(corp, kind, Kmax, cuts, beta, alpha=1.0, log=print):
+def build_lm(corp, kind, Kmax, cuts, beta, alpha=1.0, nv_scale=1.0, log=print):
     """→ tabs[k] = dict(keys, lp, bw|None, cnt)、unk。cuts[k-1] は次数 k の下限（非減少であること）。"""
     T = []
     for k in range(1, Kmax + 1):
@@ -68,7 +68,7 @@ def build_lm(corp, kind, Kmax, cuts, beta, alpha=1.0, log=print):
             d['lp'] = np.log((d['c'] + lam * pl) / (ch + lam))
             log('  k%d entries %d ctx-miss %d suf-miss %d' % (k, len(d['keys']), int((~okc).sum()), int((~oks).sum())))
         if k < Kmax:
-            d['nv'] = nvar(corp, kind, k + 1, d['keys'], alpha) + 1.0
+            d['nv'] = nvar(corp, kind, k + 1, d['keys'], alpha) * nv_scale + 1.0
             d['bw'] = np.log(beta * d['nv'] / (d['c'] + beta * d['nv']))
         else:
             d['nv'] = None; d['bw'] = None
