@@ -79,6 +79,36 @@ object NotationLayer {
      * 橋/箸 のような漢字同士の同音異義、光る/光 の活用語尾脱落、
      * 食べた/食べて の活用違いは束ねない。tools/eval_hark/notation_shadow.py と同一定義。
      */
+    /**
+     * 明示修正で結ばれた表記対も束ねる版。[explicitPairs] は
+     * (読み, 表記) の集合（UserHistory.explicitNotationPairs 由来）。
+     * わらわら/笑笑 のように規則では束ねられない表記好みは、ユーザーが
+     * 繰り返し直した対だけを束ねる（意味の競合を一般には束ねない）。
+     */
+    fun sameMeaningNotation(
+        reading: String,
+        a: String,
+        b: String,
+        explicitPairs: Set<Pair<String, String>>,
+    ): Boolean {
+        if (a == b) return true
+        if ((reading to a) in explicitPairs || (reading to b) in explicitPairs) return true
+        return sameMeaningNotation(reading, a, b)
+    }
+
+    /** [Variant.ownTendency] へ明示修正回数由来の傾向を供給して選ぶ。 */
+    fun chooseWithOwnTendency(
+        meaningId: String,
+        variants: List<Variant>,
+        reading: String,
+        ownTendencyOf: (String, String) -> Double,
+        partnerSurface: String? = null,
+    ): Choice? = choose(
+        meaningId,
+        variants.map { it.copy(ownTendency = ownTendencyOf(reading, it.surface)) },
+        partnerSurface,
+    )
+
     fun sameMeaningNotation(reading: String, a: String, b: String): Boolean {
         if (a == b) return true
         for ((x, _) in listOf(a to b, b to a)) {
@@ -155,6 +185,7 @@ object NotationLayer {
         words: List<ChipWord>,
         records: List<SegmentCandidateRecord>,
         partnerTexts: Collection<String>,
+        explicitPairs: Set<Pair<String, String>> = emptySet(),
     ): String {
         val classical = words.joinToString("") { it.output }
         if (partnerTexts.isEmpty() || words.isEmpty()) return classical
@@ -191,7 +222,7 @@ object NotationLayer {
             val classicalSpan = words.filter { it.start >= c.start && it.end <= c.end }
                 .joinToString("") { it.output }
             if (classicalSpan.isEmpty() || classicalSpan == c.surface) continue
-            if (!sameMeaningNotation(reading.substring(c.start, c.end), classicalSpan, c.surface)) continue
+            if (!sameMeaningNotation(reading.substring(c.start, c.end), classicalSpan, c.surface, explicitPairs)) continue
             if (classicalSpan.all { isKana(it) } && !c.surface.all { isKana(it) } &&
                 (kanjiFamilies[c.start to c.end]?.size ?: 0) > 1
             ) {

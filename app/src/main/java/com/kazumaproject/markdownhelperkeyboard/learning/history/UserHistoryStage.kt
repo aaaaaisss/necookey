@@ -103,6 +103,19 @@ object UserHistoryStage {
 
     fun knows(reading: String, surface: String): Boolean = synchronized(shared) { shared.knows(reading, surface) }
 
+    /** 表記好み学習の設定（既定オフ）。IMEService が設定値を反映する。 */
+    var notationPreferenceEnabled: Boolean
+        get() = UserHistory.notationPreferenceEnabled
+        set(value) { UserHistory.notationPreferenceEnabled = value }
+
+    /** 明示修正で結ばれた表記対（読み to 表記）。NotationLayer の束ね用。 */
+    fun explicitNotationPairs(): Set<Pair<String, String>> =
+        synchronized(shared) { shared.explicitNotationPairs().map { it.first to it.second }.toSet() }
+
+    /** 自分の表記傾向 0..1（NotationLayer.Variant.ownTendency の供給元）。 */
+    fun ownTendency(reading: String, surface: String): Double =
+        synchronized(shared) { shared.ownTendency(reading, surface) }
+
     fun clear() {
         synchronized(shared) { shared.clear() }
     }

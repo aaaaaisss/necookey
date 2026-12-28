@@ -1996,6 +1996,34 @@ class FlickKeyboardView @JvmOverloads constructor(
 
     private val motionTargets = mutableMapOf<Int, MotionTarget>()
     private val pointerDownTime = mutableMapOf<Int, Long>()
+
+    // 打鍵証拠の記録口（既定オフ）: DOWN位置だけ保持し、UPで集計へ渡す。
+    private data class EvidenceStart(val x: Float, val y: Float, val target: MotionTarget)
+    private val evidenceStarts = mutableMapOf<Int, EvidenceStart>()
+
+    private fun evidenceDown(pointerId: Int, displayX: Float, displayY: Float, target: MotionTarget?) {
+        if (!KeystrokeEvidenceRecorder.enabled || target == null) return
+        evidenceStarts[pointerId] = EvidenceStart(displayX, displayY, target)
+    }
+
+    private fun evidenceUp(pointerId: Int, displayX: Float, displayY: Float, durationMs: Long) {
+        val start = evidenceStarts.remove(pointerId) ?: return
+        if (!KeystrokeEvidenceRecorder.enabled) return
+        val view = start.target.view
+        val w = (view.width * start.target.displayScaleX).coerceAtLeast(1f)
+        val h = (view.height * start.target.displayScaleY).coerceAtLeast(1f)
+        val centerX = start.target.displayOriginX + w / 2f
+        val centerY = start.target.displayOriginY + h / 2f
+        val keyId = keyInfos.firstOrNull { it.view == view }?.keyData?.keyId
+        KeystrokeEvidenceRecorder.record(
+            keyId = keyId,
+            dxNorm = (start.x - centerX) / w,
+            dyNorm = (start.y - centerY) / h,
+            flickDxNorm = (displayX - start.x) / w,
+            flickDyNorm = (displayY - start.y) / h,
+            durationMs = durationMs,
+        )
+    }
     private val TAG = "FlickKeyboardViewTouch"
 
     private fun cancelInputControllers() {
@@ -2313,6 +2341,7 @@ class FlickKeyboardView @JvmOverloads constructor(
                     displayY = event.displayY(pointerIndex)
                 )
 
+                evidenceDown(pointerId, event.displayX(pointerIndex), event.displayY(pointerIndex), targetView)
                 targetView?.let { target ->
                     motionTargets[pointerId] = target
                     dispatchPointerEvent(
@@ -2456,6 +2485,16 @@ class FlickKeyboardView @JvmOverloads constructor(
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 val actionToDispatch =
                     if (action == MotionEvent.ACTION_UP) MotionEvent.ACTION_UP else MotionEvent.ACTION_CANCEL
+                if (action == MotionEvent.ACTION_UP) {
+                    evidenceUp(
+                        pointerId,
+                        event.displayX(pointerIndex),
+                        event.displayY(pointerIndex),
+                        event.eventTime - (pointerDownTime[pointerId] ?: event.eventTime),
+                    )
+                } else {
+                    evidenceStarts.remove(pointerId)
+                }
 
                 motionTargets[pointerId]?.let { target ->
                     val downTime = pointerDownTime[pointerId]!!

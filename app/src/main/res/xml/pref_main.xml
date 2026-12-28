@@ -160,6 +160,15 @@
                 android:summary="@string/st_phase1_diagnostics_summary"
                 android:title="@string/st_phase1_diagnostics" />
             <Preference
+                android:key="phase1_diagnostics_view_preference"
+                android:summary="@string/st_phase1_diagnostics_view_summary"
+                android:title="@string/st_phase1_diagnostics_view" />
+            <SwitchPreferenceCompat
+                android:defaultValue="false"
+                android:key="necookey_notation_preference"
+                android:summary="@string/st_notation_preference_summary"
+                android:title="@string/st_notation_preference" />
+            <Preference
                 android:key="s9_model_import_preference"
                 android:title="@string/st_s9_model_import" />
             <Preference

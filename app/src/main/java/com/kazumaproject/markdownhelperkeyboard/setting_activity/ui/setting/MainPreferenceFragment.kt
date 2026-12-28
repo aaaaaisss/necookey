@@ -19,6 +19,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.preference.Preference
 import com.kazumaproject.markdownhelperkeyboard.R
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.CorrectionLog
+import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.Phase1Diagnostics
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.ScreenContextStore
 import com.kazumaproject.markdownhelperkeyboard.converter.sumirelm.SumireLmTableStore
 import com.kazumaproject.markdownhelperkeyboard.ime_service.screen_context.ScreenContextAccessibilityService
@@ -284,6 +285,7 @@ class MainPreferenceFragment : AsyncPreferenceFragment() {
         }
         refreshNextWordSummary()
         bindCorrectionLogSection()
+        bindPhase1DiagnosticsSection()
         bindSumireLmTableSection()
         bindS9ModelSection()
     }
@@ -390,6 +392,39 @@ class MainPreferenceFragment : AsyncPreferenceFragment() {
                     dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled = entries.isNotEmpty()
                     dialog.getButton(AlertDialog.BUTTON_NEUTRAL)?.isEnabled = entries.isNotEmpty()
                 }
+        }
+    }
+
+    // ---- 第1期実機確認ログ（数字のみ、ファイル保存） ----
+
+    /** 保存先は外部ファイル領域（Android/data/<package>/files/）、無ければ内部 files/。 */
+    private fun phase1DiagnosticsFile(): java.io.File {
+        val ctx = requireContext()
+        val ext = java.io.File(ctx.getExternalFilesDir(null), Phase1Diagnostics.FILE_NAME)
+        return if (ext.isFile) ext else java.io.File(ctx.filesDir, Phase1Diagnostics.FILE_NAME)
+    }
+
+    private fun bindPhase1DiagnosticsSection() {
+        findPreference<Preference>("phase1_diagnostics_view_preference")?.setOnPreferenceClickListener {
+            val context = requireContext()
+            val file = phase1DiagnosticsFile()
+            viewLifecycleOwner.lifecycleScope.launch {
+                val text = withContext(Dispatchers.IO) {
+                    runCatching { if (file.isFile) file.readText() else "" }.getOrDefault("")
+                }
+                if (!isAdded) return@launch
+                AlertDialog.Builder(context)
+                    .setTitle(R.string.st_phase1_diagnostics_view)
+                    .setMessage(text.ifBlank { getString(R.string.st_phase1_diagnostics_empty) })
+                    .setPositiveButton(R.string.st_correction_log_copy) { _, _ ->
+                        val clipboard = context.getSystemService(ClipboardManager::class.java)
+                        clipboard?.setPrimaryClip(ClipData.newPlainText("necookey phase1 diagnostics", text))
+                        Toast.makeText(context, R.string.st_phase1_diagnostics_copied, Toast.LENGTH_SHORT).show()
+                    }
+                    .setNegativeButton(R.string.st_correction_log_close, null)
+                    .show()
+            }
+            true
         }
     }
 

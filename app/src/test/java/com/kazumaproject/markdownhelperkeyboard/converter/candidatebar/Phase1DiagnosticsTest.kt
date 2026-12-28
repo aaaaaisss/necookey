@@ -1,6 +1,8 @@
 package com.kazumaproject.markdownhelperkeyboard.converter.candidatebar
 
 import org.junit.Assert.assertTrue
+import java.io.File
+import java.nio.file.Files
 import org.junit.Test
 
 class Phase1DiagnosticsTest {
@@ -41,6 +43,30 @@ class Phase1DiagnosticsTest {
         } finally {
             Phase1Diagnostics.enabled = false
             Phase1Diagnostics.reset()
+        }
+    }
+
+    @Test
+    fun writeToSavesNumbersOnlyAndOnlyWhenEnabled() {
+        val dir = Files.createTempDirectory("phase1").toFile()
+        val file = File(dir, Phase1Diagnostics.FILE_NAME)
+        Phase1Diagnostics.enabled = false
+        Phase1Diagnostics.reset()
+        Phase1Diagnostics.writeTo(file, 123L)
+        assertTrue(!file.exists())
+
+        Phase1Diagnostics.enabled = true
+        try {
+            Phase1Diagnostics.recordS9Ms(12)
+            Phase1Diagnostics.writeTo(file, 456L)
+            val text = file.readText()
+            assertTrue(text.contains("epoch_ms=456"))
+            assertTrue(text.contains("s9 n=1"))
+            assertTrue(text.contains("partner_rate="))
+        } finally {
+            Phase1Diagnostics.enabled = false
+            Phase1Diagnostics.reset()
+            dir.deleteRecursively()
         }
     }
 }

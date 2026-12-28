@@ -11,6 +11,14 @@ package com.kazumaproject.markdownhelperkeyboard.converter.candidatebar
 object Phase1Diagnostics {
     const val PREF_KEY = "necookey_phase1_diagnostics"
 
+    /**
+     * 集計の保存ファイル名（数字のみ）。保存先は外部ファイル領域
+     * （Android/data/io.github.aaaaaisss.necookey/files/）で、ファイル
+     * マネージャーから取り出してそのまま貼れる。取れない端末では
+     * 内部 files/ に落とす（設定画面の表示・コピーでも読める）。
+     */
+    const val FILE_NAME = "phase1_diagnostics.txt"
+
     @Volatile var enabled: Boolean = false
 
     /** 受け入れ記録の由来（provenance）。長期学習への投入可否は由来で分ける。 */
@@ -110,10 +118,27 @@ object Phase1Diagnostics {
     private fun ratio(num: Int, den: Int): String =
         if (den == 0) "n/a" else "%.3f".format(num.toDouble() / den)
 
+    /**
+     * 集計を [file] に上書き保存する（最新スナップショットのみ、数字だけ）。
+     * 画面文・読み・表記は含まない。オフの間は何もしない。
+     */
+    fun writeTo(file: java.io.File, nowMs: Long = System.currentTimeMillis()) {
+        if (!enabled) return
+        val text = "phase1 diagnostics snapshot epoch_ms=$nowMs\n" + summary() + "\n"
+        synchronized(lock) {
+            val tmp = java.io.File(file.parentFile, file.name + ".tmp")
+            tmp.writeText(text)
+            if (!tmp.renameTo(file)) {
+                file.writeText(text)
+                tmp.delete()
+            }
+        }
+    }
+
     /** 実機確認の数字を1行ずつ返す。画面文・読み・表記は含まない。 */
     fun summary(): String = synchronized(lock) {
         val sb = StringBuilder()
-        sb.appendLine("phase1 diagnostics (memory only, no screen text stored)")
+        sb.appendLine("phase1 diagnostics (numbers only, no screen text stored)")
         sb.appendLine(
             "screen: samples=$screenSamples partner_rate=${ratio(screenWithPartner, screenSamples)} " +
                 "ui_noise_avg=${if (screenSamples == 0) "n/a" else "%.3f".format(uiNoiseSum / screenSamples)} " +

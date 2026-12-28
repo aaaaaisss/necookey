@@ -186,6 +186,7 @@ import com.kazumaproject.markdownhelperkeyboard.clipboard_history.database.ItemT
 import com.kazumaproject.markdownhelperkeyboard.converter.candidate.BunsetsuCandidateResult
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.SumireLmGate
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.CorrectionLog
+import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.CorrectionTypeStats
 import com.kazumaproject.markdownhelperkeyboard.converter.graph.ContextLexicon
 import com.kazumaproject.markdownhelperkeyboard.converter.graph.ScreenNames
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.ScreenContextStore
@@ -14258,6 +14259,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         )
         if (!shouldApplyCandidateResult(insertString, token)) return
         // 確定履歴の後段（learning/history、つなぎ目 1）: 学習が先頭を決めたら、それを出して並べ替えは回さない。
+        refreshNotationPreference()
         val historyPick = if (isLearnDictionaryMode == true) {
             UserHistoryStage.rewrite(insertString, conversion) { c -> chipSegmentation.segmentsByString[c.string].orEmpty() }
         } else {
@@ -15175,10 +15177,46 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             words = words,
             records = SumireLmGate.segmentRecordsFor(input),
             partnerTexts = partnerTexts,
+            explicitPairs = UserHistoryStage.explicitNotationPairs(),
         )
         if (aligned != classical) {
             NotationLayer.shadowSink?.invoke(input, classical, aligned)
             Timber.d("notation shadow: input=[%s] classical=[%s] aligned=[%s]", input, classical, aligned)
+        }
+    }
+
+    /** 表記好み学習の設定（既定オフ）を UserHistory へ反映する。 */
+    private fun refreshNotationPreference() {
+        UserHistoryStage.notationPreferenceEnabled = runCatching {
+            PreferenceManager.getDefaultSharedPreferences(applicationContext)
+                .getBoolean("necookey_notation_preference", false)
+        }.getOrDefault(false)
+    }
+
+    /**
+     * 第1期実機確認ログの保存（数字のみ）。外部ファイル領域
+     * Android/data/io.github.aaaaaisss.necookey/files/phase1_diagnostics.txt
+     * に最新スナップショットを上書きし、ファイルマネージャーや設定画面の
+     * 「実機確認ログを見る・コピー」から取り出して貼れる形にする。
+     * 画面文・読み・表記は保存しない。外部領域が取れない端末では内部 files/。
+     */
+    private fun writePhase1DiagnosticsFile() {
+        if (!Phase1Diagnostics.enabled) return
+        runCatching {
+            val dir = getExternalFilesDir(null) ?: filesDir
+            Phase1Diagnostics.writeTo(File(dir, Phase1Diagnostics.FILE_NAME))
+            // 打鍵証拠と変換ミスログ型の集計も同じ場所へ（数字・型のみ、原文なし）。
+            File(dir, "keystroke_evidence.txt").writeText(
+                com.kazumaproject.custom_keyboard.view.KeystrokeEvidenceRecorder.summary() + "\n"
+            )
+            val entries = CorrectionLog.read(File(filesDir, CorrectionLog.FILE_NAME))
+            CorrectionTypeStats.writeTo(File(dir, CorrectionTypeStats.FILE_NAME), entries)
+            // 学習ループの集計（件数だけ）: 表記好みの明示対と設定状態。
+            File(dir, "learning_loop_stats.txt").writeText(
+                "learning loop stats (counts only)\n" +
+                    "notation_preference_enabled=${UserHistoryStage.notationPreferenceEnabled}\n" +
+                    "explicit_notation_pairs=${UserHistoryStage.explicitNotationPairs().size}\n"
+            )
         }
     }
 
@@ -15198,6 +15236,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 .getBoolean(Phase1Diagnostics.PREF_KEY, false)
         }.getOrDefault(false)
         Phase1Diagnostics.enabled = phase1
+        com.kazumaproject.custom_keyboard.view.KeystrokeEvidenceRecorder.enabled = phase1
         if (phase1) {
             S9Discriminator.shadowEnabled = true
             SumireLmGate.pauseShadowEnabled = true
@@ -15226,6 +15265,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                     Phase1Diagnostics.recordScreen(StructuredScreenContext.quality(snaps))
                 }
             }
+            writePhase1DiagnosticsFile()
             if (!s9On) return@launch
             val s9T0 = System.nanoTime()
             val top = S9Engine.mark(applicationContext, left, input) ?: return@launch
@@ -15254,6 +15294,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 Phase1Diagnostics.recordDecisions(shadowDecisions)
                 if (Phase1Diagnostics.enabled) {
                     Timber.d("phase1 diagnostics:\n%s", Phase1Diagnostics.summary())
+                    writePhase1DiagnosticsFile()
                 }
             }
             if (marks.isEmpty()) return@launch
@@ -15561,6 +15602,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
     /** 並べ替えの 1 位に確定履歴の後段をかける（替えたら、その候補の区切りをチップ用の表にも足す）。 */
     private fun historyAfterRerank(insertString: String, rerankTop: Candidate, conversion: List<Candidate>): Candidate {
         if (isLearnDictionaryMode != true) return rerankTop
+        refreshNotationPreference()
         val source = chipBarSource?.takeIf { it.input == insertString }
         val segs = source?.segmentsByString.orEmpty()
         val pick = UserHistoryStage.rewrite(insertString, listOf(rerankTop) + conversion.filter { it.string != rerankTop.string }) { c ->

@@ -41,8 +41,8 @@ class UserHistory(
 
     private val items = LinkedHashMap<Item, Stat>()
     private val byReading = HashMap<String, MutableSet<Item>>()
-    /** 読み → 確定で使われた表記 → 最後の時刻（競合の証拠）。 */
-    private val accepted = LinkedHashMap<String, HashMap<String, Long>>()
+    /** 読み → 確定で使われた表記 → 時刻と回数（競合の証拠。回数は表記好みの競合比に使う）。 */
+    private val accepted = LinkedHashMap<String, HashMap<String, Stat>>()
     private val whole = LinkedHashMap<String, Whole>()
     private val symbolPicks = LinkedHashMap<Pair<String, String>, Int>()
     private val predictions = LinkedHashMap<Pair<String, String>, PredStat>()
@@ -148,8 +148,24 @@ class UserHistory(
         }
         if (best.first > 0) return best
         val free = items[Item(r, o, null, null)] ?: return best
-        val conflict = accepted[r]?.keys?.any { it != o } == true
-        if (conflict) return best
+        // 競合の回数（同じ読みで別表記を確定した回数の合計）。
+        val conflictCount = accepted[r]?.entries?.filter { it.key != o }?.sumOf { it.value.count } ?: 0
+        if (notationPreferenceEnabled) {
+            // 表記好み（設定で切り替え、既定オフ）: 明示修正（文脈なし項目の回数）が
+            // 2 回以上・読み3字以上なら、文脈が変わっても半減期30日で効かせる。
+            // 競合は回数比で見る（既定確定1回で永久に止めない）。
+            if (r.length >= NOTATION_MIN_READING && free.count >= NOTATION_MIN_EXPLICIT &&
+                conflictCount < free.count
+            ) {
+                val ageMs = (now - free.time).coerceAtLeast(0)
+                val decay = Math.pow(0.5, ageMs.toDouble() / NOTATION_HALF_LIFE_MS)
+                return W_FREE * decay to free.time
+            }
+            // それ以外は従来条件。ただし競合も回数比（明示回数未満なら止めない）。
+            if (conflictCount >= maxOf(1, free.count)) return best
+        } else if (conflictCount > 0) {
+            return best
+        }
         val long = r.length >= UNIGRAM_MIN_READING
         val recent = r.length >= RECENT_MIN_READING && now - free.time in 0..RECENT_MS
         return if (long || recent) W_FREE to free.time else best
@@ -319,10 +335,11 @@ class UserHistory(
 
     private fun acceptedPut(r: String, o: String, now: Long) {
         val m = accepted[r]
-        val before = m?.let { HashMap(it) }
+        val before = m?.let { old -> HashMap(old.mapValues { Stat(it.value.time, it.value.count) }) }
         journal?.add { if (before == null) accepted.remove(r) else accepted[r] = before }
         val mm = accepted.remove(r) ?: HashMap()
-        mm[o] = now
+        val prev = mm[o]
+        mm[o] = Stat(now, minOf((prev?.count ?: 0) + 1, MAX_COUNT))
         accepted[r] = mm
         while (accepted.size > itemCapacity) accepted.remove(accepted.keys.first())
     }
@@ -364,6 +381,25 @@ class UserHistory(
         if (whole[reading]?.surface == surface) whole.remove(reading)
         predRemove(reading to surface)
         accepted[reading]?.remove(surface)
+    }
+
+    /**
+     * 明示修正で結ばれた表記対（読み, 表記, 明示修正回数）。文脈なし項目の回数が
+     * 明示修正の回数（既定確定では文脈なし項目は書かれない）。
+     * NotationLayer の束ねと ownTendency の供給元。
+     */
+    fun explicitNotationPairs(minCount: Int = NOTATION_MIN_EXPLICIT): List<Triple<String, String, Int>> =
+        items.entries
+            .filter { it.key.left == null && it.key.right == null && it.value.count >= minCount }
+            .map { Triple(it.key.reading, it.key.surface, it.value.count) }
+
+    /** 自分の表記傾向 0..1: 明示修正回数を競合回数との比で正規化する。 */
+    fun ownTendency(reading: String, surface: String): Double {
+        val free = items[Item(reading, surface, null, null)] ?: return 0.0
+        if (free.count < NOTATION_MIN_EXPLICIT) return 0.0
+        val conflictCount = accepted[reading]?.entries
+            ?.filter { it.key != surface }?.sumOf { it.value.count } ?: 0
+        return free.count.toDouble() / (free.count + conflictCount)
     }
 
     fun knows(reading: String, surface: String): Boolean =
@@ -462,7 +498,7 @@ class UserHistory(
 
     fun serialize(): String = buildString {
         for ((k, v) in items) appendLine(listOf("I", k.reading, k.surface, k.left.orEmpty(), k.right.orEmpty(), v.time, v.count).joinToString("\t"))
-        for ((r, m) in accepted) for ((o, t) in m) appendLine(listOf("A", r, o, t).joinToString("\t"))
+        for ((r, m) in accepted) for ((o, st) in m) appendLine(listOf("A", r, o, st.time, st.count).joinToString("\t"))
         for ((r, v) in whole) appendLine(listOf("W", r, v.surface, v.time, v.segs.joinToString("\u001F") { "${it.start}:${it.end}:${it.surface}" }).joinToString("\t"))
         for ((k, n) in symbolPicks) appendLine(listOf("S", k.first, k.second, n).joinToString("\t"))
         for ((k, v) in predictions) appendLine(listOf("P", k.first, k.second, v.time, v.count, v.unused).joinToString("\t"))
@@ -479,7 +515,8 @@ class UserHistory(
                         items[key] = Stat(c[5].toLong(), c[6].toInt())
                         byReading.getOrPut(key.reading) { HashSet() } += key
                     }
-                    "A" -> if (c.size >= 4) accepted.getOrPut(c[1]) { HashMap() }[c[2]] = c[3].toLong()
+                    "A" -> if (c.size >= 4) accepted.getOrPut(c[1]) { HashMap() }[c[2]] =
+                        Stat(c[3].toLong(), c.getOrNull(4)?.toIntOrNull() ?: 1)
                     "W" -> if (c.size >= 4) {
                         val segs = c.getOrNull(4)?.takeIf { it.isNotEmpty() }?.split('\u001F')?.map { p ->
                             val q = p.split(':', limit = 3)
@@ -517,6 +554,13 @@ class UserHistory(
         const val UNIGRAM_MIN_READING = 5
         const val RECENT_MIN_READING = 3
         const val RECENT_MS = 30 * 60 * 1000L
+        /** 表記好み学習（明示修正2回以上・半減期30日・競合は回数比）。設定で切り替え、既定オフ。 */
+        @JvmStatic
+        @Volatile
+        var notationPreferenceEnabled: Boolean = false
+        const val NOTATION_MIN_READING = 3
+        const val NOTATION_MIN_EXPLICIT = 2
+        const val NOTATION_HALF_LIFE_MS = 30L * 24 * 60 * 60 * 1000
         const val MIN_ITEM_READING = 2
         const val MAX_ITEM_READING = 16
         const val MAX_WHOLE_READING = 64
