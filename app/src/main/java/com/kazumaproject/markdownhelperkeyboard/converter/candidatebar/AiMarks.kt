@@ -11,7 +11,11 @@ import java.text.Normalizer
  */
 data class AiMark(val start: Int, val end: Int, val surface: String)
 
-/** S9 の 1 位（語の読みの範囲と表記）と 1 位・2 位の経路コストの差。 */
+/**
+ * S9 の 1 位（語の読みの範囲と表記）と 1 位・2 位の経路コストの差。
+ * [spanMargins] は語ごとの区間 margin（その語と違う経路のうち最良のものとのコスト差、words と同順・同数）。
+ * nativeMark が実機で充填する。旧形式・不正形式では null（文全体 [margin] だけが使える）。
+ */
 data class AiTop(val margin: Double, val words: List<ChipWord>, val spanMargins: DoubleArray? = null)
 
 object AiMarks {
@@ -26,7 +30,8 @@ object AiMarks {
 
     /**
      * 古典の 1 位 [ours] と S9 の 1 位 [ai] を読みでそろえ、印を付ける範囲を返す。
-     * - [margin] < [minMargin] なら印なし（文ごとの自信）。
+     * - 文全体の margin < [minMargin] なら印なし（文ごとの自信）。区間 margin があるときは範囲ごとに
+     *   その最小値も [minMargin] 以上を要求する（両ゲート併用。下のコメント参照）。
      * - 範囲 = 隣り合う共通の切れ目の間で、表記が違い、表記の揺れ（わかる/分かる・カナ/かな・漢数字/数字 など）でないもの。
      * - [isProtected] が真の古典の語（学習・ユーザー辞書で決まった語）を含む範囲には付けない。
      * どちらかの経路が読み全体を隙間なく覆っていなければ空。
@@ -39,7 +44,16 @@ object AiMarks {
         isProtected: (ChipWord) -> Boolean = { false },
     ): List<AiMark> {
         val perSpan = ai.spanMargins?.takeIf { it.size == ai.words.size }
-        if (perSpan == null && ai.margin < minMargin) return emptyList()
+        // 区間 margin が充填されても文全体ゲートは外さない（安全側、2026-12-28）。
+        // 区間 margin は定義上どれも文全体 margin 以上（その語で違う経路との差の最小値で、
+        // 2 位経路との差が下限）なので、区間ゲートだけに替えると同じ minMargin=500 でも
+        // 「文全体は 500 未満だが、食い違う区間だけ 500 以上」の印が新たに増える方向にしか動かない。
+        // 500 は文全体 margin で較正した値（DEFAULT_MIN_MARGIN の grid）で、増える印の精度は未測定。
+        // 既定の見える挙動は変えず、区間 margin はまず影評価（S9Discriminator の素性。オフライン学習も
+        // 区間 margin 前提で、実機が文全体 margin を渡していた分布ずれの解消）に使う。
+        // 区間ゲート単独への切替は、増える印の精度を測ってから（この if の文全体条件を落とすだけ）。
+        // 併用下では区間ゲートは通常は冗長だが、定義と食い違う値が来たときに印を止める側に働く。
+        if (ai.margin < minMargin) return emptyList()
         if (!covers(ours, reading.length) || !covers(ai.words, reading.length)) return emptyList()
         val ourCuts = ours.mapTo(HashSet()) { it.end }
         val common = listOf(0) + ai.words.map { it.end }.filter { it in ourCuts }

@@ -29,7 +29,11 @@ object S9Native {
         segOut: IntArray?,
     ): Array<String>?
 
-    /** 印のモード（2026-12-15）: "margin\nend:表記\u001fend:表記..."（常にモデル、上位 [k] 経路の 1 位）。失敗で null。 */
+    /**
+     * 印のモード（2026-12-15）: "margin,区間margin,...\nend:表記\u001fend:表記..."（常にモデル、上位 [k] 経路の 1 位）。
+     * 1 行目は数字だけをカンマで並べたもの（先頭が文全体の margin、続いて語ごとの区間 margin が語順に並ぶ）ので、
+     * 表記に ':' や ',' が入っても衝突しない。旧形式 "margin\n..."（カンマなし）も [S9Engine.parse] が読む。失敗で null。
+     */
     @JvmStatic external fun nativeMark(handle: Long, leftContext: String, reading: String, k: Int): String?
 }
 
@@ -140,11 +144,17 @@ object S9Engine {
         return top
     }
 
-    /** nativeMark の文字列を読む（読み全体を隙間なく覆わなければ null）。 */
+    /**
+     * nativeMark の文字列を読む（読み全体を隙間なく覆わなければ null）。
+     * 1 行目は "margin"（旧形式）か "margin,区間margin,..."（新形式、区間 margin は語順）。
+     * 区間 margin の個数が語数と合わない・数として読めない・有限でないときは、全体を失敗させず
+     * spanMargins=null に落とす（旧挙動＝文全体 margin だけの扱いに戻る）。
+     */
     internal fun parse(raw: String, readingLength: Int): AiTop? {
         val nl = raw.indexOf('\n')
         if (nl <= 0) return null
-        val margin = raw.substring(0, nl).toDoubleOrNull() ?: return null
+        val header = raw.substring(0, nl).split(',')
+        val margin = header[0].toDoubleOrNull()?.takeIf { it.isFinite() } ?: return null
         val words = ArrayList<ChipWord>()
         var start = 0
         for (w in raw.substring(nl + 1).split('\u001f')) {
@@ -155,7 +165,22 @@ object S9Engine {
             start = end
         }
         if (words.isEmpty() || start != readingLength) return null
-        return AiTop(margin, words)
+        val spanMargins = if (header.size == words.size + 1) {
+            val parsed = DoubleArray(words.size)
+            var ok = true
+            for (i in parsed.indices) {
+                val v = header[i + 1].toDoubleOrNull()
+                if (v == null || !v.isFinite()) {
+                    ok = false
+                    break
+                }
+                parsed[i] = v
+            }
+            if (ok) parsed else null
+        } else {
+            null
+        }
+        return AiTop(margin, words, spanMargins)
     }
 
     /** 専用スレッドで呼ぶ。 */

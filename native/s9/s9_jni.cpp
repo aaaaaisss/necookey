@@ -227,7 +227,11 @@ JNIEXPORT jobjectArray JNICALL Java_com_kazumaproject_markdownhelperkeyboard_s9_
 }
 
 
-// Mark mode: returns "margin\nend:surface\x1fend:surface..." (top path of the always-model conversion), null on failure.
+// Mark mode: returns "margin,spanMargin0,spanMargin1,...\nend:surface\x1fend:surface..." (top path of the
+// always-model conversion), null on failure. The header line is a comma-separated list of numbers only
+// (whole-sentence margin first, then one per-span margin per word, in word order), so surfaces -- which may
+// contain ':' or ',' -- never collide with the span-margin encoding. The old header ("margin" alone, no
+// commas) is still accepted by the Kotlin parser (spanMargins = null there).
 JNIEXPORT jstring JNICALL Java_com_kazumaproject_markdownhelperkeyboard_s9_S9Native_nativeMark(
     JNIEnv* env, jclass, jlong hp, jstring jctx, jstring jkana, jint k) {
     if (!hp || k <= 0) return nullptr;
@@ -235,15 +239,21 @@ JNIEXPORT jstring JNICALL Java_com_kazumaproject_markdownhelperkeyboard_s9_S9Nat
     if (kana.empty()) return nullptr;
     std::vector<int32_t> ends(512), lens(512);
     std::vector<uint16_t> text(4096);
+    std::vector<double> spanMargins(512);
     double margin = 0;
-    const int n = s9_mark(reinterpret_cast<void*>(hp), ctx.data(), int(ctx.size()), kana.data(), int(kana.size()), k > 64 ? 64 : int(k),
-                          ends.data(), lens.data(), int(ends.size()), text.data(), int(text.size()), &margin);
+    const int n = s9_mark_spans(reinterpret_cast<void*>(hp), ctx.data(), int(ctx.size()), kana.data(), int(kana.size()), k > 64 ? 64 : int(k),
+                                ends.data(), lens.data(), int(ends.size()), text.data(), int(text.size()), &margin, spanMargins.data());
     if (n <= 0) return nullptr;
     std::u16string o;
     auto push = [&](const char* b) { for (const char* q = b; *q; q++) o.push_back(char16_t(*q)); };
     char b[48];
     snprintf(b, sizeof b, "%.3f", margin);
     push(b);
+    for (int i = 0; i < n; i++) {
+        o.push_back(u',');
+        snprintf(b, sizeof b, "%.3f", spanMargins[size_t(i)]);
+        push(b);
+    }
     o.push_back(u'\n');
     size_t t = 0;
     for (int i = 0; i < n; i++) {

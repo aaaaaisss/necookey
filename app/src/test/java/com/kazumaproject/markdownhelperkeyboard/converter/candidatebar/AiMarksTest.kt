@@ -1,6 +1,7 @@
 package com.kazumaproject.markdownhelperkeyboard.converter.candidatebar
 
 import com.kazumaproject.markdownhelperkeyboard.s9.S9Engine
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -135,11 +136,63 @@ class AiMarksTest {
 
     @Test
     fun parsesNativeMarkString() {
+        // 旧形式（区間 margin なし）: spanMargins は null のまま読める
         val top = S9Engine.parse("812.500\n3:機械\u001f4:を\u001f7:使う", 7)
         assertNotNull(top)
         assertEquals(812.5, top!!.margin, 1e-9)
         assertEquals(words("きかい|を|つかう", "機械|を|使う"), top.words)
+        assertNull(top.spanMargins)
         assertNull(S9Engine.parse("1.0\n3:機械", 7))
         assertNull(S9Engine.parse("x\n7:機械を使う", 7))
+    }
+
+    @Test
+    fun parsesNativeMarkStringWithSpanMargins() {
+        // 新形式: 1 行目 "margin,区間margin,..."（語順）。1e9 は「違う経路なし」の番兵値
+        val top = S9Engine.parse("812.500,900.250,1000000000.000,12.500\n3:機械\u001f4:を\u001f7:使う", 7)
+        assertNotNull(top)
+        assertEquals(812.5, top!!.margin, 1e-9)
+        assertEquals(words("きかい|を|つかう", "機械|を|使う"), top.words)
+        assertArrayEquals(doubleArrayOf(900.25, 1e9, 12.5), top.spanMargins!!, 1e-9)
+        // 表記に ':' や ',' が入っても区間 margin の読みと衝突しない（1 行目は数字だけ）
+        val colon = S9Engine.parse("600.000,700.000\n3:a:b,c", 3)
+        assertNotNull(colon)
+        assertEquals("a:b,c", colon!!.words[0].output)
+        assertArrayEquals(doubleArrayOf(700.0), colon.spanMargins!!, 1e-9)
+    }
+
+    @Test
+    fun badSpanMarginsFallBackToNullWithoutFailingWholeParse() {
+        val body = "\n3:機械\u001f4:を\u001f7:使う"
+        // 個数不一致（少ない・多い）・数でない・有限でない・空要素: 全体は読めて spanMargins だけ null
+        for (header in listOf(
+            "812.500,900.250",
+            "812.500,900.250,1.0,2.0,3.0",
+            "812.500,900.250,x,12.500",
+            "812.500,900.250,NaN,12.500",
+            "812.500,900.250,Infinity,12.500",
+            "812.500,900.250,,12.500",
+            "812.500,",
+        )) {
+            val top = S9Engine.parse(header + body, 7)
+            assertNotNull(header, top)
+            assertEquals(header, 812.5, top!!.margin, 1e-9)
+            assertEquals(header, words("きかい|を|つかう", "機械|を|使う"), top.words)
+            assertNull(header, top.spanMargins)
+        }
+    }
+
+    @Test
+    fun spanMarginsDoNotLoosenWholeMarginGate() {
+        // 安全側設計: 区間 margin があっても文全体ゲートは外れない（AiMarks.compute のコメント参照）。
+        // 文全体 300 < 500 なら、食い違う区間の margin が大きくても印は増えない
+        val rescued = ai.copy(margin = 300.0, spanMargins = doubleArrayOf(5000.0, 5000.0, 5000.0))
+        assertTrue(AiMarks.compute(reading, ours, rescued).isEmpty())
+        // 文全体が通っても、食い違う区間の margin が小さければ印なし（両ゲート併用）
+        val weakSpan = ai.copy(margin = 1200.0, spanMargins = doubleArrayOf(100.0, 5000.0, 5000.0))
+        assertTrue(AiMarks.compute(reading, ours, weakSpan).isEmpty())
+        // 両方通れば従来通り印が付く
+        val strong = ai.copy(margin = 1200.0, spanMargins = doubleArrayOf(900.0, 5000.0, 5000.0))
+        assertEquals(listOf(AiMark(0, 3, "機械")), AiMarks.compute(reading, ours, strong))
     }
 }
