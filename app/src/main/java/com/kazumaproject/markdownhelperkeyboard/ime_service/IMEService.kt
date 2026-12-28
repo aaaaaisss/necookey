@@ -1697,6 +1697,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
     /** 今の読みのチップ状態（Main で読み書き）。読みが変わったら作り直す。 */
     @Volatile
     private var chipBarState: ChipBarState? = null
+    private var lastChipStripRenderKey: List<Any?>? = null
 
     /** 長押しの区切りポップアップで最後に指定した区切り（読み、区切り、選択）。[ChipStripView.Listener.onSegmentation]。 */
     @Volatile
@@ -9091,6 +9092,14 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 ) return
                 val reranked = promoteRerankedCandidate(baseCandidates, top, insertString)
                 if (reranked == baseCandidates) return
+                if (!provisional) {
+                    // 入力欄の保護遅延が残っていれば、候補欄を出す前に待って同時に出す。
+                    val wait = composingGate.remainingProtect(insertString)
+                    if (wait > 0L) delay(wait)
+                    if (requestToken != rerankRequestToken ||
+                        !shouldApplyCandidateResult(insertString, candidateToken)
+                    ) return
+                }
                 // 最終結果だけを出す: 持っていたラティスの結果は捨てる
                 heldCandidateUi.drop(insertString)
                 withContext(Dispatchers.Main.immediate) { adoptRerankBunsetsuPath(insertString, top) }
@@ -9845,7 +9854,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
      */
     private fun handleDefaultInput(string: String) {
         if (qwertyMode.value == TenKeyQWERTYMode.Custom) {
-            renderCustomKeyboardComposingText(string)
+            // ライブ変換が最終形を書く入力では生かなを先に書かない（最終形だけを1回書く）。
+            if (!shouldStartLiveConversion(string)) renderCustomKeyboardComposingText(string)
             requestCandidateRefresh(CandidateShowFlag.Updating, string)
             return
         }
@@ -10032,9 +10042,11 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         endBatchEdit()
     }
 
-    /** ちらつき対策の門を使うか（つまみ・カスタムキーボードは従来どおり）。 */
-    private fun shouldGateComposing(): Boolean =
-        RERANK_COMPOSING_GATE_ENABLED && qwertyMode.value != TenKeyQWERTYMode.Custom
+    /**
+     * ちらつき対策の門を使うか。カスタムキーボードでも使う（配置が自由でも、並べ替え前の
+     * ラティス結果を先に出すと最終結果で必ず書き換わるため）。
+     */
+    private fun shouldGateComposing(): Boolean = RERANK_COMPOSING_GATE_ENABLED
 
     /**
      * Main. [insertString] のラティスの 1 位 [base] を入力欄に書かずに待つ。期限は無い: 並べ替えの最終 1 位
@@ -10062,6 +10074,11 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
      * 候補欄に 1 回出し、待っていたラティスの 1 位を入力欄に 1 回書く。古い打鍵のものは何もしない。
      */
     private suspend fun releaseHeldRerankResult(insertString: String) {
+        // 候補欄と入力欄を同じタイミングで1回だけ反映する: 保護遅延は候補を出す前に待つ
+        // （候補だけ先に出して入力欄が遅れて変わる、という2段階の見え方をなくす）。
+        // 待つ間は前の表示が残るので、表示が止まって見える時間は従来の保護遅延と同じ。
+        val wait = composingGate.remainingProtect(insertString)
+        if (wait > 0L) delay(wait)
         heldCandidateUi.take(insertString)?.invoke()
         releaseComposingGate(insertString)
     }
@@ -11066,6 +11083,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         suggestionAdapter?.let { adapter ->
             adapter.setOnItemClickListener { candidate, position ->
                 val insertString = inputString.value
+                // 並べ替え待ちで出したままの古い候補はタップさせない（最終結果で差し替わる）。
+                if (heldCandidateUi.isHolding(insertString)) return@setOnItemClickListener
                 val currentInputMode: InputMode = currentInputModeForSession
                 setCandidateClick(
                     candidate = candidate,
@@ -11189,6 +11208,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             adapter.setOnItemClickListener { candidate, position ->
                 val insertString = inputString.value
                 if (insertString.isEmpty()) return@setOnItemClickListener
+                // 変換中に出したままの古い予測行はタップさせない。
+                if (necookeyPredictionRowInput != insertString) return@setOnItemClickListener
                 if (handleChipBarLowerRowClick(candidate)) return@setOnItemClickListener
                 setCandidateClick(
                     candidate = candidate,
@@ -11200,6 +11221,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             }
             adapter.setOnItemLongClickListener { candidate, position ->
                 val insertString = inputString.value
+                if (necookeyPredictionRowInput != insertString) return@setOnItemLongClickListener
                 if (insertString.isEmpty() || isNecookeyActionCandidate(candidate) ||
                     ChipBarPresenter.isChipCandidate(candidate)
                 ) {
@@ -13908,8 +13930,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         val gateComposing = shouldApplyLiveConversionNow && holdForRerank
         val shouldApplyLiveConversion = shouldApplyLiveConversionNow && !gateComposing
         if (!holdForRerank) heldCandidateUi.drop(insertString)
-        val applyLiveConversionBeforeCandidateStrip =
-            shouldApplyLiveConversion && liveConversionApplyDelayMillis() == 0L
+        // 保護遅延は候補欄を出す前に待ち、入力欄と候補欄を同時に1回だけ反映する。
+        val applyLiveConversionBeforeCandidateStrip = shouldApplyLiveConversion
         if (applyLiveConversionBeforeCandidateStrip) {
             // This is the completed conversion candidate, not a raw composing fallback. Keep the
             // candidate-strip DiffUtil work out of the visible live-conversion critical path.
@@ -14007,8 +14029,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         val gateComposing = shouldApplyLiveConversionNow && holdForRerank
         val shouldApplyLiveConversion = shouldApplyLiveConversionNow && !gateComposing
         if (!holdForRerank) heldCandidateUi.drop(insertString)
-        val applyLiveConversionBeforeCandidateStrip =
-            shouldApplyLiveConversion && liveConversionApplyDelayMillis() == 0L
+        // 保護遅延は候補欄を出す前に待ち、入力欄と候補欄を同時に1回だけ反映する。
+        val applyLiveConversionBeforeCandidateStrip = shouldApplyLiveConversion
         if (applyLiveConversionBeforeCandidateStrip) {
             delayBeforeApplyingLiveConversion()
             if (!shouldApplyCandidateResult(insertString, token)) return
@@ -14410,6 +14432,11 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                     isActionCandidate = ::isNecookeyActionCandidate,
                     primaryFallback = fallback,
                 )
+                if (!provisional) {
+                    val wait = composingGate.remainingProtect(insertString)
+                    if (wait > 0L) delay(wait)
+                    if (!stillCurrent()) return
+                }
                 shown = override
                 // 最終結果だけを出す: 持っていたラティスの結果は捨てる
                 if (!provisional) heldCandidateUi.drop(insertString)
@@ -14502,6 +14529,14 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
     ) {
         val topRow = bar.topRow
         if (!shouldApplyCandidateResult(insertString, token)) return
+        // ライブ変換の保護遅延は候補欄を出す前に待つ（候補と入力欄を同時に1回だけ反映）。
+        val willApplyLive = applyLiveConversion && shouldStartLiveConversion(insertString) &&
+            !hasConvertedKatakana && !isChipBarTouched(insertString)
+        if (willApplyLive) {
+            delayBeforeApplyingLiveConversion()
+            if (!shouldApplyCandidateResult(insertString, token)) return
+            if (isChipBarTouched(insertString)) return
+        }
         withContext(Dispatchers.Main.immediate) {
             if (!shouldApplyCandidateResult(insertString, token)) return@withContext
             necookeyPredictionRowInput = insertString
@@ -14535,10 +14570,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 token = token,
             )
         }
-        if (applyLiveConversion && shouldStartLiveConversion(insertString) && !hasConvertedKatakana &&
-            !isChipBarTouched(insertString)
-        ) {
-            delayBeforeApplyingLiveConversion()
+        if (willApplyLive) {
             if (!shouldApplyCandidateResult(insertString, token)) return
             if (isChipBarTouched(insertString)) return
             applyFirstSuggestionOnMainIfCurrent(
@@ -14582,8 +14614,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             necookeyPredictionRowInput.isNotEmpty() &&
             inputString.value.isNotEmpty() &&
             shouldUseNecookeyTwoRowBar()
-        // 変換中の古い候補は表示だけ残し、タップは止める。
-        row.isEnabled = necookeyPredictionRowInput == inputString.value
+        // 変換中の古い候補は表示だけ残す。タップはクリック側で止める
+        // （isEnabled を切り替えると見た目が毎打鍵で変わってちらつくため）。
         syncNecookeyChipStrip(binding, show)
         syncNecookeyKanaButton(binding, show)
         if (!show) {
@@ -15953,9 +15985,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         val strip = binding.necookeyChipStrip
         val state = chipBarState
         // ちらつき対策: 変換中は前のチップ列を出したままにし、タップだけ止める。
-        val stale = state != null && state.reading != inputString.value
         val show = rowShown && isChipBarMode() && state != null && inputString.value.isNotEmpty()
-        strip.isEnabled = !stale
+        // 古いチップ列のタップは runChipBarOp 側の読み一致で止まる。isEnabled は切り替えない。
         if (!show) {
             if (strip.visibility != View.GONE) strip.visibility = View.GONE
             if (binding.suggestionRecyclerView.alpha != 1f) binding.suggestionRecyclerView.alpha = 1f
@@ -15963,8 +15994,13 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         }
         if (strip.listener == null) strip.listener = chipStripListener
         val colors = resolveCandidatePanelColors()
-        strip.setColors(Color.TRANSPARENT, colors.candidate, colors.text, colors.selection, colors.selectionText)
-        strip.setData(ChipBarPresenter.strip(state))
+        // 同じ状態・同じ色なら再描画しない（更新のたびの setData がチカチカになる）。
+        val renderKey = listOf<Any?>(state, colors.candidate, colors.text, colors.selection, colors.selectionText)
+        if (lastChipStripRenderKey != renderKey) {
+            lastChipStripRenderKey = renderKey
+            strip.setColors(Color.TRANSPARENT, colors.candidate, colors.text, colors.selection, colors.selectionText)
+            strip.setData(ChipBarPresenter.strip(state))
+        }
         if (binding.suggestionRecyclerView.alpha != 0f) binding.suggestionRecyclerView.alpha = 0f
         if (strip.visibility != View.VISIBLE) strip.visibility = View.VISIBLE
     }
