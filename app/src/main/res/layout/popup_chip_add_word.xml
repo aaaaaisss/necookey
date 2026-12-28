@@ -1,14 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="320dp"
     android:layout_height="wrap_content"
-    android:background="@drawable/list_item_selector">
+    android:background="@drawable/bg_ime_popup"
+    android:elevation="8dp">
 
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"
-        android:padding="16dp">
+        android:padding="20dp">
 
         <TextView
             android:layout_width="match_parent"
@@ -17,9 +19,10 @@
             android:textAppearance="?attr/textAppearanceTitleMedium" />
 
         <com.google.android.material.textfield.TextInputLayout
+            style="@style/Widget.Necookey.DialogField"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
+            android:layout_marginTop="16dp"
             android:hint="@string/yomi_edit_text_title">
 
             <com.kazumaproject.markdownhelperkeyboard.ime_service.ImeLocalTextInputEditText
@@ -30,9 +33,10 @@
         </com.google.android.material.textfield.TextInputLayout>
 
         <com.google.android.material.textfield.TextInputLayout
+            style="@style/Widget.Necookey.DialogField"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
+            android:layout_marginTop="12dp"
             android:hint="@string/word_edit_text_title">
 
             <com.kazumaproject.markdownhelperkeyboard.ime_service.ImeLocalTextInputEditText
@@ -45,24 +49,31 @@
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:gravity="end"
-            android:orientation="vertical">
+            android:layout_marginTop="16dp"
+            android:gravity="end|center_vertical"
+            android:orientation="horizontal">
 
-            <Button
+            <com.google.android.material.button.MaterialButton
                 android:id="@+id/button_chip_add_word_cancel"
+                style="?attr/materialButtonOutlinedStyle"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:focusable="false"
-                android:text="@string/cancel_string" />
+                android:text="@string/cancel_string"
+                android:textColor="@color/keyboard_icon_color"
+                app:cornerRadius="@dimen/settings_chip_radius"
+                app:strokeColor="@color/keyboard_boarder_color" />
 
-            <Button
+            <com.google.android.material.button.MaterialButton
                 android:id="@+id/button_chip_add_word_save"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="8dp"
                 android:focusable="false"
-                android:text="@string/save_string" />
+                android:text="@string/save_string"
+                android:textColor="@color/keyboard_enter_key_color"
+                app:backgroundTint="@color/enter_key_bg"
+                app:cornerRadius="@dimen/settings_chip_radius" />
         </LinearLayout>
     </LinearLayout>
 </ScrollView>

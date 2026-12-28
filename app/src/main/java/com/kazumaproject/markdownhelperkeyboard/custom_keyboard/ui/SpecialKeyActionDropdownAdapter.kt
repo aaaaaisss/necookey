@@ -14,7 +14,7 @@ internal class SpecialKeyActionDropdownAdapter(
     private val options: List<SpecialKeyActionOption>
 ) : ArrayAdapter<String>(
     context,
-    android.R.layout.simple_spinner_dropdown_item,
+    R.layout.item_spinner_dropdown,
     options.map { it.label }
 ) {
     override fun areAllItemsEnabled(): Boolean = false

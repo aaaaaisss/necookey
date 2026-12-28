@@ -83,7 +83,7 @@ class SpecialFlickMappingAdapter(
 
         val adapter = ArrayAdapter(
             context,
-            android.R.layout.simple_spinner_dropdown_item,
+            R.layout.item_spinner_dropdown,
             names
         )
         holder.spinner.setAdapter(adapter)

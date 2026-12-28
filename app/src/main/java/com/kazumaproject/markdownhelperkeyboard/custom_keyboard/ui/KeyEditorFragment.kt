@@ -17,6 +17,7 @@ import android.widget.ImageView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
@@ -184,13 +185,13 @@ class KeyEditorFragment : Fragment(R.layout.fragment_key_editor) {
 
         customKeyboardTargetAdapter = ArrayAdapter(
             requireContext(),
-            android.R.layout.simple_spinner_dropdown_item,
+            R.layout.item_spinner_dropdown,
             mutableListOf<String>()
         )
         binding.customKeyboardTargetSpinner.setAdapter(customKeyboardTargetAdapter)
         doubleTapTargetAdapter = ArrayAdapter(
             requireContext(),
-            android.R.layout.simple_spinner_dropdown_item,
+            R.layout.item_spinner_dropdown,
             mutableListOf<String>()
         )
         binding.doubleTapTargetSpinner.setAdapter(doubleTapTargetAdapter)
@@ -1241,13 +1242,14 @@ class KeyEditorFragment : Fragment(R.layout.fragment_key_editor) {
         ) {
             override fun getView(position: Int, convertView: View?, parent: android.view.ViewGroup): View {
                 val context = parent.context
+                val dp = context.resources.displayMetrics.density
                 val row = (convertView as? android.widget.LinearLayout) ?: android.widget.LinearLayout(context).apply {
                     orientation = android.widget.LinearLayout.HORIZONTAL
                     gravity = android.view.Gravity.CENTER_VERTICAL
-                    setPadding(24, 16, 24, 16)
+                    setPadding((16 * dp).toInt(), (12 * dp).toInt(), (16 * dp).toInt(), (12 * dp).toInt())
                     addView(ImageView(context).apply {
                         id = android.R.id.icon
-                        layoutParams = android.widget.LinearLayout.LayoutParams(48, 48)
+                        layoutParams = android.widget.LinearLayout.LayoutParams((24 * dp).toInt(), (24 * dp).toInt())
                         scaleType = ImageView.ScaleType.CENTER_INSIDE
                     })
                     addView(TextView(context).apply {
@@ -1256,7 +1258,7 @@ class KeyEditorFragment : Fragment(R.layout.fragment_key_editor) {
                             0,
                             android.widget.LinearLayout.LayoutParams.WRAP_CONTENT,
                             1f
-                        ).apply { marginStart = 24 }
+                        ).apply { marginStart = (16 * dp).toInt() }
                     })
                 }
                 val item = getItem(position)!!
@@ -1268,7 +1270,8 @@ class KeyEditorFragment : Fragment(R.layout.fragment_key_editor) {
         val searchEditText = android.widget.EditText(requireContext()).apply {
             hint = getString(R.string.custom_key_icon_builtin_search_hint)
             isSingleLine = true
-            setPadding(24, 16, 24, 16)
+            val dp = resources.displayMetrics.density
+            setPadding((16 * dp).toInt(), (12 * dp).toInt(), (16 * dp).toInt(), (12 * dp).toInt())
         }
         val listView = android.widget.ListView(requireContext()).apply {
             this.adapter = adapter
@@ -1309,7 +1312,7 @@ class KeyEditorFragment : Fragment(R.layout.fragment_key_editor) {
         }
         updateIconList("")
 
-        val dialog = AlertDialog.Builder(requireContext())
+        val dialog = MaterialAlertDialogBuilder(requireContext())
             .setTitle(R.string.custom_key_icon_builtin_dialog_title)
             .setView(contentView)
             .setNegativeButton(R.string.close, null)

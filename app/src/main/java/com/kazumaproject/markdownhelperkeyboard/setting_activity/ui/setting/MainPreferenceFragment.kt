@@ -15,6 +15,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import androidx.lifecycle.lifecycleScope
 import androidx.preference.Preference
 import com.kazumaproject.markdownhelperkeyboard.R
@@ -190,7 +191,7 @@ class MainPreferenceFragment : AsyncPreferenceFragment() {
         if (!prefs.getBoolean(ScreenContextAccessibilityService.PREF_KEY, true)) return
         if (isScreenContextServiceEnabled()) return
         prefs.edit().putBoolean(PREF_SCREEN_CONTEXT_PROMPT_SHOWN, true).apply()
-        AlertDialog.Builder(ctx)
+        MaterialAlertDialogBuilder(ctx)
             .setTitle(R.string.st_screen_context_prompt_title)
             .setMessage(R.string.st_screen_context_prompt_message)
             .setPositiveButton(R.string.st_screen_context_prompt_open) { _, _ -> openAccessibilitySettings() }
@@ -271,7 +272,7 @@ class MainPreferenceFragment : AsyncPreferenceFragment() {
         }
 
         findPreference<Preference>("next_word_learning_clear_preference")?.setOnPreferenceClickListener {
-            AlertDialog.Builder(requireContext())
+            MaterialAlertDialogBuilder(requireContext())
                 .setMessage(R.string.next_word_learning_clear_confirm)
                 .setPositiveButton(android.R.string.ok) { _, _ ->
                     viewLifecycleOwner.lifecycleScope.launch {
@@ -370,7 +371,7 @@ class MainPreferenceFragment : AsyncPreferenceFragment() {
                         }
                 }
             }
-            AlertDialog.Builder(context)
+            MaterialAlertDialogBuilder(context)
                 .setTitle(R.string.st_correction_log_view_title)
                 .setView(scroll)
                 .setPositiveButton(R.string.st_correction_log_copy) { _, _ ->
@@ -414,7 +415,7 @@ class MainPreferenceFragment : AsyncPreferenceFragment() {
                     runCatching { if (file.isFile) file.readText() else "" }.getOrDefault("")
                 }
                 if (!isAdded) return@launch
-                AlertDialog.Builder(context)
+                MaterialAlertDialogBuilder(context)
                     .setTitle(R.string.st_phase1_diagnostics_view)
                     .setMessage(text.ifBlank { getString(R.string.st_phase1_diagnostics_empty) })
                     .setPositiveButton(R.string.st_correction_log_copy) { _, _ ->
@@ -529,7 +530,7 @@ class MainPreferenceFragment : AsyncPreferenceFragment() {
             true
         }
         findPreference<Preference>("sumire_lm_table_delete_preference")?.setOnPreferenceClickListener {
-            AlertDialog.Builder(requireContext())
+            MaterialAlertDialogBuilder(requireContext())
                 .setMessage(R.string.st_sumire_lm_table_delete_confirm)
                 .setPositiveButton(android.R.string.ok) { _, _ ->
                     val filesDir = requireContext().filesDir
@@ -628,14 +629,14 @@ class MainPreferenceFragment : AsyncPreferenceFragment() {
             val entries = nextWordRepository.recent(NEXT_WORD_VIEW_LIMIT)
             if (!isAdded) return@launch
             if (entries.isEmpty()) {
-                AlertDialog.Builder(requireContext())
+                MaterialAlertDialogBuilder(requireContext())
                     .setTitle(R.string.next_word_learning_view_title)
                     .setMessage(R.string.next_word_learning_empty)
                     .setPositiveButton(android.R.string.ok, null)
                     .show()
                 return@launch
             }
-            AlertDialog.Builder(requireContext())
+            MaterialAlertDialogBuilder(requireContext())
                 .setTitle(R.string.next_word_learning_view_title)
                 .setItems(entries.map { it.label() }.toTypedArray()) { _, which ->
                     confirmDeleteNextWord(entries[which])
@@ -646,7 +647,7 @@ class MainPreferenceFragment : AsyncPreferenceFragment() {
     }
 
     private fun confirmDeleteNextWord(entry: NextWordEntity) {
-        AlertDialog.Builder(requireContext())
+        MaterialAlertDialogBuilder(requireContext())
             .setTitle(entry.label())
             .setMessage(R.string.next_word_learning_delete_entry_confirm)
             .setPositiveButton(android.R.string.ok) { _, _ ->
@@ -715,7 +716,7 @@ class MainPreferenceFragment : AsyncPreferenceFragment() {
                 setPadding(padding, padding, padding, padding)
             }
             val scroll = ScrollView(context).apply { addView(textView) }
-            AlertDialog.Builder(context)
+            MaterialAlertDialogBuilder(context)
                 .setTitle(R.string.freeze_log_title)
                 .setView(scroll)
                 .setPositiveButton(R.string.freeze_log_copy) { _, _ ->

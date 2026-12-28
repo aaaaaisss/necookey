@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- IME ポップアップ一覧の行。面は透明で、選択中だけ淡く塗り、押下は波紋。角丸はチップと同じ 12dp。 -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_activated="true">
+        <shape android:shape="rectangle">
+            <corners android:radius="@dimen/settings_chip_radius" />
+            <solid android:color="@color/enter_key_bg" />
+        </shape>
+    </item>
+    <item>
+        <ripple android:color="@color/enter_key_press">
+            <item>
+                <shape android:shape="rectangle">
+                    <corners android:radius="@dimen/settings_chip_radius" />
+                    <solid android:color="@android:color/transparent" />
+                </shape>
+            </item>
+        </ripple>
+    </item>
+</selector>
