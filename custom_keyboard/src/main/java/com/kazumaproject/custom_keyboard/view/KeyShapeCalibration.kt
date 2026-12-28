@@ -46,6 +46,20 @@ class KeyShapeCalibration(
         return true
     }
 
+    /** 直前の試行を取り消して1つ戻る（押し間違いのやり直し用）。 */
+    fun undo(): Boolean {
+        if (index <= 0) return false
+        index--
+        if (samples.isNotEmpty()) samples.removeAt(samples.lastIndex)
+        return true
+    }
+
+    /** 最初からやり直す。記録済みの試行はすべて捨てる。 */
+    fun reset() {
+        samples.clear()
+        index = 0
+    }
+
     /** 全試行が終わったら採用ゲート付きで取り込む。 */
     fun finish(): AdaptiveKeyShape.CalibrationResult =
         AdaptiveKeyShape.calibrate(samples)

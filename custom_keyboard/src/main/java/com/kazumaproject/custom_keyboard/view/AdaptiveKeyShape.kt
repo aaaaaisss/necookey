@@ -81,6 +81,8 @@ object AdaptiveKeyShape {
     private var shadowMarginSum = 0.0
     private var learnedGestures = 0
     private var correctionGestures = 0
+    private var correctionsDetected = 0
+    private var correctionsLearned = 0
     private var calibrations = 0
 
     fun reset() = synchronized(lock) {
@@ -88,6 +90,7 @@ object AdaptiveKeyShape {
         globalTiltDeg = 0.0
         shadowGestures = 0; shadowWouldChangeKey = 0; shadowWouldChangeDir = 0
         shadowMarginSum = 0.0; learnedGestures = 0; correctionGestures = 0; calibrations = 0
+        correctionsDetected = 0; correctionsLearned = 0
     }
 
     fun shapeOf(keyId: String): KeyShape = synchronized(lock) {
@@ -305,6 +308,53 @@ object AdaptiveKeyShape {
         }
     }
 
+    /**
+     * 修正検出（[KeyCorrectionDetector]）からの強い教師。
+     * 「打ち直し先のキーを狙っていたのに元のタッチが別判定された」証拠なので、
+     * 打ち直し先の中心を元のタッチ位置へ寄せる。日常学習スイッチが
+     * オフの間は集計だけして形は変えない（影で検出率を測れる）。
+     * 1回の反映は小さく抑え、中心オフセットの上限で暴走を防ぐ。
+     */
+    fun learnFromCorrection(teacher: KeyCorrectionDetector.Teacher) {
+        synchronized(lock) { correctionsDetected++ }
+        if (!onlineLearning) return
+        // サンプルを上限内に縮める（隣キー中心から遠いタッチで引っ張りすぎない）。
+        val dist = hypot(teacher.dxNorm, teacher.dyNorm)
+        val scale = if (dist > 0.6) 0.6 / dist else 1.0
+        val dx = teacher.dxNorm * scale
+        val dy = teacher.dyNorm * scale
+        synchronized(lock) {
+            val s = pendingShapes.getOrPut(teacher.intendedKeyId) {
+                shapes[teacher.intendedKeyId]?.copy() ?: KeyShape()
+            }
+            val alpha = 0.15
+            s.centerDx = (s.centerDx * (1 - alpha) + dx * alpha).coerceIn(-0.35, 0.35)
+            s.centerDy = (s.centerDy * (1 - alpha) + dy * alpha).coerceIn(-0.35, 0.35)
+            s.samples++
+            if (teacher.sameKeyDirectionFix &&
+                teacher.intendedDirection != Cardinal.TAP &&
+                hypot(teacher.flickDxNorm, teacher.flickDyNorm) >= 0.25
+            ) {
+                val angle = Math.toDegrees(atan2(teacher.flickDyNorm, teacher.flickDxNorm))
+                val base = when (teacher.intendedDirection) {
+                    Cardinal.RIGHT -> 0.0; Cardinal.BOTTOM -> 90.0
+                    Cardinal.LEFT -> 180.0; Cardinal.TOP -> -90.0; Cardinal.TAP -> 0.0
+                }
+                var diff = angle - base
+                while (diff > 180) diff -= 360
+                while (diff < -180) diff += 360
+                if (kotlin.math.abs(diff) <= 60) {
+                    val key = "${teacher.intendedKeyId}|${teacher.intendedDirection.name}"
+                    val prev = keyDirOffsetDeg[key] ?: 0.0
+                    keyDirOffsetDeg[key] =
+                        (prev * 0.8 + diff * 0.2).coerceIn(-40.0, 40.0)
+                }
+            }
+            correctionsLearned++
+            correctionGestures++
+        }
+    }
+
     /** セッション境界で pending を反映する（打鍵途中で判定が跳ねないため）。 */
     fun applyPending() = synchronized(lock) {
         for ((k, v) in pendingShapes) shapes[k] = v.copy()
@@ -362,7 +412,8 @@ object AdaptiveKeyShape {
                 else "%.1f".format(shadowMarginSum / shadowGestures)
         )
         sb.appendLine(
-            "learned=$learnedGestures corrections=$correctionGestures calibrations=$calibrations"
+            "learned=$learnedGestures corrections=$correctionGestures calibrations=$calibrations " +
+                "corrections_detected=$correctionsDetected corrections_learned=$correctionsLearned"
         )
         for ((id, s) in shapes.entries.sortedByDescending { it.value.samples }.take(20)) {
             sb.appendLine(

@@ -120,6 +120,10 @@ class FlickKeyboardView @JvmOverloads constructor(
     }
 
     private companion object {
+        private val ADAPTIVE_KANA_LABELS = setOf(
+            "あ", "か", "さ", "た", "な", "は", "ま", "や", "ら", "わ",
+        )
+
         private const val SPECIAL_KEY_BASE_TEXT_SIZE_SP = 16f
         private const val SPECIAL_ICON_TO_TEXT_RATIO = 1.6f
         private const val INPUT_MODE_SWITCH_ICON_SIZE_MULTIPLIER = 1.65f
@@ -193,6 +197,21 @@ class FlickKeyboardView @JvmOverloads constructor(
     private var cursorInitialY = 0f
 
     private var liquidGlassEnable: Boolean = false
+
+    // 修正検出（既定オフの適応学習が有効なときだけ食わせる）。
+    private val keyCorrectionDetector = KeyCorrectionDetector()
+
+    /**
+     * 適応キー形状で使うキーID。かなキーは keyId が無いのでラベルを使う
+     * （キャリブレーションの提示キーIDと一致させる）。
+     */
+    private fun adaptiveKeyId(keyData: KeyData): String? = when {
+        keyData.keyId == "dakuten_toggle_key" -> "小"
+        keyData.keyId != null -> keyData.keyId
+        keyData.label in ADAPTIVE_KANA_LABELS -> keyData.label
+        keyData.label.startsWith("、") -> "、"
+        else -> null
+    }
 
     private val keyInfos = mutableListOf<KeyInfo>()
     private val dynamicKeyMap = mutableMapOf<String, KeyInfo>()
@@ -2021,7 +2040,8 @@ class FlickKeyboardView @JvmOverloads constructor(
         val h = (view.height * start.target.displayScaleY).coerceAtLeast(1f)
         val centerX = start.target.displayOriginX + w / 2f
         val centerY = start.target.displayOriginY + h / 2f
-        val keyId = keyInfos.firstOrNull { it.view == view }?.keyData?.keyId
+        val keyData = keyInfos.firstOrNull { it.view == view }?.keyData
+        val keyId = keyData?.let { adaptiveKeyId(it) }
         KeystrokeEvidenceRecorder.record(
             keyId = keyId,
             dxNorm = (start.x - centerX) / w,
@@ -2044,6 +2064,30 @@ class FlickKeyboardView @JvmOverloads constructor(
             flickDxNorm = ((displayX - start.x) / w).toDouble(),
             flickDyNorm = ((displayY - start.y) / h).toDouble(),
         )
+        // 修正検出: かな打鍵→すぐ削除→隣キー/別方向で打ち直し、を強い教師にする。
+        // 候補の選び直しや確定後の打ち直しはここに現れない（変換学習の仕事）。
+        if (AdaptiveKeyShape.mode != AdaptiveKeyShape.Mode.OFF ||
+            AdaptiveKeyShape.onlineLearning
+        ) {
+            val teacher = keyCorrectionDetector.onGesture(
+                KeyCorrectionDetector.Gesture(
+                    keyId = keyId,
+                    isKanaKey = keyId in ADAPTIVE_KANA_LABELS || keyId == "小" || keyId == "、",
+                    isDeleteKey = keyData?.keyId == "delete_key" ||
+                        keyData?.label == "Del" ||
+                        keyData?.action == KeyAction.Delete,
+                    centerX = (centerX / w).toDouble(),
+                    centerY = (centerY / h).toDouble(),
+                    touchX = (start.x / w).toDouble(),
+                    touchY = (start.y / h).toDouble(),
+                    flickDx = ((displayX - start.x) / w).toDouble(),
+                    flickDy = ((displayY - start.y) / h).toDouble(),
+                    durationMs = durationMs,
+                    upTimeMs = android.os.SystemClock.uptimeMillis(),
+                )
+            )
+            if (teacher != null) AdaptiveKeyShape.learnFromCorrection(teacher)
+        }
     }
     private val TAG = "FlickKeyboardViewTouch"
 
@@ -2130,7 +2174,7 @@ class FlickKeyboardView @JvmOverloads constructor(
         val targets = HashMap<String, MotionTarget>()
         for (info in keyInfos) {
             val key = info.view
-            val keyId = info.keyData.keyId ?: continue
+            val keyId = adaptiveKeyId(info.keyData) ?: continue
             if (key.visibility != View.VISIBLE || !key.isEnabled || key.width <= 0) continue
             key.getLocationOnScreen(location)
             val (sx, sy) = key.displayScale()
@@ -2151,7 +2195,7 @@ class FlickKeyboardView @JvmOverloads constructor(
             displayX.toDouble(), displayY.toDouble(), candidates,
         )
         val baseKeyId = base?.let { t ->
-            keyInfos.firstOrNull { it.view == t.view }?.keyData?.keyId
+            keyInfos.firstOrNull { it.view == t.view }?.keyData?.let { adaptiveKeyId(it) }
         }
         AdaptiveKeyShape.recordShadow(baseKeyId, decision)
         if (AdaptiveKeyShape.mode != AdaptiveKeyShape.Mode.STEALTH) return base

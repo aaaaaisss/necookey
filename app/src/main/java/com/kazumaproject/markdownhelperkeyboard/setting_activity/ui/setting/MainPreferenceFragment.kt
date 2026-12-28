@@ -436,89 +436,16 @@ class MainPreferenceFragment : AsyncPreferenceFragment() {
      * 判定形状を決める。保存するのはキー別パラメータだけで、文字列は残さない。
      */
     private fun bindAdaptiveKeyShapeSection() {
+        // 専用画面でやる（ダイアログだと範囲外タップで消えて使えなかった）。
         findPreference<Preference>("adaptive_key_shape_calibration_preference")
             ?.setOnPreferenceClickListener {
-                val context = requireContext()
-                val calibration =
-                    com.kazumaproject.custom_keyboard.view.KeyShapeCalibration()
-                val promptView = TextView(context).apply {
-                    textSize = 28f
-                    gravity = android.view.Gravity.CENTER
-                    setPadding(0, 48, 0, 48)
-                }
-                fun refreshPrompt() {
-                    val prompt = calibration.nextPrompt()
-                    promptView.text = if (prompt == null) "完了" else {
-                        val dir = when (prompt.direction) {
-                            com.kazumaproject.custom_keyboard.view.AdaptiveKeyShape.Cardinal.TAP -> "タップ"
-                            com.kazumaproject.custom_keyboard.view.AdaptiveKeyShape.Cardinal.LEFT -> "左フリック"
-                            com.kazumaproject.custom_keyboard.view.AdaptiveKeyShape.Cardinal.TOP -> "上フリック"
-                            com.kazumaproject.custom_keyboard.view.AdaptiveKeyShape.Cardinal.RIGHT -> "右フリック"
-                            com.kazumaproject.custom_keyboard.view.AdaptiveKeyShape.Cardinal.BOTTOM -> "下フリック"
-                        }
-                        "「${prompt.label}」を$dir\n${calibration.done + 1} / ${calibration.total}"
-                    }
-                }
-                refreshPrompt()
-                var downX = 0f
-                var downY = 0f
-                promptView.setOnTouchListener { view, event ->
-                    when (event.actionMasked) {
-                        android.view.MotionEvent.ACTION_DOWN -> {
-                            downX = event.x; downY = event.y; true
-                        }
-                        android.view.MotionEvent.ACTION_UP -> {
-                            val w = view.width.coerceAtLeast(1).toFloat()
-                            val h = view.height.coerceAtLeast(1).toFloat()
-                            calibration.record(
-                                dxNorm = ((downX - w / 2) / w).toDouble(),
-                                dyNorm = ((downY - h / 2) / h).toDouble(),
-                                flickDxNorm = ((event.x - downX) / w).toDouble(),
-                                flickDyNorm = ((event.y - downY) / h).toDouble(),
-                            )
-                            if (calibration.isFinished) {
-                                val result = calibration.finish()
-                                if (result.accepted) {
-                                    // パラメータだけを保存（IME側が読み込む）。
-                                    runCatching {
-                                        java.io.File(
-                                            context.filesDir, "adaptive_key_shape_profile.txt",
-                                        ).writeText(
-                                            com.kazumaproject.custom_keyboard.view
-                                                .AdaptiveKeyShape.serialize() + "\n"
-                                        )
-                                    }
-                                    Toast.makeText(
-                                        context,
-                                        getString(
-                                            R.string.st_adaptive_key_shape_calibration_done,
-                                            result.keysCalibrated,
-                                            "%.3f".format(result.meanOffset),
-                                        ),
-                                        Toast.LENGTH_LONG,
-                                    ).show()
-                                } else {
-                                    Toast.makeText(
-                                        context,
-                                        getString(
-                                            R.string.st_adaptive_key_shape_calibration_failed,
-                                            result.reason,
-                                        ),
-                                        Toast.LENGTH_LONG,
-                                    ).show()
-                                }
-                            }
-                            refreshPrompt()
-                            true
-                        }
-                        else -> false
-                    }
-                }
-                AlertDialog.Builder(context)
-                    .setTitle(R.string.st_adaptive_key_shape_calibration)
-                    .setView(promptView)
-                    .setNegativeButton(android.R.string.cancel, null)
-                    .show()
+                startActivity(
+                    Intent(
+                        requireContext(),
+                        com.kazumaproject.markdownhelperkeyboard.setting_activity
+                            .KeyShapeCalibrationActivity::class.java,
+                    )
+                )
                 true
             }
     }

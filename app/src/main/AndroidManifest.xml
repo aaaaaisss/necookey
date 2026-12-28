@@ -46,6 +46,12 @@
             android:theme="@style/Theme.Necookey.Settings"
             android:label="@string/title_activity_main" />
 
+        <activity
+            android:name=".setting_activity.KeyShapeCalibrationActivity"
+            android:exported="false"
+            android:theme="@style/Theme.Necookey.Settings"
+            android:label="@string/st_adaptive_key_shape_calibration" />
+
         <activity-alias
             android:name=".setting_activity.LaunchableMainActivity"
             android:targetActivity=".setting_activity.MainActivity"
