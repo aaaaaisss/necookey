@@ -282,6 +282,12 @@ object LatticeLmCost {
         private val wordMask = wordKeys.size - 1
         private val pairMask = pairKeys.size - 1
 
+        /** C++核（NativeLatticeLm）へ表を一度だけ渡すための素の配列。複写は向こう側でする。 */
+        internal fun exportForNative(): NativeLatticeLm.TableData = NativeLatticeLm.TableData(
+            lam.toDouble(), mu.toDouble(), omega.toDouble(), qs.toDouble(), lfloorQ,
+            zeroWordIndex, wordKeys, wordIdx, lp1, la, pairKeys, pairVals,
+        )
+
         /** 語ハッシュ h の語番号（なければ -1）。 */
         fun wordIndex(h: Int): Int {
             if (h == 0) return zeroWordIndex
