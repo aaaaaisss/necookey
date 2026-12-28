@@ -15199,9 +15199,9 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             val shadow = prefs.getBoolean("necookey_adaptive_key_shape_shadow", false)
             val aks = com.kazumaproject.custom_keyboard.view.AdaptiveKeyShape
             aks.mode = when {
-                stealth -> aks.Mode.STEALTH
-                shadow -> aks.Mode.SHADOW
-                else -> aks.Mode.OFF
+                stealth -> com.kazumaproject.custom_keyboard.view.AdaptiveKeyShape.Mode.STEALTH
+                shadow -> com.kazumaproject.custom_keyboard.view.AdaptiveKeyShape.Mode.SHADOW
+                else -> com.kazumaproject.custom_keyboard.view.AdaptiveKeyShape.Mode.OFF
             }
             aks.onlineLearning =
                 prefs.getBoolean("necookey_adaptive_key_shape_learning", false)
@@ -15210,7 +15210,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 val file = File(filesDir, "adaptive_key_shape_profile.txt")
                 if (file.isFile) aks.deserialize(file.readText())
             }
-            if (aks.mode != aks.Mode.OFF || aks.onlineLearning) {
+            if (aks.mode != com.kazumaproject.custom_keyboard.view.AdaptiveKeyShape.Mode.OFF || aks.onlineLearning) {
                 aks.applyPending()
                 File(filesDir, "adaptive_key_shape_profile.txt")
                     .writeText(aks.serialize() + "\n")
