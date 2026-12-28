@@ -166,6 +166,11 @@ data class ChipBarState(
     val expanded: Int = -1,
     /** AI（S9）の印（[AiMarks]）。打つ手が止まったときに裏で付く。表記・確定は変えない。 */
     val aiMarks: List<AiMark> = emptyList(),
+    /**
+     * 印ゲート未満でも判別器が推す S9 の食い違い（[AiMarks.suggestionsFrom] で選別済み）。
+     * 点もタップ受け入れも無く、[ChipBarModel.lowerRow] が今の表記の次に置くだけ。
+     */
+    val aiSuggestions: List<AiMark> = emptyList(),
 ) {
     val text: String get() = chips.joinToString("") { it.output }
     val boundaries: List<Int> get() = listOf(0) + chips.map { it.end }
@@ -226,8 +231,17 @@ class ChipBarModel(
         val classical = classicalSurface(state, chip)
         // AI の印のチップ: S9 の表記を 1 番目に（今の表記は 2 番目）。受け入れた後は受け入れる前の表記を 2 番目に。
         val ai = AiMarks.chipSurface(state, chip)
-        val candidates = (listOfNotNull(ai) + chip.output + listOfNotNull(chip.before, classical) + conv.paths.map { it.output })
-            .distinct().take(config.maxCandidates + 1)
+        // 印が無くても判別器が推す S9 の表記は今の表記の次へ（辞書の同読み語の後ろや候補の
+        // 下位に埋もれさせない。1 位・今の表記の位置は変えない）。印のあるチップでは出さない
+        // （印の表記が先頭で、別の食い違いを混ぜた表記を 3 番目に作らない）。
+        // before は受け入れ後のチップ（origin = PICKED）で suggestion が null になるため競合しない。
+        // classical（替える前の表記）は suggestion の次に残る（戻せることは維持。suggestion が
+        // classical と同じ表記なら重複除去で 2 番目がそのまま戻し先になる）。
+        val suggestion = if (ai == null) AiMarks.suggestionSurface(state, chip) else null
+        // suggestion を足しても今まで出ていた候補を落とさないよう、その分だけ上限を広げる。
+        val cap = config.maxCandidates + 1 + if (suggestion != null) 1 else 0
+        val candidates = (listOfNotNull(ai) + chip.output + listOfNotNull(suggestion, chip.before, classical) + conv.paths.map { it.output })
+            .distinct().take(cap)
         val kana = listOf(chipReading, toKatakana(chipReading)).distinct().filter { it !in candidates }
         // 文全体の N-best 経路で、このチップと同じ範囲になった表記（区切りは変えない）
         val context = ArrayList<String>()

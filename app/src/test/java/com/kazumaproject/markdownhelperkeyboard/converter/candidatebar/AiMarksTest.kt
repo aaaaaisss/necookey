@@ -182,6 +182,154 @@ class AiMarksTest {
         }
     }
 
+    // ---- 下段繰り上げ（印ゲート未満・判別器 p≥0.3。2026-12-29） ----
+
+    private fun decision(
+        start: Int,
+        end: Int,
+        surface: String,
+        prob: Double,
+        protected: Boolean = false,
+    ) = S9Discriminator.ShadowDecision(
+        start = start,
+        end = end,
+        classicalSurface = "機会",
+        s9Surface = surface,
+        prob = prob,
+        protected = protected,
+        decision = ProtectedSegments.decide(prob, protected),
+    )
+
+    @Test
+    fun allDifferingSpansIgnoreMarginGateButNotVariants() {
+        // margin 100 では印は付かないが、判別器の評価対象には入る
+        val weak = ai.copy(margin = 100.0)
+        assertTrue(AiMarks.compute(reading, ours, weak).isEmpty())
+        assertEquals(listOf(AiMark(0, 3, "機械")), AiMarks.allDifferingSpans(reading, ours, weak))
+        // 表記の揺れはゲートなしでも対象外
+        val r = "わかる"
+        assertTrue(
+            AiMarks.allDifferingSpans(r, words("わかる", "分かる"), AiTop(0.0, words("わかる", "わかる"))).isEmpty()
+        )
+    }
+
+    @Test
+    fun suggestionsFromKeepsOnlyUnprotectedProbableNonMarks() {
+        val marks = listOf(AiMark(0, 3, "機械"))
+        val decisions = listOf(
+            decision(0, 3, "機械", 0.9), // 既に印
+            decision(4, 7, "使う", 0.3), // 境界値ちょうどは繰り上げる
+            decision(4, 7, "使う", 0.29), // 印帯未満
+            decision(4, 7, "使う", 0.9, protected = true), // 保護区間
+            decision(4, 7, "使う", Double.NaN),
+        )
+        assertEquals(
+            listOf(AiMark(4, 7, "使う", 0.3)),
+            AiMarks.suggestionsFrom(decisions, marks),
+        )
+    }
+
+    private fun suggestionModel(): Pair<ChipBarModel, ChipBarState> {
+        val primary = path("きかい|を|つかう", "機会|を|使う", listOf(4))
+        val whole = ChipConversion(reading, listOf(primary))
+        val conv = ChipConverter { r, _ ->
+            when (r) {
+                reading -> whole
+                // 機械を はチップ再変換の候補に無い（辞書の後ろにしか無い想定）
+                "きかいを" -> ChipConversion(
+                    r,
+                    listOf(
+                        path("きかい|を", "機会|を"),
+                        path("きかい|を", "帰還|を"),
+                        path("きかい|を", "器械|を"),
+                    ),
+                )
+                else -> ChipConversion.unconverted(r)
+            }
+        }
+        val model = ChipBarModel(conv, exactWords = { r ->
+            if (r == "きかいを") listOf("帰還を", "機械を") else emptyList()
+        })
+        val s = model.initial(reading).copy(aiSuggestions = listOf(AiMark(0, 3, "機械", 0.4)))
+        return model to s
+    }
+
+    @Test
+    fun suggestionIsSecondCandidateWithoutMarkOrAccept() {
+        val (model, s) = suggestionModel()
+        // 点は付かず、タップ受け入れもできない。表記・確定は古典のまま
+        assertEquals(listOf(false, false), ChipBarPresenter.strip(s).items.map { it.marked })
+        assertFalse(model.hasAiMark(s, 0))
+        assertNull(model.aiAccept(s, 0))
+        assertEquals("機会を使う", s.text)
+        val row = model.lowerRow(s.copy(selected = 0)) as LowerRow.ChipCandidates
+        // 今の表記が1番目、S9の表記が2番目。辞書の後ろからは消える（重複しない）
+        assertEquals(listOf("機会を", "機械を", "帰還を", "器械を"), row.candidates)
+        assertTrue("機械を" !in row.dictionary)
+        // 表示でも先頭2つはそのまま（戻すはその後ろ）
+        val shown = ChipBarPresenter.lowerRow(s.copy(selected = 0), row, emptyList(), undo = true)
+        assertEquals(listOf("機会を", "機械を", "戻す"), shown.take(3).map { it.string })
+    }
+
+    @Test
+    fun suggestionDoesNotDropPreviouslyShownCandidates() {
+        val primary = path("きかい|を|つかう", "機会|を|使う", listOf(4))
+        val whole = ChipConversion(reading, listOf(primary))
+        val many = (1..12).map { path("きかい|を", "候補${it}を") }
+        val conv = ChipConverter { r, _ ->
+            when (r) {
+                reading -> whole
+                "きかいを" -> ChipConversion(r, listOf(path("きかい|を", "機会|を")) + many)
+                else -> ChipConversion.unconverted(r)
+            }
+        }
+        val model = ChipBarModel(conv)
+        val base = model.initial(reading).copy(selected = 0)
+        val before = (model.lowerRow(base) as LowerRow.ChipCandidates).candidates
+        val withSuggestion = base.copy(aiSuggestions = listOf(AiMark(0, 3, "機械", 0.4)))
+        val after = (model.lowerRow(withSuggestion) as LowerRow.ChipCandidates).candidates
+        // 2番目に割り込むだけで、前に出ていた候補は全部残る（上限を1つ広げる）
+        assertEquals(before.size + 1, after.size)
+        assertEquals(before, after.filter { it != "機械を" })
+        assertEquals("機械を", after[1])
+    }
+
+    @Test
+    fun markWinsOverSuggestionInSameChip() {
+        val (model, s0) = suggestionModel()
+        val s = s0.copy(aiMarks = listOf(AiMark(0, 3, "機械")))
+        val row = model.lowerRow(s.copy(selected = 0)) as LowerRow.ChipCandidates
+        // 印の表記が1番目・今の表記が2番目（従来どおり）。繰り上げ分は重ねない
+        assertEquals(listOf("機械を", "機会を"), row.candidates.take(2))
+    }
+
+    @Test
+    fun classicalSurfaceStaysReachableAfterSuggestion() {
+        val primary = path("きかい|を|つかう", "機会|を|使う", listOf(4))
+        val classical = path("きかい|を|つかう", "帰還|を|使う")
+        val whole = ChipConversion(reading, listOf(primary), classical = classical)
+        val conv = ChipConverter { r, _ -> if (r == reading) whole else ChipConversion.unconverted(r) }
+        val model = ChipBarModel(conv)
+        val s = model.initial(reading).copy(
+            selected = 0,
+            aiSuggestions = listOf(AiMark(0, 3, "機械", 0.4)),
+        )
+        val row = model.lowerRow(s) as LowerRow.ChipCandidates
+        // 今の表記 → S9 → 替える前の表記（戻し先は候補に残る）
+        assertEquals(listOf("機会を", "機械を", "帰還を"), row.candidates.take(3))
+    }
+
+    @Test
+    fun pickedChipLosesSuggestion() {
+        val (_, s) = suggestionModel()
+        val picked = s.copy(
+            chips = s.chips.toMutableList().also {
+                it[0] = it[0].copy(output = "きかいを", origin = Chip.Origin.PICKED)
+            },
+        )
+        assertNull(AiMarks.suggestionSurface(picked, picked.chips[0]))
+    }
+
     @Test
     fun spanMarginsDoNotLoosenWholeMarginGate() {
         // 安全側設計: 区間 margin があっても文全体ゲートは外れない（AiMarks.compute のコメント参照）。

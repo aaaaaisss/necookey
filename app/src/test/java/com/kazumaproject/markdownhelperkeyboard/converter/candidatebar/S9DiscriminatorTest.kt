@@ -43,6 +43,26 @@ class S9DiscriminatorTest {
         assertTrue(protected.single().protected)
     }
 
+    @Test fun evaluateScoresSubGateSpansEvenWhenShadowOff() {
+        // 下段の並び用: 影がオフでも evaluate は採点する（記録はしない）。
+        // margin 100（印ゲート未満）の食い違いも対象になる。
+        val words = listOf(ChipWord(0, 4, "半身"), ChipWord(4, 6, "勝った"))
+        val ai = AiTop(100.0, listOf(ChipWord(0, 4, "阪神"), ChipWord(4, 6, "勝った")))
+        val spans = AiMarks.allDifferingSpans("はんしんかった", words, ai)
+        assertEquals(listOf(AiMark(0, 4, "阪神")), spans)
+        var sinkCalls = 0
+        S9Discriminator.shadowSink = { sinkCalls++ }
+        val decisions = S9Discriminator.evaluate("はんしんかった", words, spans, ai, emptySet())
+        assertEquals(1, decisions.size)
+        assertEquals(100.0, decisions.single().margin, 1e-9)
+        assertEquals(0, sinkCalls)
+        // 影経路は従来どおりオフでは何も返さない
+        assertTrue(
+            S9Discriminator.shadowEvaluate("はんしんかった", words, spans, ai, emptySet()).isEmpty()
+        )
+        assertEquals(0, sinkCalls)
+    }
+
     @Test fun segmentRecordsFeedFeaturesWithSurfaceFallback() {
         S9Discriminator.shadowEnabled = true
         val words = listOf(ChipWord(0, 4, "半身"), ChipWord(4, 6, "勝った"))

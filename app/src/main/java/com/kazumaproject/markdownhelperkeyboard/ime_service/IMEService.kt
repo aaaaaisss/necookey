@@ -15383,35 +15383,39 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 }
                 Phase1Diagnostics.recordProtectionCheck(protection.spans.size, sourceCounts)
             }
-            // 表示の印は保護区間を除外。影判定は除外前の食い違い全部で評価する
+            // 表示の印は保護区間を除外。判別器は除外前・印ゲート前の食い違い全部で評価する
             // （除外後だけ評価していたため protected が構造的に0だった）。
             val marks = AiMarks.compute(input, path.words, top) { w -> (w.start to w.end) in protectedSpans }
-            val shadowMarks = if (S9Discriminator.shadowEnabled) {
-                AiMarks.compute(input, path.words, top)
-            } else {
-                marks
-            }
-            // S9判別器の影統合（2026-12-27、既定オフ）: 保護範囲は実データ
-            // （学習辞書・ユーザー辞書・UserHistory確定表記）由来の protectedSpans を渡す。
-            // 区間候補記録（rank/score差/古典マージン）も直近 rerank の実データを渡し、
-            // オフライン学習と素性分布を合わせる。判定は記録だけで、表記・確定・印は変えない。
+            // 下段の並び（2026-12-29）: 印ゲート未満でも判別器 p≥0.3・非保護の S9 表記を
+            // チップ候補の2番目（今の表記の次）へ繰り上げる（AiMarks.suggestionsFrom）。
+            // S9 は印用に既に走っているので追加の推論は無く、判別器は区間数ぶんの
+            // ロジスティック回帰だけ。1位・確定・印・タップ受け入れは変えない。
+            // 保護範囲は実データ（学習辞書・ユーザー辞書・UserHistory確定表記）由来の
+            // protectedSpans、区間候補記録も直近 rerank の実データを渡し、オフライン学習と
+            // 素性分布を合わせる（従来の影判定と同じ材料）。
+            val decisions = S9Discriminator.evaluate(
+                reading = input,
+                classicalWords = path.words,
+                spans = AiMarks.allDifferingSpans(input, path.words, top),
+                ai = top,
+                protectedSpans = protectedSpans,
+                segmentRecords = segmentRecords,
+                protectedSpanSources = protection.spans,
+                confirmedSurfaces = protection.confirmedSurfaces,
+                hasContext = left.isNotEmpty(),
+                screenText = if (screenContextAllowed()) {
+                    ScreenContextStore.screenTextTail(screenContextPackage(), System.currentTimeMillis())
+                } else {
+                    ""
+                },
+            )
+            val suggestions = AiMarks.suggestionsFrom(decisions, marks)
+            // S9判別器の影統合（2026-12-27、既定オフ）: 記録の母集団は従来どおり
+            // 印ゲートを通った食い違い（保護除外前）だけに絞る（診断の分母を変えない）。
             if (S9Discriminator.shadowEnabled) {
-                val shadowDecisions = S9Discriminator.shadowEvaluate(
-                    reading = input,
-                    classicalWords = path.words,
-                    marks = shadowMarks,
-                    ai = top,
-                    protectedSpans = protectedSpans,
-                    segmentRecords = segmentRecords,
-                    protectedSpanSources = protection.spans,
-                    confirmedSurfaces = protection.confirmedSurfaces,
-                    hasContext = left.isNotEmpty(),
-                    screenText = if (screenContextAllowed()) {
-                        ScreenContextStore.screenTextTail(screenContextPackage(), System.currentTimeMillis())
-                    } else {
-                        ""
-                    },
-                )
+                val gated = AiMarks.compute(input, path.words, top).map { it.start to it.end }.toSet()
+                val shadowDecisions = decisions.filter { (it.start to it.end) in gated }
+                if (shadowDecisions.isNotEmpty()) S9Discriminator.shadowSink?.invoke(shadowDecisions)
                 Phase1Diagnostics.recordDecisions(shadowDecisions)
                 // 実機受け入れ教師（影、既定オフ）: 表示された印だけを pending にし、
                 // チップ操作・確定と結び付けて p帯別の受け入れ率を数える。表示は変えない。
@@ -15423,16 +15427,16 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                     writePhase1DiagnosticsFile()
                 }
             }
-            if (marks.isEmpty()) return@launch
+            if (marks.isEmpty() && suggestions.isEmpty()) return@launch
             chipBarOpMutex.withLock {
                 val cur = chipBarState ?: return@withLock
                 if (cur.reading != input || inputString.value != input || cur.whole.primary?.output != path.output) return@withLock
-                val next = cur.copy(aiMarks = marks)
+                val next = cur.copy(aiMarks = marks, aiSuggestions = suggestions)
                 chipBarState = next
                 mainLayoutBinding?.necookeyChipStrip?.let { strip ->
                     if (strip.visibility == View.VISIBLE) strip.setData(ChipBarPresenter.strip(next))
                 }
-                // 選択中のチップがあれば下段（候補の 1 番目が S9 の表記）も更新
+                // 選択中のチップがあれば下段（印は候補の1番目、繰り上げは2番目が S9 の表記）も更新
                 val model = chipBarModel
                 if (model != null && next.selected >= 0) {
                     val row = withContext(Dispatchers.Default) { runCatching { model.lowerRow(next) }.getOrNull() }

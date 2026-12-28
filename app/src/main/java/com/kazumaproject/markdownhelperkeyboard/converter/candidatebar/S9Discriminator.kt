@@ -16,9 +16,13 @@ import kotlin.math.min
  * （big+6 / 最小対+18）、th=0.6 の chunk 重み付きは+31。
  * 全部かな化は増えなかった。
  *
- * 本番経路への配線は影のみ: [shadowEnabled] が false（既定）の間は計算自体をせず、
- * true でも判定を記録するだけで表記・確定・印は変えない。既定オンは実画面確認と
+ * 本番経路への配線は、自動採用・印については影のみ: [shadowEnabled] が false（既定）の間は
+ * 記録せず、true でも判定を記録するだけで表記・確定・印は変えない。既定オンは実画面確認と
  * 保護区間の実データ確認の後（レポート「既定オン判断に必要な残り」参照）。
+ * 例外は下段の並びだけ（2026-12-29）: S9 の印計算が既に走った停止時に限り [evaluate] で
+ * 食い違い全部（印ゲート未満含む）を採点し、p ≥ 0.3・非保護の S9 表記をチップ候補の
+ * 2 番目（今の表記の次）に置く（[AiMarks.suggestionsFrom]）。1 位・確定・印・タップ受け入れは
+ * 変えず、今まで出ていた候補も落とさない（並びだけが変わる）。
  *
  * 保護区間（[ProtectedSegments]）は判別器が自動採用と言っても古典維持に倒す。
  * 保護の実データは呼び出し側が渡す:
@@ -238,9 +242,35 @@ object S9Discriminator {
         hasContext: Boolean = false,
         screenText: String = "",
     ): List<ShadowDecision> {
-        if (!shadowEnabled || marks.isEmpty()) return emptyList()
+        if (!shadowEnabled) return emptyList()
+        val out = evaluate(
+            reading, classicalWords, marks, ai, protectedSpans, segmentRecords,
+            protectedSpanSources, confirmedSurfaces, hasContext, screenText,
+        )
+        if (out.isNotEmpty()) shadowSink?.invoke(out)
+        return out
+    }
+
+    /**
+     * [spans]（食い違う区間。印ゲート未満・保護区間を含んでよい）を採点する本体。
+     * 影記録の可否は呼び出し側（[shadowEvaluate] / IMEService）が決める。下段の並び用に
+     * 影がオフでも呼ぶため、ここでは [shadowEnabled] を見ないし記録もしない。
+     */
+    fun evaluate(
+        reading: String,
+        classicalWords: List<ChipWord>,
+        spans: List<AiMark>,
+        ai: AiTop,
+        protectedSpans: Set<Pair<Int, Int>>,
+        segmentRecords: List<SegmentCandidateRecord> = emptyList(),
+        protectedSpanSources: Map<Pair<Int, Int>, Set<String>> = emptyMap(),
+        confirmedSurfaces: Set<Pair<String, String>> = emptySet(),
+        hasContext: Boolean = false,
+        screenText: String = "",
+    ): List<ShadowDecision> {
+        if (spans.isEmpty()) return emptyList()
         val perSpan = ai.spanMargins?.takeIf { it.size == ai.words.size }
-        val out = marks.map { mark ->
+        val out = spans.map { mark ->
             val classicalSurface = classicalWords
                 .filter { it.start >= mark.start && it.end <= mark.end }
                 .joinToString("") { it.output }
@@ -355,7 +385,6 @@ object S9Discriminator {
                 spanMargin = if (perSpan != null) spanMargin else null,
             )
         }
-        shadowSink?.invoke(out)
         return out
     }
 }

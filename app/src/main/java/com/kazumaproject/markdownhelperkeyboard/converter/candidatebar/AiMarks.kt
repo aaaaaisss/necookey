@@ -8,8 +8,13 @@ import java.text.Normalizer
  * チップの候補の 1 番目に S9 の表記を置く。印のチップのタップで S9 の表記を 1 回で受け入れる（古典の表記は 2 番目に残る）。
  *
  * [AiMark] の [start]..[end] は読みの位置（UTF-16）で、古典の 1 位と S9 の 1 位の両方で語の境目になる位置（共通の切れ目）。
+ *
+ * 印ゲート（margin ≥ [AiMarks.DEFAULT_MIN_MARGIN]）を通らなくても、判別器が推す食い違い
+ * （[AiMarks.suggestionsFrom]）は [ChipBarState.aiSuggestions] に同じ形で入る。こちらは点も
+ * タップ受け入れも無く、チップ選択時の下段で今の表記の次に置くだけ（1 位・確定は変えない）。
+ * [prob] はその判別器の確率（印では null）。
  */
-data class AiMark(val start: Int, val end: Int, val surface: String)
+data class AiMark(val start: Int, val end: Int, val surface: String, val prob: Double? = null)
 
 /**
  * S9 の 1 位（語の読みの範囲と表記）と 1 位・2 位の経路コストの差。
@@ -75,6 +80,37 @@ object AiMarks {
         return out
     }
 
+    /**
+     * margin ゲートなしの食い違い全部（表記の揺れは除く、保護は除かない）。
+     * 判別器の評価対象で、保護・確率の判定は [suggestionsFrom] 側（判別器の
+     * protected は記録・確定表記まで見るので、印の語単位チェックより広い）。
+     */
+    fun allDifferingSpans(reading: String, ours: List<ChipWord>, ai: AiTop): List<AiMark> =
+        compute(reading, ours, ai, minMargin = Double.NEGATIVE_INFINITY)
+
+    /**
+     * 下段の先頭側へ繰り上げる食い違いの確率の下限。既存の三択の印帯
+     * （[ProtectedSegments.decide] の markThreshold = 0.3。人が選ぶ前提で見せる帯）と
+     * 同じ値を使う。下段 2 番目は印（点＋タップ受け入れ）より弱い見せ方で、今の表記が
+     * 1 番目に残るため、この帯で足りる。新しい閾値は作らない。
+     */
+    const val SUGGESTION_MIN_PROB = 0.3
+
+    /**
+     * 判別器の判定から下段繰り上げ分を選ぶ: 保護区間でなく、確率が
+     * [SUGGESTION_MIN_PROB] 以上で、既に印になっている範囲でないもの。
+     * 表記の揺れは評価対象（[allDifferingSpans]）の時点で除かれている。
+     */
+    fun suggestionsFrom(
+        decisions: List<S9Discriminator.ShadowDecision>,
+        marks: List<AiMark>,
+    ): List<AiMark> = decisions
+        .filter { d ->
+            !d.protected && d.prob >= SUGGESTION_MIN_PROB &&
+                marks.none { it.start == d.start && it.end == d.end }
+        }
+        .map { AiMark(it.start, it.end, it.s9Surface, it.prob) }
+
     private fun covers(words: List<ChipWord>, length: Int): Boolean =
         words.isNotEmpty() && words.first().start == 0 && words.last().end == length &&
             words.zipWithNext().all { (x, y) -> x.end == y.start } && words.all { it.start < it.end }
@@ -83,11 +119,21 @@ object AiMarks {
      * チップ [chip] に出す S9 の表記（チップの中の印の範囲を S9 の表記に替えたもの）。印が無い・チップが印の範囲をまたぐ・
      * チップの表記を利用者が変えた（選んだ・区切りを変えた）・チップの表記が 1 位経路の同じ範囲と合わない、なら null。
      */
-    fun chipSurface(state: ChipBarState, chip: Chip): String? {
-        if (state.aiMarks.isEmpty()) return null
+    fun chipSurface(state: ChipBarState, chip: Chip): String? =
+        surfaceFor(state, chip, state.aiMarks)
+
+    /**
+     * チップ [chip] の下段 2 番目に置く S9 の表記（[ChipBarState.aiSuggestions] 版の [chipSurface]）。
+     * 条件は印と同じ（利用者が変えたチップ・範囲をまたぐ・1 位と合わない、なら null）。
+     */
+    fun suggestionSurface(state: ChipBarState, chip: Chip): String? =
+        surfaceFor(state, chip, state.aiSuggestions)
+
+    private fun surfaceFor(state: ChipBarState, chip: Chip, spans: List<AiMark>): String? {
+        if (spans.isEmpty()) return null
         if (chip.origin != Chip.Origin.BUNSETSU && chip.origin != Chip.Origin.WORD_SPLIT) return null
         val primary = state.whole.primary ?: return null
-        val marks = state.aiMarks.filter { it.end > chip.start && it.start < chip.end }
+        val marks = spans.filter { it.end > chip.start && it.start < chip.end }
         if (marks.isEmpty() || marks.any { it.start < chip.start || it.end > chip.end }) return null
         val words = primary.words.filter { it.start >= chip.start && it.end <= chip.end }
         if (words.isEmpty() || words.first().start != chip.start || words.last().end != chip.end) return null
