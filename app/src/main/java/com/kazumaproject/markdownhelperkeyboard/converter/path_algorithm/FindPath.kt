@@ -275,6 +275,25 @@ class FindPath(
         private val splitNodeIdByKey = HashMap<SplitNodeSemanticKey, Int>()
         val bestBackwardCostByState = StateCostTable()
         val bestSplitCostsByState = KBestStateCostTable(MAX_BUNSETSU_SPLIT_PATTERNS)
+
+        // enumStateK 影ノブ用（既定0=未使用）。K が変わったら表を作り直す。
+        var enumStateCosts: KBestStateCostTable? = null
+            private set
+        private var enumStateTableK = 0
+
+        fun prepareEnumStateTable() {
+            val k = enumStateK
+            if (k <= 0) {
+                enumStateCosts = null
+                enumStateTableK = 0
+                return
+            }
+            if (enumStateCosts == null || enumStateTableK != k) {
+                enumStateCosts = KBestStateCostTable(k.coerceAtMost(127))
+                enumStateTableK = k
+            }
+            enumStateCosts?.clear()
+        }
         val expansionCache = ExpansionCache()
         val charPathArena = CharPathArena()
 
@@ -298,6 +317,7 @@ class FindPath(
             queue.clear()
             bestBackwardCostByState.clear()
             bestSplitCostsByState.clear()
+            prepareEnumStateTable()
             charPathArena.reset()
             queueElementCount = 0
             stateRejectionCount = 0
@@ -972,6 +992,12 @@ class FindPath(
                 result = 31 * result + nextIdentity1
                 result = 31 * result + nextIdentity2
                 result = 31 * result + nextIdentity3
+                // ノードIDはグラフ走査順で相関が強く、そのままでは線形探索が偏る
+                // （enumStateK 影測定で pool500 が8分超になった）。finalizer で散らす。
+                result = result xor (result ushr 16)
+                result *= -2048144789
+                result = result xor (result ushr 13)
+                result *= -1028477387
                 return result xor (result ushr 16)
             }
         }
@@ -1042,6 +1068,41 @@ class FindPath(
         @Volatile
         @JvmStatic
         var enumCap: Int = 64
+
+        /**
+         * enum_cut 側 pool 列挙/順位付けの影ノブ（2026-12-28、既定は現行と同一）。
+         * pool200/enumcap256/beamcap40 で enum_cut 134件（うち高い誤り65件）は全件
+         * 「goldCost > 深掘り最悪コスト＝真の順位200超・diffSpans>=2 の組合せ埋没」だった。
+         * 列挙は状態キーに全文表記を含むため損失のない K-best で、打ち切りは
+         * (a) 内部列挙上限 [enumCap]、(b) system ngram 一致が1件でも出たら n 件で止める
+         * 早期打ち切り、(c) 一致候補をコスト差によらず全て前へ出す順位付け、の3点だけ。
+         * - [enumNoEarlyStop]: (b) を切り、内部列挙上限まで常に列挙してから順位付けする。
+         *   [enumCap] を上げても (b) があると一致済みの文では窓が広がらないため分離して測る。
+         * - [enumRankMode]: 0=現行（一致を全て前）/ 1=コスト順のみ（一致を順位付けに使わない）/
+         *   2=一致に [enumRankBonus] のコスト割引だけ与える（窓の外の一致が無条件に
+         *   窓内の候補を押し出さない）。既定化は big/最小対の直し/壊し（壊し2倍）・
+         *   高い誤り・全部かな・速度を測ってから。
+         */
+        @Volatile @JvmStatic var enumNoEarlyStop: Boolean = false
+        @Volatile @JvmStatic var enumRankMode: Int = 0
+        @Volatile @JvmStatic var enumRankBonus: Int = 3000
+
+        /**
+         * 状態K上限の影ノブ（2026-12-28、既定0=現行の厳密K-best）。
+         * 現行の状態支配キーは全文表記（outputPathId）を含むため、同じ局所文脈
+         * （ノード＋後続3ノード）でも接尾表記が違う状態は無制限にキューへ積まれ、
+         * pool500 の列挙が非線形に重くなる（big1000: pool200 106秒→enum800相当253秒）。
+         * [enumStateK] > 0 なら局所文脈ごとに接尾表記を安い順K件までしか保持しない
+         * 近似列挙になり、深い列挙（pool500/div500）を安くできる可能性がある代わり、
+         * 組合せで埋まる正解（enum_cut の全件が diffSpans>=2）を落とす危険がある。
+         * [enumStateKey] 0=(ノード,後続1,2,3) / 1=(ノード,後続1) / 2=(ノードのみ)。
+         * BOS（完成候補そのもの）は上限の対象外。既定化は oracle/高い/速度で測ってから。
+         * 実測（2026-12-28 big1000 pool500）: key0/K8 と key1/K4 は特定文で追い出し・
+         * 再投入の循環により列挙が爆発し8分超で未完。key2 は速い（K8で105秒）が
+         * oracle 959→888 と組合せ候補を落として壊れる。現状は使わないこと。
+         */
+        @Volatile @JvmStatic var enumStateK: Int = 0
+        @Volatile @JvmStatic var enumStateKey: Int = 0
 
         /**
          * ビーム層化・上限拡大の影ノブ（既定オフ＝現行の「終了位置ごとに f 順一括 beamWidth 本」）。
@@ -1678,6 +1739,23 @@ class FindPath(
         ) DIGIT_OUTPUT_PENALTY else 0
         val backwardCost = element.backwardCost + localCost - digitLicense
         val sourceMask = element.sourceMask or previousNode.candidateSource.toMask()
+        // enumStateK 影ノブ（既定0で無効）: 局所文脈ごとの接尾表記をK件まで。
+        val enumStateTable = scratch.enumStateCosts
+        if (enumStateTable != null && previousNode.tango != "BOS") {
+            val key = enumStateKeyIds(element)
+            if (!enumStateTable.putIfAmongLowest(
+                    nodeIdentity = previousNode.searchId,
+                    nextIdentity1 = key.first,
+                    nextIdentity2 = key.second,
+                    nextIdentity3 = key.third,
+                    pathId = outputPathId,
+                    cost = backwardCost,
+                )
+            ) {
+                scratch.recordStateRejection()
+                return
+            }
+        }
         if (
             !scratch.bestBackwardCostByState.putIfLower(
                 nodeIdentity = previousNode.searchId,
@@ -1705,11 +1783,36 @@ class FindPath(
         )
     }
 
+    /** enumStateKey に応じた状態キーの後続ID（使わない軸は -2 で潰す）。 */
+    private fun enumStateKeyIds(element: PathQueueElement): Triple<Int, Int, Int> = when (enumStateKey) {
+        1 -> Triple(element.node.searchId, -2, -2)
+        2 -> Triple(-2, -2, -2)
+        else -> Triple(
+            element.node.searchId,
+            element.next?.node?.searchId ?: -1,
+            element.next?.next?.node?.searchId ?: -1,
+        )
+    }
+
     private fun isCurrentBestBackwardState(
         element: PathQueueElement,
         scratch: BackwardSearchScratch,
     ): Boolean {
         val next = element.next ?: return true // The initial EOS element is not in the state table.
+        // enumStateK で追い出された状態はキューに残っていても展開しない（既定0で無効）。
+        val enumStateTable = scratch.enumStateCosts
+        if (enumStateTable != null && element.node.tango != "BOS") {
+            val key = enumStateKeyIds(next)
+            if (!enumStateTable.contains(
+                    nodeIdentity = element.node.searchId,
+                    nextIdentity1 = key.first,
+                    nextIdentity2 = key.second,
+                    nextIdentity3 = key.third,
+                    pathId = element.outputPathId,
+                    cost = element.backwardCost,
+                )
+            ) return false
+        }
         return scratch.bestBackwardCostByState.containsExactCost(
             nodeIdentity = element.node.searchId,
             nextIdentity1 = next.node.searchId,
@@ -2087,7 +2190,7 @@ class FindPath(
                     }
                 } else if (
                     resultFinal.size >= internalCandidateCount ||
-                        (enoughCandidates && systemRuleAlreadyMatched)
+                        (enoughCandidates && systemRuleAlreadyMatched && !enumNoEarlyStop)
                 ) {
                     val ranked = rankSystemNgramCandidates(resultFinal, systemNgramMatchedCandidates, n, arabicNumeralCandidates)
                     return BunsetsuCandidateResult(
@@ -2351,9 +2454,18 @@ class FindPath(
         matched: MutableSet<String>,
         requested: Int,
         arabicNumeral: Set<String>? = null,
-    ): List<Candidate> = preferArabicNumerals(candidates, matched, arabicNumeral).sortedWith(
-        compareByDescending<Candidate> { it.string in matched }.thenBy { it.score },
-    ).take(requested)
+    ): List<Candidate> {
+        val pool = preferArabicNumerals(candidates, matched, arabicNumeral)
+        // enumRankMode は影ノブ（既定0=現行）。1/2 は enum_cut 側の順位付け実験用。
+        val ranked = when (enumRankMode) {
+            1 -> pool.sortedBy { it.score }
+            2 -> pool.sortedBy { it.score - if (it.string in matched) enumRankBonus else 0 }
+            else -> pool.sortedWith(
+                compareByDescending<Candidate> { it.string in matched }.thenBy { it.score },
+            )
+        }
+        return ranked.take(requested)
+    }
 
     /**
      * 数は基本算用数字（2026-11-14）: 算用数字のノードを通る候補 A と、その数字を漢数字にしただけの候補 K（二代目・五日前）が

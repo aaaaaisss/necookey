@@ -84,6 +84,15 @@ internal object ConversionKnobs {
         com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.FindPath.beamStratifyMaxExtra = 20
         com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.FindPath.beamStratifyReserve = 8
         com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.FindPath.beamStratifyKey = 0
+        com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.FindPath.enumCap = 64
+        com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.FindPath.enumNoEarlyStop = false
+        com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.FindPath.enumRankMode = 0
+        com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.FindPath.enumRankBonus = 3000
+        com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.SumireLmGate.poolDiversityCandidates =
+            com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.SumireLmGate.POOL_CANDIDATES
+        com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.SumireLmGate.poolDiversityFrameScale = 0
+        com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.FindPath.enumStateK = 0
+        com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.FindPath.enumStateKey = 0
     }
 
     fun set(key: String, value: String) {
@@ -198,6 +207,13 @@ internal object ConversionKnobs {
             "beamextra" -> com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.FindPath.beamStratifyMaxExtra = value.toInt()
             "beamreserve" -> com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.FindPath.beamStratifyReserve = value.toInt()
             "beamkey" -> com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.FindPath.beamStratifyKey = value.toInt()
+            "enumnostop" -> com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.FindPath.enumNoEarlyStop = value == "1"
+            "ngrank" -> com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.FindPath.enumRankMode = value.toInt()
+            "ngbonus" -> com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.FindPath.enumRankBonus = value.toInt()
+            "divcand" -> com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.SumireLmGate.poolDiversityCandidates = value.toInt()
+            "divscale" -> com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.SumireLmGate.poolDiversityFrameScale = value.toInt()
+            "enumstatek" -> com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.FindPath.enumStateK = value.toInt()
+            "enumstatekey" -> com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.FindPath.enumStateKey = value.toInt()
             else -> error("unknown knob $key")
         }
     }

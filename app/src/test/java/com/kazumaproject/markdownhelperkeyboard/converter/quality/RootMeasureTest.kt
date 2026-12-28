@@ -124,7 +124,9 @@ class RootMeasureTest {
                 var cap: Captured? = null
                 FindPath.latticeProbe = { g, len, cm -> if (cap == null && len == reading.length) cap = Captured(g, len, cm) }
                 val segPool = LinkedHashMap<String, List<CandidateConversionSegment>>()
-                val poolN = if (SumireLmGate.poolDiversity) SumireLmGate.POOL_CANDIDATES else SumireLmGate.poolSize
+                val poolN = if (SumireLmGate.poolDiversity) {
+                    maxOf(SumireLmGate.poolDiversityCandidates, SumireLmGate.poolSize)
+                } else SumireLmGate.poolSize
                 val poolRes = try { runBlocking { dc.conversion(engine, reading, poolN, segPool) } } catch (e: Throwable) { null }
                 FindPath.latticeProbe = null
                 // 同じ読みの2回目はグラフ構築が再利用され probe が呼ばれない。その場合も

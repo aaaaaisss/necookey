@@ -171,8 +171,22 @@ object SumireLmGate {
     const val POOL_CANDIDATES = 200
 
     /**
+     * enum_cut 側 pool 取り込みの影ノブ（2026-12-28、既定は現行の多様性枠と同一）。
+     * 列挙を [poolDiversityCandidates] 件まで深くし、リランカーへ渡す件数
+     * （selectPool の poolLimit、既定50）は変えずに多様性枠で絞る形を測るため。
+     * 例: poolLimit=200・候補500なら、順位200超の組合せ埋没候補を予約枠で拾い、
+     * 順位180前後を押し出す形になる（pool500 そのものよりリランカー採点が軽い）。
+     * [poolDiversityFrameScale] 0=枠数は現行の絶対値（30/8/6/3/3、残りは順位順で埋める）/
+     * 1=poolLimit に比例（50 のとき現行と同一）。[poolDiversity] 既定オフの間は無効。
+     */
+    @Volatile @JvmStatic var poolDiversityCandidates: Int = POOL_CANDIDATES
+    @Volatile @JvmStatic var poolDiversityFrameScale: Int = 0
+
+    /**
      * プール選択。戻り値は（候補, 元の順位）の列で、元の順位順（先頭がラティス1位）。
-     * [poolDiversity] が false なら従来どおり先頭 [POOL_SIZE] 件。
+     * [poolDiversity] が false なら従来どおり先頭 [poolLimit] 件（既定 [POOL_SIZE]）。
+     * true なら候補 [poolDiversityCandidates] 件から多様性枠で [poolLimit] 件を選ぶ
+     * （既定値では従来どおり 200 件から 50 件）。
      */
     fun selectPool(
         input: String,
@@ -184,18 +198,22 @@ object SumireLmGate {
         val seen = HashSet<String>()
         val all = candidates.asSequence()
             .filter { it.length.toInt() == input.length && isRerankable(it) && !isExcluded(it) && seen.add(it.string) }
-            .take(if (poolDiversity) POOL_CANDIDATES else poolLimit)
+            .take(if (poolDiversity) maxOf(poolDiversityCandidates, poolLimit) else poolLimit)
             .toList()
-        if (!poolDiversity || all.size <= POOL_SIZE) {
-            return all.take(if (poolDiversity) POOL_SIZE else poolLimit).mapIndexed { i, c -> c to i }
+        if (!poolDiversity || all.size <= poolLimit) {
+            return all.take(poolLimit).mapIndexed { i, c -> c to i }
         }
+        // 枠数: 絶対値（現行）か poolLimit 比例か。poolLimit=50 ではどちらも現行と同一。
+        fun frameCap(base: Int): Int =
+            if (poolDiversityFrameScale == 1) maxOf(1, poolLimit * base / POOL_SIZE) else base
+        val costFrame = if (poolDiversityFrameScale == 1) frameCap(30) else minOf(30, poolLimit)
         val picked = BooleanArray(all.size)
         var pickedCount = 0
         fun pick(i: Int) {
-            if (!picked[i] && pickedCount < POOL_SIZE) { picked[i] = true; pickedCount++ }
+            if (!picked[i] && pickedCount < poolLimit) { picked[i] = true; pickedCount++ }
         }
-        // コスト枠30
-        for (i in 0 until minOf(30, all.size)) pick(i)
+        // コスト枠（現行30）
+        for (i in 0 until minOf(costFrame, all.size)) pick(i)
         val segs = all.map { segmentsOf(it) }
         fun boundaries(i: Int): Set<Int> = segs[i].map { it.inputStart }.toSet()
         // 区切り枠8: 既に選んだ候補に無い文節境界パターンの最良候補
@@ -203,8 +221,8 @@ object SumireLmGate {
         for (i in all.indices) if (picked[i]) seenBoundaries.add(boundaries(i))
         var frame = 0
         for (i in all.indices) {
-            if (frame >= 8 || pickedCount >= POOL_SIZE) break
-            if (picked[i] || i < POOL_SIZE || segs[i].isEmpty()) continue
+            if (frame >= frameCap(8) || pickedCount >= poolLimit) break
+            if (picked[i] || i < poolLimit || segs[i].isEmpty()) continue
             val b = boundaries(i)
             if (b !in seenBoundaries) { pick(i); seenBoundaries.add(b); frame++ }
         }
@@ -213,8 +231,8 @@ object SumireLmGate {
         val topSegs = segs[0]
         if (topSegs.isNotEmpty()) {
             for (i in all.indices) {
-                if (frame >= 6 || pickedCount >= POOL_SIZE) break
-                if (picked[i] || i < POOL_SIZE || segs[i].size != topSegs.size) continue
+                if (frame >= frameCap(6) || pickedCount >= poolLimit) break
+                if (picked[i] || i < poolLimit || segs[i].size != topSegs.size) continue
                 var diff = 0
                 var sameSpans = true
                 for (k in topSegs.indices) {
@@ -229,20 +247,20 @@ object SumireLmGate {
         // 表記枠3: 漢字を含まない表記（かな/カタカナ）の候補
         frame = 0
         for (i in all.indices) {
-            if (frame >= 3 || pickedCount >= POOL_SIZE) break
-            if (picked[i] || i < POOL_SIZE) continue
+            if (frame >= frameCap(3) || pickedCount >= poolLimit) break
+            if (picked[i] || i < poolLimit) continue
             if (all[i].string.none { it in '一'..'鿿' }) { pick(i); frame++ }
         }
         // 出典枠3: 通常経路（type 1）以外の候補（ユーザー辞書・学習・数字経路）
         frame = 0
         for (i in all.indices) {
-            if (frame >= 3 || pickedCount >= POOL_SIZE) break
-            if (picked[i] || i < POOL_SIZE) continue
+            if (frame >= frameCap(3) || pickedCount >= poolLimit) break
+            if (picked[i] || i < poolLimit) continue
             if (all[i].type.toInt() != 1) { pick(i); frame++ }
         }
         // 残りは元の順で埋める
         for (i in all.indices) {
-            if (pickedCount >= POOL_SIZE) break
+            if (pickedCount >= poolLimit) break
             pick(i)
         }
         return all.indices.filter { picked[it] }.map { all[it] to it }

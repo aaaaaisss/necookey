@@ -105,8 +105,15 @@ def screen_quality_feats(screen, c_chunk, s_chunk, classical='', i1=0, i2=0):
             (1.0 if s_in and not c_in else 0.0) * (1.0 - sentence_like) * embedded]
 
 
-def extract(rows, pool, segrec, s9, has_context, dataset):
-    """食い違うchunkの一覧。各要素は素性・ラベル・適用情報を持つ。"""
+def extract(rows, pool, segrec, s9, has_context, dataset,
+            lat_surfaces=None, lat_feat_fn=None):
+    """食い違うchunkの一覧。各要素は素性・ラベル・適用情報を持つ。
+
+    lat_surfaces（id -> 表記集合、NFKC済み）を渡すと、S9側表記の候補条件を
+    区間候補・画面表現から全ラティス表記まで緩める。lat_feat_fn を渡すと
+    lat_feat_fn(id, c_chunk, s_chunk, s_rec, c_rec, chunk_margin, has_context,
+    in_screen) の戻り値を素性末尾へ追加する（影評価用、既定は従来通り）。
+    """
     items = []
     for i, r in rows.items():
         classical = pool[i]['final']
@@ -124,8 +131,10 @@ def extract(rows, pool, segrec, s9, has_context, dataset):
                 continue  # 表記ゆれ・かな化だけの差分は表記レイヤーの仕事
             s_rec = segrec.get(i, {}).get(nfkc(s_chunk)) if s_chunk else None
             in_screen = bool(s_chunk) and s_chunk in (r.get('screen') or '')
-            if s_chunk and s_rec is None and not in_screen:
-                continue  # 読み対応の代理: 区間候補か画面表現にある表記だけ
+            s_in_lat = bool(s_chunk) and lat_surfaces is not None \
+                and nfkc(s_chunk) in lat_surfaces.get(i, ())
+            if s_chunk and s_rec is None and not in_screen and not s_in_lat:
+                continue  # 読み対応の代理: 区間候補か画面表現（緩和時はラティス表記）にある表記だけ
             c_rec = segrec.get(i, {}).get(nfkc(c_chunk)) if c_chunk else None
             protected = bool(c_rec and c_rec['sources'] &
                              {'user_dictionary', 'learned_dictionary'})
@@ -158,7 +167,12 @@ def extract(rows, pool, segrec, s9, has_context, dataset):
                 # 該当3件すべてbreak、fix0。2026-12-27 教師拡充で発見）。
                 1.0 if c_chunk and c_chunk in (r.get('screen') or '') else 0.0,
             ] + screen_quality_feats(r.get('screen') or '', c_chunk, s_chunk, classical, i1, i2)
+            if lat_feat_fn is not None:
+                feats += lat_feat_fn(i, c_chunk, s_chunk, s_rec, c_rec,
+                                     chunk_margin, hc, in_screen)
             items.append(dict(id=i, dataset=dataset, feats=feats, label=label,
+                              s_seg_known=s_rec is not None, s_in_lat=s_in_lat,
+                              in_screen=in_screen,
                               protected=protected, i1=i1, i2=i2,
                               c_chunk=c_chunk, s_chunk=s_chunk,
                               reading=r['reading'], exp=r['exp'],
