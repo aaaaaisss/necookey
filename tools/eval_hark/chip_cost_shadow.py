@@ -6,20 +6,20 @@
   文候補200件の有無が物差しで、実機の直し方（文節チップを選び、
   下段候補から区間ごとに直す）と合っていない可能性がある。
 
-新定義（本スクリプト、推定手数）:
-  出力の語タイリングを文節チップ近似（内容語+後続の機能語、
-  読み7字以上は内容語の頭で割る。ChipBarModel.chipsOf の近似。
-  オフラインには文節split patternが無いため近似であることを明記）に
-  まとめ、正解表記への最小手数の直し方をDPで数える。
+新定義（Hark検証後の推し閾値、推定手数）:
+  RootMeasureTest の NK_ROOT_CHIPDUMP=1 が書き出す本物の
+  ChipBarModel チップと ChipBarPresenter 下段並び（.chips.tsv）が
+  あれば、古典1位についてはそれをそのまま使う。無いキャッシュでは
+  語タイリングの文節チップ近似と順位帯推定に落とす（近似と明記）。
   - 間違ったチップ: 選択1タップ+下段候補選択1タップ=2手
-  - 区切り操作: 切る/くっつける/ずらす 1ジェスチャ=1手
-  - 下段順位: 同読み辞書語（最大300、単語コスト順）が下段の後ろに
-    足される実機仕様を近似。チップ読みの再変換候補（先頭側、最大9）は
-    区間タイリングコストの最良との差（delta）で順位帯を推定し、
-    厳密側（k-best20/辞書300以内だけ obtainable）も感度として併記する。
-    順位<=8は追加手数なし、<=24で+1、<=80で+2、それ以上+3（スクロール）。
-  - absent: 正解がラティス辺+かなフォールバックでタイリングできない
-    （チップ候補に無く打ち直し・登録が要る側）。
+  - 区切り操作: ハンドルの精密操作+再変換確認で1回=2手
+  - 下段順位: 1画面に見える分（既定6件、NK_CHIP_VISIBLE_RANK で
+    実機診断の実測値に差し替え可能）までは追加手数なし。
+    <=12で+1、<=24で+2、<=80で+4、それ以上+6。25位以上は
+    探す手間が打ち直し級として高い側に入れる。
+  - 高い: absent／区切り操作1以上／下段順位25以上／手数9以上。
+  - absent: 本物の下段に正解が無い、またはラティス辺+かな
+    フォールバックでタイリングできない（打ち直し・登録が要る側）。
   判定は exact/lenient を既存と同一にし、旧highと新分類を並べる。
   報告用80対は使わない。原文は出力しない（集計のみ）。
 
@@ -46,6 +46,23 @@ from ev2 import nfkc
 
 T0 = time.time()
 KANJI = re.compile(r'[㐀-䶿一-鿿豈-﫿々]')
+# 下段1画面の表示件数。候補は可変幅ピル（14sp・左右padding・間隔）で
+# 360dp級の画面では概ね4-7件。実機診断 correction_lower_visible の
+# 実測が取れたら NK_CHIP_VISIBLE_RANK で差し替える（既定6は保守側）。
+VISIBLE_RANK = max(1, int(os.environ.get('NK_CHIP_VISIBLE_RANK', '6')))
+BOUNDARY_TAPS = 2
+
+
+def rank_search_penalty(rank):
+    if rank <= VISIBLE_RANK:
+        return 0
+    if rank <= 12:
+        return 1
+    if rank <= 24:
+        return 2
+    if rank <= 80:
+        return 4
+    return 6
 
 
 def log(*a):
@@ -107,8 +124,12 @@ class ChipCost:
 
     rank_mode = 'delta'  # 'delta'（楽観）/ 'strict'（厳密）
 
-    def __init__(self, reading, edges):
+    def __init__(self, reading, edges, real_chips=None, real_lower=None):
         self.reading = reading
+        # 本物のチップ [(s,e,surf)] と下段 {(s,e): [表示順の表記]}。
+        # RootMeasureTest NK_ROOT_CHIPDUMP の .chips.tsv 由来。無ければ近似。
+        self.real_chips = real_chips
+        self.real_lower = real_lower or {}
         self.n = len(reading)
         self.edges = edges
         self.by_start = collections.defaultdict(list)
@@ -121,6 +142,7 @@ class ChipCost:
                     d[surf] = cost
         self._best_tile_cost = {}
         self._rank_cache = {}
+        self.use_real_lower = False
         self._kbest_cache = {}
 
     def kbest_surfaces(self, a, b, k=20):
@@ -185,9 +207,15 @@ class ChipCost:
         - チップ読みの再変換候補（先頭側、最大9）に入るかは、
           正解タイリングコストと区間最良コストの差で帯推定する。
         """
-        key = (a, b, surf)
+        key = (a, b, surf, self.use_real_lower)
         if key in self._rank_cache:
             return self._rank_cache[key]
+        if self.use_real_lower and (a, b) in self.real_lower:
+            shown = self.real_lower[(a, b)]
+            rank = next((i + 1 for i, x in enumerate(shown)
+                         if nfkc(x) == nfkc(surf)), None)
+            self._rank_cache[key] = rank
+            return rank
         reading = self.reading[a:b]
         rank = None
         if surf in (reading, to_katakana(reading)):
@@ -246,7 +274,7 @@ class ChipCost:
                 stack.append((e, gp + len(ns), surf + s, nc, depth + 1))
         return [(b, surf, cost) for (b, surf), cost in out.items()]
 
-    def measure(self, chips, exp_list):
+    def measure(self, chips, exp_list, use_real_lower=False):
         """出力チップ列から正解への最小手数。代替表記のうち最小を取る。
 
         戻り値 dict(taps, boundary_ops, wrong_chips, max_rank, absent,
@@ -254,6 +282,7 @@ class ChipCost:
         aligned = 区切り操作なし（各チップ単独の候補選択だけ）で
                   正解に届くか。そのときの間違ったチップ数と最大順位。
         """
+        self.use_real_lower = bool(use_real_lower and self.real_lower)
         bounds = {0, self.n}
         for s, e, _ in chips:
             bounds.add(s)
@@ -319,9 +348,8 @@ class ChipCost:
                             rank = self.rank_estimate(pos, b, tsurf, tcost)
                             if rank is None:
                                 continue
-                            search = 0 if rank <= 8 else 1 if rank <= 24 else \
-                                2 if rank <= 80 else 3
-                            cand = (taps + seg_bops + 2 + search,
+                            search = rank_search_penalty(rank)
+                            cand = (taps + seg_bops * BOUNDARY_TAPS + 2 + search,
                                     bops + seg_bops, wrong + 1,
                                     max(mr, rank))
                         key = (b, gp + len(nfkc(tsurf)))
@@ -344,10 +372,14 @@ class ChipCost:
 
 
 def chip_class(m):
-    """新分類。absent/区切り2以上/間違い4チップ以上/手数9以上を高い側。"""
+    """Hark推し閾値。absent/区切り1以上/順位25以上/手数9以上を高い側。
+
+    中くらいは区切りを含まない手数5-8だけ（区切りを含むものは高い側）。
+    """
     if m['absent']:
         return 'chip_high_absent'
-    if m['boundary_ops'] >= 2 or m['wrong_chips'] >= 4 or m['taps'] >= 9:
+    if (m['boundary_ops'] >= 1 or m['max_rank'] >= 25
+            or m['taps'] >= 9):
         return 'chip_high'
     if m['boundary_ops'] == 0 and m['taps'] <= 4 and m['max_rank'] <= 24:
         return 'chip_cheap'
@@ -357,7 +389,9 @@ def chip_class(m):
 GROUP_MODE = 'bunsetsu'
 
 
-def tiling_of(cc, reading, surface, fallback):
+def tiling_of(cc, reading, surface, fallback, initial=None):
+    if cc.real_chips and initial is not None and nfkc(surface) == nfkc(initial):
+        return list(cc.real_chips)
     edges = sorted(cc.edges)
     costs = [cc.edges[e] for e in edges]
     path = classical_tiling(reading, surface, edges, costs)
@@ -421,8 +455,11 @@ def measure_outs(name, items, outs, label):
         high += is_high(o, r['exp'], it['pool']['rank'])
         allkana += kana_kind(o, r['exp']) == 'all'
         if is_err:
-            chips = tiling_of(it['cc'], r['reading'], o, it['draft'])
-            m = it['cc'].measure(chips, r['exp'])
+            chips = tiling_of(it['cc'], r['reading'], o, it['draft'],
+                              initial=it['pool']['final'])
+            m = it['cc'].measure(
+                chips, r['exp'],
+                use_real_lower=nfkc(o) == nfkc(it['pool']['final']))
         else:
             m = dict(taps=0, boundary_ops=0, wrong_chips=0, max_rank=0,
                      absent=False, aligned=True, aligned_wrong=0,
@@ -434,12 +471,54 @@ def measure_outs(name, items, outs, label):
     return rows
 
 
+def load_chipdump(name):
+    """RootMeasureTest NK_ROOT_CHIPDUMP の .chips.tsv を読む。
+
+    形式: id chipIndex start end output rank surface type
+    （rankは下段の表示順1始まり、＋辞書に登録も含む）。
+    場所は NK_CHIPDUMP_<BIG|MP>、無ければ pool キャッシュ隣の
+    <prefix>.chips.tsv。無ければ ({}, None) で近似に落とす。
+    """
+    path = os.environ.get(f'NK_CHIPDUMP_{name.upper()}')
+    if not path:
+        cand = SETS[name]['pool'].replace('.pool.tsv', '.chips.tsv')
+        path = cand if os.path.isfile(cand) else None
+    if not path or not os.path.isfile(path):
+        return {}, None
+    chips = collections.defaultdict(dict)
+    lower = collections.defaultdict(lambda: collections.defaultdict(list))
+    for line in open(path, encoding='utf-8'):
+        f = line.rstrip('\n').split('\t')
+        if len(f) < 8 or f[0] == 'id':
+            continue
+        i, idx, start, end = f[0], int(f[1]), int(f[2]), int(f[3])
+        chips[i][idx] = (start, end, f[4])
+        rank, surf = int(f[5]), f[6]
+        if rank > 0 and surf:
+            lst = lower[i][(start, end)]
+            while len(lst) < rank:
+                lst.append('')
+            lst[rank - 1] = surf
+    out = {}
+    for i, by_idx in chips.items():
+        real = [by_idx[k] for k in sorted(by_idx)]
+        out[i] = (real, {k: [x for x in v if x]
+                         for k, v in lower[i].items()})
+    return out, path
+
+
 def load_items(name):
     rows, pool, segs, draft, lat = load_all(name)
+    chipdump, chipdump_path = load_chipdump(name)
     items = {}
     for i, r in rows.items():
+        real_chips, real_lower = chipdump.get(i, (None, None))
         items[i] = dict(row=r, pool=pool[i], draft=sorted(set(draft[i])),
-                        cc=ChipCost(r['reading'], lat[i]))
+                        cc=ChipCost(r['reading'], lat[i],
+                                    real_chips=real_chips,
+                                    real_lower=real_lower))
+    print(f'{name} 本物チップ: {len(chipdump)}件 '
+          f'({chipdump_path or "なし・近似"})', flush=True)
     return items
 
 

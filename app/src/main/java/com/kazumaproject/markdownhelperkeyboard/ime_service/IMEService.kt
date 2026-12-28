@@ -1687,6 +1687,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
     /** Input the bottom row currently belongs to; the row hides itself for any other input. */
     private var necookeyPredictionRowInput: String = ""
     private var necookeyPredictionRowCandidates: List<Candidate> = emptyList()
+    // 修正コスト実測: 下段表示件数の重複記録防止キー（読み・選択・総数・表示数）。
+    private var lastLowerVisibleKey: String? = null
 
     // ---- 文節チップ候補欄（docs/CHIP_BAR.md「組み込み」）。2段候補バーの上段をチップ列に替える。 ----
     /** 今の読みのチップ状態（Main で読み書き）。読みが変わったら作り直す。 */
@@ -12278,6 +12280,13 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             Phase1Diagnostics.resolveTeacherOnCommit(
                 teacherSegmentsOf(candidate, insertString), reading = insertString,
             )
+            finishCorrectionDiagnostics(
+                insertString,
+                edited = chipBarState?.whole?.primary?.output?.let {
+                    it != candidate.string
+                } ?: true,
+                route = "candidate_tap",
+            )
             if (Phase1Diagnostics.enabled) scope.launch { writePhase1DiagnosticsFile() }
             clearChipBarState()
         }
@@ -14635,6 +14644,25 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             row.scrollToPosition(0)
         }
         if (row.visibility != View.VISIBLE) row.visibility = View.VISIBLE
+        // 修正コスト実測（数字のみ）: チップ選択中の下段が1画面に何件見えるか。
+        // 順位罰の境（chip_cost_shadow の VISIBLE_RANK）を実測で決めるため。
+        if (Phase1Diagnostics.enabled && chipBarState?.selected?.let { it >= 0 } == true &&
+            necookeyPredictionRowCandidates.any { it.type == CANDIDATE_TYPE_CHIP_CANDIDATE }
+        ) {
+            val total = necookeyPredictionRowCandidates.size
+            val inputAtSync = necookeyPredictionRowInput
+            val selectedAtSync = chipBarState?.selected ?: -1
+            row.post {
+                val lm = row.layoutManager as? LinearLayoutManager ?: return@post
+                if (lm.findFirstVisibleItemPosition() != 0) return@post
+                val visible = lm.findLastVisibleItemPosition() + 1
+                if (visible <= 0) return@post
+                val key = "$inputAtSync|$selectedAtSync|$total|$visible"
+                if (key == lastLowerVisibleKey) return@post
+                lastLowerVisibleKey = key
+                Phase1Diagnostics.recordLowerVisible(visible, total)
+            }
+        }
     }
 
     // ------------------------------------------------------------------------------------------
@@ -14994,14 +15022,16 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         override fun onChipTap(index: Int) {
             // 表記変更の打ち直しをキー修正教師にしない。
             getActiveKeyboardSurface()?.customLayout?.notifyInterveningOperation()
-            runChipBarOp { m, s ->
+            runChipBarOp(
+                correctionAction = Phase1Diagnostics.CorrectionAction.CHIP_SELECT,
+            ) { m, s ->
                 if (s.selected != index && s.expanded < 0) m.aiAccept(s, index) ?: m.tap(s, index) else m.tap(s, index)
             }
         }
         // チップの間のタップ = くっつけて再変換・選択（docs/CHIP_BAR.md「2026-11-04 くっつけるの復活」）
         override fun onJoin(index: Int) {
             getActiveKeyboardSurface()?.customLayout?.notifyInterveningOperation()
-            runChipBarOp { m, s -> m.join(s, index) }
+            runChipBarOp(correctionAction = Phase1Diagnostics.CorrectionAction.BOUNDARY) { m, s -> m.join(s, index) }
         }
         override fun onConfirm() {
             getActiveKeyboardSurface()?.customLayout?.notifyInterveningOperation()
@@ -15012,7 +15042,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         override fun onSegmentation(reading: String, boundaries: Set<Int>, select: Int?) {
             getActiveKeyboardSurface()?.customLayout?.notifyInterveningOperation()
             chipBarSegmentTarget = Triple(reading, boundaries, select)
-            runChipBarOp { m, s ->
+            runChipBarOp(correctionAction = Phase1Diagnostics.CorrectionAction.BOUNDARY) { m, s ->
                 val (r, b, sel) = chipBarSegmentTarget ?: return@runChipBarOp null
                 if (s.reading != r) return@runChipBarOp null
                 m.applySegmentation(s, b, sel)
@@ -15077,12 +15107,16 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             return false
         }
         mainView.necookeyChipStrip.cancelHold() // 長押しの区切りポップアップ中なら閉じる（何も変えない）
-        runChipBarOp(waitForStateMs = CHIP_SPACE_WAIT_MS, onTimeout = {
+        runChipBarOp(
+            waitForStateMs = CHIP_SPACE_WAIT_MS,
+            correctionAction = Phase1Diagnostics.CorrectionAction.CHIP_SELECT,
+            onTimeout = {
             val suggestions = suggestionAdapter?.suggestions ?: emptyList()
             if (inputString.value == insertString && suggestions.isNotEmpty()) {
                 handleJapaneseModeSpaceKeyWithBunsetsu(mainView, suggestions, insertString)
             }
-        }) { m, s -> m.spaceNext(s) }
+            },
+        ) { m, s -> m.spaceNext(s) }
         return true
     }
 
@@ -15094,10 +15128,17 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         waitForStateMs: Long = 0L,
         onTimeout: () -> Unit = {},
         recordUndo: Boolean = true,
+        correctionAction: Phase1Diagnostics.CorrectionAction? = null,
         op: (ChipBarModel, ChipBarState) -> ChipBarState?,
     ) {
         val input = inputString.value
         if (input.isEmpty()) return
+        // 修正コスト実測: タップ時点を数える（再変換完了時刻ではない）。
+        if (correctionAction != null) {
+            Phase1Diagnostics.noteCorrectionAction(
+                input, correctionAction, System.currentTimeMillis(),
+            )
+        }
         scope.launch {
             if (waitForStateMs > 0L) {
                 val ready = withTimeoutOrNull(waitForStateMs) {
@@ -15578,13 +15619,23 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                         Phase1Diagnostics.noteTeacherExplicitClassical(chip.start, chip.end)
                     }
                 }
-                runChipBarOp { m, s -> m.pickCandidate(s, candidate.string) }
+                runChipBarOp(correctionAction = Phase1Diagnostics.CorrectionAction.CANDIDATE_PICK) { m, s -> m.pickCandidate(s, candidate.string) }
             }
-            CANDIDATE_TYPE_CHIP_FULL_ALTERNATIVE -> runChipBarOp { m, s -> m.pickFullAlternative(s, candidate.string) }
+            CANDIDATE_TYPE_CHIP_FULL_ALTERNATIVE -> runChipBarOp(correctionAction = Phase1Diagnostics.CorrectionAction.FULL_ALTERNATIVE) { m, s -> m.pickFullAlternative(s, candidate.string) }
             // 区切りの変更を戻す（docs/CHIP_BAR.md「2026-11-07 端のハンドル・戻す」）
             // ＋辞書に登録（2026-12-14）
-            CANDIDATE_TYPE_CHIP_ADD_WORD -> showChipAddWordPopup(candidate.yomi.orEmpty())
-            CANDIDATE_TYPE_CHIP_UNDO -> runChipBarOp(recordUndo = false) { _, s ->
+            CANDIDATE_TYPE_CHIP_ADD_WORD -> {
+                Phase1Diagnostics.noteCorrectionAction(
+                    inputString.value,
+                    Phase1Diagnostics.CorrectionAction.ADD_WORD,
+                    System.currentTimeMillis(),
+                )
+                showChipAddWordPopup(candidate.yomi.orEmpty())
+            }
+            CANDIDATE_TYPE_CHIP_UNDO -> runChipBarOp(
+                recordUndo = false,
+                correctionAction = Phase1Diagnostics.CorrectionAction.UNDO,
+            ) { _, s ->
                 chipBarUndo?.takeIf { it.first === s }?.second
             }
             else -> return false
@@ -15639,6 +15690,13 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         }
     }
 
+    /** 修正コスト実測の終了。edited は最終表記が1位と違うか（数字のみ記録）。 */
+    private fun finishCorrectionDiagnostics(reading: String, edited: Boolean, route: String) {
+        Phase1Diagnostics.finishCorrection(
+            reading, edited, route, System.currentTimeMillis(),
+        )
+    }
+
     /**
      * チップの表記（[ChipBarModel.commit] = [ChipBarModel.composing] の文字列）を確定し、チップ = 文節として学習する
      * （変えたチップは明示選択。負のフィードバック・後続語・確定直後の後退での取り消しは通常の確定と同じ経路）。
@@ -15656,6 +15714,12 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         Phase1Diagnostics.resolveTeacherOnCommit(
             state.chips.map { Triple(it.start, it.end, it.output) },
             reading = insertString,
+        )
+        finishCorrectionDiagnostics(
+            insertString,
+            edited = ChipBarPresenter.isEdited(state) ||
+                text != state.whole.primary?.output,
+            route = "commit",
         )
         if (Phase1Diagnostics.enabled) scope.launch { writePhase1DiagnosticsFile() }
         recordCorrection(state, text)
@@ -15722,6 +15786,12 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                     chipState.chips.map { Triple(it.start, it.end, it.output) },
                     reading = input,
                     implicitRoute = route,
+                )
+                finishCorrectionDiagnostics(
+                    input,
+                    edited = ChipBarPresenter.isEdited(chipState) ||
+                        text != chipState.whole.primary?.output,
+                    route = route,
                 )
                 recordCorrection(chipState, text)
                 recordChipBarLearning(chipState)
@@ -16244,6 +16314,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             val text = input + tail
             if (text.isEmpty()) return@launch
             Phase1Diagnostics.resolveTeacherOther(reading = input)
+            finishCorrectionDiagnostics(input, edited = true, route = "kana")
             if (Phase1Diagnostics.enabled) scope.launch { writePhase1DiagnosticsFile() }
             _inputString.update { "" }
             stringInTail.set("")

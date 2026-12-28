@@ -126,6 +126,39 @@ class Phase1DiagnosticsTest {
     }
 
     @Test
+    fun correctionTapsSecondsAndLowerVisibleAreNumbersOnly() {
+        Phase1Diagnostics.enabled = true
+        Phase1Diagnostics.reset()
+        try {
+            Phase1Diagnostics.noteCorrectionAction(
+                "よみ", Phase1Diagnostics.CorrectionAction.CHIP_SELECT, 1_000L)
+            Phase1Diagnostics.noteCorrectionAction(
+                "よみ", Phase1Diagnostics.CorrectionAction.BOUNDARY, 1_500L)
+            Phase1Diagnostics.noteCorrectionAction(
+                "よみ", Phase1Diagnostics.CorrectionAction.CANDIDATE_PICK, 2_500L)
+            Phase1Diagnostics.finishCorrection("よみ", edited = true, route = "external_end", nowMs = 4_000L)
+            // 触ったが直さず送った分は edited と分ける（許容したとは数えない）。
+            Phase1Diagnostics.noteCorrectionAction(
+                "つぎ", Phase1Diagnostics.CorrectionAction.CHIP_SELECT, 5_000L)
+            Phase1Diagnostics.finishCorrection("つぎ", edited = false, route = "enter", nowMs = 5_500L)
+            Phase1Diagnostics.recordLowerVisible(6, 40)
+            Phase1Diagnostics.recordLowerVisible(5, 12)
+            val s = Phase1Diagnostics.summary()
+            assertTrue(s.contains("correction: sessions=2 edited=1 unedited=1 abandoned=0"))
+            assertTrue(s.contains("boundary_sessions=1"))
+            assertTrue(s.contains("taps_avg=3.00"))
+            assertTrue(s.contains("seconds_avg=3.00"))
+            assertTrue(s.contains("active_seconds_avg=1.50"))
+            assertTrue(s.contains("boundary=1"))
+            assertTrue(s.contains("correction_lower_visible: samples=2 visible_avg=5.50"))
+            assertTrue(!s.contains("よみ"))
+        } finally {
+            Phase1Diagnostics.enabled = false
+            Phase1Diagnostics.reset()
+        }
+    }
+
+    @Test
     fun teacherImplicitRoutesAndReadingGuard() {
         Phase1Diagnostics.enabled = true
         Phase1Diagnostics.reset()

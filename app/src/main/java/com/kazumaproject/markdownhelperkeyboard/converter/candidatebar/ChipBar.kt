@@ -143,8 +143,12 @@ data class ChipBarConfig(
     val maxChipReading: Int = 6,
     val maxCandidates: Int = 8,
     val maxFullAlternatives: Int = 8,
-    /** 文全体の経路から取った同じ範囲の表記（[LowerRow.ChipCandidates.context]）の最大数。 */
-    val maxContextSurfaces: Int = 2,
+    /**
+     * 文全体の経路から取った同じ範囲の表記（[LowerRow.ChipCandidates.context]）の最大数。
+     * 下段では今の表記・1番目の別候補・戻すの次に来るため、4件までなら1画面前後で
+     * 届く。辞書同読み語（後ろに300件）より文全体経路の表記の方が当たりやすい。
+     */
+    val maxContextSurfaces: Int = 4,
     /** 候補を選んだら次のチップへ選択を進める（既定は仕様どおり、選んだチップのまま）。 */
     val advanceAfterPick: Boolean = false,
 ) {

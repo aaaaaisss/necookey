@@ -331,6 +331,35 @@ class AiMarksTest {
     }
 
     @Test
+    fun resizedChipKeepsSuggestionButNoMark() {
+        val (_, s) = suggestionModel()
+        // 区切りを直して食い違い範囲（0..3）そのものになったチップ。
+        // 再変換結果が古典側でも、S9表記は下段2番目に出る。印（点・受け入れ）は付かない。
+        val resized = s.copy(
+            chips = listOf(
+                Chip(0, 3, "機会", Chip.Origin.RESIZED),
+                Chip(3, 4, "を"),
+                Chip(4, 7, "使う"),
+            ),
+        )
+        assertEquals("機械", AiMarks.suggestionSurface(resized, resized.chips[0]))
+        assertNull(AiMarks.chipSurface(resized, resized.chips[0]))
+        // 範囲が合わない区切り直しでは作らない（表記の切り貼りをしない）。
+        val shifted = s.copy(
+            chips = listOf(
+                Chip(0, 4, "機会を", Chip.Origin.RESIZED),
+                Chip(4, 7, "使う"),
+            ),
+        )
+        // 1位経路の同じ範囲の表記のままなら、食い違いを差し替えた形で出る。
+        assertEquals("機械を", AiMarks.suggestionSurface(shifted, shifted.chips[0]))
+        val changed = shifted.copy(
+            chips = listOf(Chip(0, 4, "きかいを", Chip.Origin.RESIZED), Chip(4, 7, "使う")),
+        )
+        assertNull(AiMarks.suggestionSurface(changed, changed.chips[0]))
+    }
+
+    @Test
     fun spanMarginsDoNotLoosenWholeMarginGate() {
         // 安全側設計: 区間 margin があっても文全体ゲートは外れない（AiMarks.compute のコメント参照）。
         // 文全体 300 < 500 なら、食い違う区間の margin が大きくても印は増えない

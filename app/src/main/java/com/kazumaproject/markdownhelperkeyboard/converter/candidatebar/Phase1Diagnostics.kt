@@ -92,6 +92,35 @@ object Phase1Diagnostics {
     private val teacherBySpanMargin = Array(2) { IntArray(TeacherOutcome.values().size) } // 0=absent 1=present
     private val teacherByMargin = Array(MARGIN_BUCKETS.size) { IntArray(TeacherOutcome.values().size) }
 
+    // ---- 修正コスト実測（2026-12-29、Hark検証）----
+    // チップに触ってから確定・送信までのタップ数と秒数、下段1画面の表示件数。
+    // 読みはセッション照合用にメモリ内だけ置き、集計には数字だけ出す。
+    // 「直さず送った」には気づかなかった誤りが混ざるため、ここでは
+    // チップに触ったセッションだけを数え、許容したとは解釈しない。
+    enum class CorrectionAction {
+        CHIP_SELECT, CANDIDATE_PICK, BOUNDARY, UNDO, ADD_WORD, FULL_ALTERNATIVE
+    }
+
+    private class PendingCorrection(val reading: String, val firstMs: Long) {
+        var lastMs: Long = firstMs
+        var taps: Int = 0
+        val actions = IntArray(CorrectionAction.values().size)
+    }
+
+    private var pendingCorrection: PendingCorrection? = null
+    private var correctionSessions = 0
+    private var correctionEdited = 0
+    private var correctionUnedited = 0
+    private var correctionAbandoned = 0
+    private var correctionBoundarySessions = 0
+    private val correctionTaps = ArrayList<Long>()
+    private val correctionMs = ArrayList<Long>()
+    private val correctionActiveMs = ArrayList<Long>()
+    private val correctionActionCounts = IntArray(CorrectionAction.values().size)
+    private val correctionRouteCounts = HashMap<String, Int>()
+    private val lowerVisibleSamples = ArrayList<Long>()
+    private val lowerTotalSamples = ArrayList<Long>()
+
     fun reset() = synchronized(lock) {
         screenSamples = 0; screenWithPartner = 0; screenWithPartnerStrong = 0
         screenWithSelf = 0; screenChatEvidence = 0; screenEditor = 0
@@ -110,6 +139,13 @@ object Phase1Diagnostics {
         teacherByDecision.clear()
         teacherBySpanMargin.forEach { it.fill(0) }
         teacherByMargin.forEach { it.fill(0) }
+        pendingCorrection = null
+        correctionSessions = 0; correctionEdited = 0
+        correctionUnedited = 0; correctionAbandoned = 0
+        correctionBoundarySessions = 0
+        correctionTaps.clear(); correctionMs.clear(); correctionActiveMs.clear()
+        correctionActionCounts.fill(0); correctionRouteCounts.clear()
+        lowerVisibleSamples.clear(); lowerTotalSamples.clear()
     }
 
     fun recordScreen(q: StructuredScreenContext.ScreenQuality) {
@@ -322,6 +358,81 @@ object Phase1Diagnostics {
         }
     }
 
+    /** チップ修正の1タップ。同じ文の続き（読みが前後関係）なら同じセッション。 */
+    fun noteCorrectionAction(reading: String, action: CorrectionAction, nowMs: Long) {
+        if (!enabled || reading.isEmpty()) return
+        synchronized(lock) {
+            val pending = pendingCorrection
+            if (pending != null && pending.reading != reading &&
+                !reading.startsWith(pending.reading) && !pending.reading.startsWith(reading)
+            ) {
+                finishCorrectionLocked(edited = null, route = "abandoned", nowMs = pending.lastMs)
+            }
+            val cur = pendingCorrection ?: PendingCorrection(reading, nowMs).also {
+                pendingCorrection = it
+                correctionSessions++
+            }
+            cur.lastMs = maxOf(cur.lastMs, nowMs)
+            cur.taps++
+            cur.actions[action.ordinal]++
+        }
+    }
+
+    /**
+     * 修正セッションの終了（確定・未確定送信・かな確定など）。
+     * [edited] は最終表記が1位と違うか。読みが違うセッションは abandoned。
+     */
+    fun finishCorrection(reading: String?, edited: Boolean, route: String, nowMs: Long) {
+        if (!enabled) { synchronized(lock) { pendingCorrection = null }; return }
+        synchronized(lock) {
+            val pending = pendingCorrection ?: return
+            if (reading != null && pending.reading != reading &&
+                !reading.startsWith(pending.reading) && !pending.reading.startsWith(reading)
+            ) {
+                finishCorrectionLocked(edited = null, route = "abandoned", nowMs = pending.lastMs)
+            } else {
+                finishCorrectionLocked(edited = edited, route = route, nowMs = nowMs)
+            }
+        }
+    }
+
+    private fun finishCorrectionLocked(edited: Boolean?, route: String, nowMs: Long) {
+        val pending = pendingCorrection ?: return
+        pendingCorrection = null
+        correctionRouteCounts[route] = (correctionRouteCounts[route] ?: 0) + 1
+        for (i in pending.actions.indices) {
+            correctionActionCounts[i] += pending.actions[i]
+        }
+        if (pending.actions[CorrectionAction.BOUNDARY.ordinal] > 0) {
+            correctionBoundarySessions++
+        }
+        when (edited) {
+            null -> correctionAbandoned++
+            true -> {
+                correctionEdited++
+                if (correctionTaps.size < MAX_SAMPLES) correctionTaps += pending.taps.toLong()
+                if (correctionMs.size < MAX_SAMPLES) {
+                    correctionMs += (nowMs - pending.firstMs).coerceAtLeast(0)
+                }
+                if (correctionActiveMs.size < MAX_SAMPLES) {
+                    correctionActiveMs += (pending.lastMs - pending.firstMs).coerceAtLeast(0)
+                }
+            }
+            false -> correctionUnedited++
+        }
+    }
+
+    /** 下段候補の1画面表示件数（スクロール位置0で見えている分）と総数。 */
+    fun recordLowerVisible(visible: Int, total: Int) {
+        if (!enabled || visible <= 0 || total <= 0) return
+        synchronized(lock) {
+            if (lowerVisibleSamples.size < MAX_SAMPLES) {
+                lowerVisibleSamples += visible.coerceAtMost(total).toLong()
+                lowerTotalSamples += total.toLong()
+            }
+        }
+    }
+
     private fun finalizeTeacherLocked(outcomeOf: (PendingMark) -> TeacherOutcome) {
         for (m in teacherPending) {
             val o = outcomeOf(m)
@@ -416,6 +527,37 @@ object Phase1Diagnostics {
             val a = acceptance[p] ?: continue
             sb.appendLine("acceptance[$p]: accepted=${a[0]} rejected=${a[1]} rate=${ratio(a[0], a[0] + a[1])}")
         }
+        fun avgLong(samples: List<Long>): String =
+            if (samples.isEmpty()) "n/a" else "%.2f".format(samples.average())
+        fun avgSec(samples: List<Long>): String =
+            if (samples.isEmpty()) "n/a" else "%.2f".format(samples.average() / 1000.0)
+        fun sec(samples: List<Long>, p: Double): String =
+            if (samples.isEmpty()) "n/a" else "%.2f".format(percentile(samples, p) / 1000.0)
+        sb.appendLine(
+            "correction: sessions=$correctionSessions edited=$correctionEdited " +
+                "unedited=$correctionUnedited abandoned=$correctionAbandoned " +
+                "pending=${if (pendingCorrection == null) 0 else 1} " +
+                "boundary_sessions=$correctionBoundarySessions " +
+                "taps_avg=${avgLong(correctionTaps)} taps_p50=${percentile(correctionTaps, 0.50)} " +
+                "taps_p90=${percentile(correctionTaps, 0.90)} " +
+                "seconds_avg=${avgSec(correctionMs)} seconds_p50=${sec(correctionMs, 0.50)} " +
+                "seconds_p90=${sec(correctionMs, 0.90)} " +
+                "active_seconds_avg=${avgSec(correctionActiveMs)}"
+        )
+        sb.appendLine(
+            "correction_actions: " + CorrectionAction.values().joinToString(" ") {
+                "${it.name.lowercase()}=${correctionActionCounts[it.ordinal]}"
+            } + if (correctionRouteCounts.isEmpty()) "" else " routes=" +
+                correctionRouteCounts.entries.sortedBy { it.key }
+                    .joinToString(",") { "${it.key}:${it.value}" }
+        )
+        sb.appendLine(
+            "correction_lower_visible: samples=${lowerVisibleSamples.size} " +
+                "visible_avg=${avgLong(lowerVisibleSamples)} " +
+                "visible_p50=${percentile(lowerVisibleSamples, 0.50)} " +
+                "visible_p90=${percentile(lowerVisibleSamples, 0.90)} " +
+                "total_avg=${avgLong(lowerTotalSamples)}"
+        )
         // 実機受け入れ教師: rate = accepted / 確定ラベル（abandoned除く）。
         fun teacherLine(label: String, counts: IntArray): String {
             val acc = counts[TeacherOutcome.ACCEPTED.ordinal]

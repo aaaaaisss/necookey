@@ -96,6 +96,10 @@
 - `teacher_p[...]` 各帯の n と rate（pが高い帯ほど rate が高いか＝校正）
 - `teacher_span_margin[present]` と `[absent]` の n（区間margin充填確認）
 - `teacher_margin[...]` 各帯の n と rate
+- 修正コスト実測: `correction:`（チップに触ってから確定・送信までの
+  タップ数・秒数、区切り操作を含むセッション数）、`correction_actions:`
+  （操作別タップ数と終了経路）、`correction_lower_visible:`
+  （下段1画面の表示件数。順位罰の境を決める実測値）
 - 併せて従来分: `screen:` の partner_rate / ui_noise_avg、`decisions:` の
   protected_rate・known率、`latency_ms:` の s9 / pause_pool p95、
   `pause_pool:` の changed_rate

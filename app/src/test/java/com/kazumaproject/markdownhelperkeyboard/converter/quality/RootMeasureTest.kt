@@ -2,7 +2,14 @@ package com.kazumaproject.markdownhelperkeyboard.converter.quality
 
 import com.kazumaproject.graph.Node
 import com.kazumaproject.markdownhelperkeyboard.converter.ConnectionMatrix
+import com.kazumaproject.markdownhelperkeyboard.converter.candidate.Candidate
 import com.kazumaproject.markdownhelperkeyboard.converter.candidate.CandidateConversionSegment
+import com.kazumaproject.markdownhelperkeyboard.converter.candidate.ExactInputCandidatePromotionPolicy
+import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.ChipBarModel
+import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.ChipBarPresenter
+import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.ChipConversion
+import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.MemoChipConverter
+import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.SeededChipConverter
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.NecookeyCandidateBarConfig
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.ScreenContextStore
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.ScreenNodeFilter
@@ -88,6 +95,12 @@ class RootMeasureTest {
         outLattice?.write("id\tstart\tend\treading\tsurface\tadjustedScore\tl\tr\tsource\ttype\texprFeature\tattr\n")
         val outConn = if (outLattice != null) File("$outPath.conn.tsv").bufferedWriter() else null
         outConn?.write("id\tr\tl\tcost\n")
+        // 本物のチップと下段並び（NK_ROOT_CHIPDUMP=1。chip_cost_shadow の物差し用）。
+        // 形式: id chipIndex start end output rank surface type
+        // rank は ChipBarPresenter の表示順（先頭の＋辞書に登録を含む、戻すは初期状態なので無し）。
+        val outChips = if (System.getenv("NK_ROOT_CHIPDUMP") == "1") File("$outPath.chips.tsv").bufferedWriter() else null
+        outChips?.write("id\tchipIndex\tstart\tend\toutput\trank\tsurface\ttype\n")
+        val exactWordsCache = HashMap<String, List<String>>()
         var n = 0
         val counts = HashMap<String, Int>()
         val latticeByReading = HashMap<String, Captured>()
@@ -286,6 +299,81 @@ class RootMeasureTest {
                     st("guards2"), st("nkscore"), finalTop).joinToString("\t") { it.replace('\t', ' ') })
                 outStages.newLine()
                 outPoolList?.let { w -> w.write(id + "\t" + pool.joinToString("\u001f") { it.string.replace('\t', ' ') }); w.newLine() }
+                if (outChips != null && poolRes != null) {
+                    // 実機と同じ作り: wholeConversion（1位=finalTop）+ Seeded/Memo +
+                    // チップ読み再変換 n=20（Exact昇格・リランカー左文脈）+ 辞書同読み最大300。
+                    val primary = poolRes.candidates.firstOrNull { it.string == finalTop }
+                        ?: full.firstOrNull { it.string == finalTop }
+                        ?: Candidate(
+                            string = finalTop, type = 1,
+                            length = reading.length.coerceAtMost(255).toUByte(), score = 0,
+                            conversionSegments = segPool[finalTop].orEmpty(),
+                        )
+                    val whole = ChipBarPresenter.wholeConversion(
+                        reading = reading,
+                        primary = primary,
+                        conversion = full.take(8),
+                        segmentsByString = segPool,
+                        splitPatternByCandidateString = poolRes.splitPatternByCandidateString,
+                    )
+                    val subConverter = com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.ChipConverter { sub, context ->
+                        if (sub.isEmpty()) {
+                            ChipConversion(sub, emptyList())
+                        } else {
+                            val subSegs = LinkedHashMap<String, List<CandidateConversionSegment>>()
+                            val res = runBlocking { dc.conversion(engine, sub, 20, subSegs) }
+                            var cands = ExactInputCandidatePromotionPolicy.promote(input = sub, candidates = res.candidates)
+                            if (reranker != null && sub.length >= 2) {
+                                val left = (leftContext + context.leftText)
+                                    .takeLast(NecookeyCandidateBarConfig.DEFAULT.maxLeftContextChars)
+                                SumireLmGate.rerank(
+                                    reranker, sub, left, cands,
+                                    { cand -> subSegs[cand.string].orEmpty() },
+                                    isContextWord = ctxWord,
+                                )?.let { d ->
+                                    cands = listOf(d.top) + cands.filter { it !== d.top && it.string != d.top.string }
+                                }
+                            }
+                            ChipConversion.fromEngine(
+                                reading = sub,
+                                candidates = cands,
+                                segmentsByString = subSegs,
+                                splitPatternByCandidateString = res.splitPatternByCandidateString,
+                                primarySplits = res.primarySplitPositions,
+                            )
+                        }
+                    }
+                    val model = ChipBarModel(
+                        MemoChipConverter(SeededChipConverter(whole, subConverter)),
+                        exactWords = { sub ->
+                            exactWordsCache.getOrPut(sub) {
+                                runBlocking {
+                                    engine.exactReadingSurfaces(sub, dc.userDict, null)
+                                }.map { it.first }.take(300)
+                            }
+                        },
+                    )
+                    val state = model.initial(reading)
+                    state.chips.forEachIndexed { chipIndex, chip ->
+                        val selected = state.copy(selected = chipIndex)
+                        val shown = ChipBarPresenter.lowerRow(
+                            selected, model.lowerRow(selected), emptyList(),
+                            undo = false, addWord = true,
+                        )
+                        if (shown.isEmpty()) {
+                            outChips.write(listOf(id, chipIndex.toString(), chip.start.toString(),
+                                chip.end.toString(), chip.output.replace('\t', ' '), "0", "", "0")
+                                .joinToString("\t")); outChips.newLine()
+                        } else {
+                            shown.forEachIndexed { rank, cand ->
+                                outChips.write(listOf(id, chipIndex.toString(), chip.start.toString(),
+                                    chip.end.toString(), chip.output.replace('\t', ' '),
+                                    (rank + 1).toString(), cand.string.replace('\t', ' '),
+                                    cand.type.toString()).joinToString("\t")); outChips.newLine()
+                            }
+                        }
+                    }
+                }
                 outSegments?.let { w ->
                     segmentCap?.forEach { r ->
                         w.write(listOf(id, r.inputStart.toString(), r.inputEnd.toString(), r.reading,
@@ -355,7 +443,7 @@ class RootMeasureTest {
                 n++
                 if (n % 200 == 0) {
                     org.mockito.Mockito.clearInvocations(dc.userDict)
-                    outPool.flush(); outStages.flush()
+                    outPool.flush(); outStages.flush(); outChips?.flush()
                     println("root-measure $n counts=$counts")
                 }
             }
@@ -366,7 +454,7 @@ class RootMeasureTest {
             SumireLmGate.segmentSink = null
             LatticeLmCost.table = null
             if (screenOn) { ContextLexicon.provider = null; ScreenContextStore.clear() }
-            outPool.close(); outStages.close(); outPoolList?.close(); outScores?.close(); outFeats?.close(); outSegments?.close(); outLattice?.close(); outConn?.close()
+            outPool.close(); outStages.close(); outPoolList?.close(); outScores?.close(); outFeats?.close(); outSegments?.close(); outLattice?.close(); outConn?.close(); outChips?.close()
         }
         println("root-measure total $n counts=$counts")
     }

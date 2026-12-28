@@ -2,25 +2,22 @@
 """間違いを高い・安い・許容の三つに仕分ける影評価（2026-12-29）。
 
 物差しはチップUIの推定手数（chip_cost_shadow.py の measure を再利用）。
-全出力は exact + 許容 + 安い + 高い = 全件 に割る。
+全出力は exact + 許容 + 安い + 高い + 全部かな（別枚）= 全件 に割る。
+全部かなは主分類表の安い／高いに入れず、別枚で並べる。
 
-定義（主分類）:
+定義（主分類、Hark検証後の推し閾値）:
   exact : 正解表記（代替含む）にNFKC一致。間違いではないので別枠。
-  許容  : exactでないが lenient可（差分がかな化／表記ゆれの範囲）で、
-          全部かな化でないもの。直さなくても送れる側。
-          内訳に部分かな化と表記ゆれ（variant）を分ける。
-          全部かなは「逃げ」として許容に入れず、誤り側で手数分類する
-          （旧lenientでは許容側に入っていた。感度として併記）。
-          送り仮名の違いは現行lenientでは許容側に残る（感覚が弱い
-          というユーザー指摘があるため、絶対値でなく内訳で読む）。
-  安い  : 許容でない誤りのうち、チップ手数が高い側の条件に当たらない
-          もの。内訳に「安い（区切り操作0・手数4以下・下段順位24以内）」
-          と「中くらい（それ以外。手数5-8、区切り操作1、3チップ等）」
-          を分ける。三分類の見出しでは両方を安いに入れるが、
-          中くらいを安いと呼び切らないよう常時内訳を出す。
-  高い  : absent（正解がチップ候補に無く打ち直し・登録が要る）／
-          区切り操作2以上／間違ったチップ4以上／推定手数9以上。
-          内訳に absent とそれ以外を分ける。
+  許容  : 表記ゆれ（variant）と、部分かなのうち助詞・送り仮名・
+          副詞・助動詞のかな化。名詞・動詞語幹のかな化は許容に
+          入れず安い／高い側で手数分類する（品詞は差分chunkと
+          機能語リストによる近似。本物のチップ書き出しがあれば
+          古典1位のチップ／下段は実物を使う）。
+          送り仮名の違いは現行lenientでは許容側に残る。
+  安い  : 区切り操作なしで手数4以下（安い）と、手数5-8だけの
+          中くらい。区切りを含む中くらいは高い側へ回す。
+  高い  : absent／区切り操作1以上／下段順位25以上／手数9以上。
+          区切り操作は2手、順位罰は1画面表示数（既定6）基準。
+  全部かな: 別枚。手数上直せても「安い」とは書かない。
 
 感度（高いの閾値）:
   B厳しめ: absent／区切り操作1以上／間違い3チップ以上／手数7以上。
@@ -40,7 +37,9 @@
 使い方: three_class_shadow.py [--skip-shadow] [--skip-e1]
 """
 import collections
+import difflib
 import os
+import re
 import sys
 import time
 
@@ -58,14 +57,92 @@ T0 = time.time()
 def log(*a):
     print(f'[{time.time() - T0:7.1f}s]', *a, flush=True)
 
+KANA_RE = re.compile(r'^[ぁ-ゖァ-ヺー・]+$')
+KANJI_RE = re.compile(r'[㐀-䶿一-鿿豈-﫿々]')
+# 助詞・助動詞・副詞・形式名詞としてかなでも許容する読み（近似）。
+FUNCTION_KANA = {
+    'は', 'が', 'を', 'に', 'へ', 'と', 'で', 'も', 'や', 'か', 'ね', 'よ',
+    'な', 'の', 'から', 'まで', 'より', 'だけ', 'しか', 'ほど', 'くらい',
+    'ぐらい', 'など', 'なんか', 'なんて', 'こと', 'もの', 'とき', 'ところ',
+    'ため', 'わけ', 'はず', 'つもり', 'まま', 'うち', 'あと', 'まえ',
+    'する', 'した', 'して', 'しない', 'される', 'された', 'できる',
+    'できた', 'ある', 'あった', 'いる', 'いた', 'なる', 'なった',
+    'ない', 'なかった', 'ます', 'ました', 'です', 'でした', 'でしょう',
+    'だろう', 'かもしれない', 'みたい', 'らしい', 'そう', 'よう',
+    'とても', 'すごく', 'かなり', 'ちょっと', 'やっぱり', 'もちろん',
+    'たぶん', 'きっと', 'ぜひ', 'まず', 'すぐ', 'もう', 'まだ', 'ずっと',
+    'たくさん', 'いっぱい', 'だいたい', 'ほとんど', 'やっと', 'ついに',
+    'いつも', 'ときどき', 'たまに', 'よく', 'あまり', 'ぜんぜん',
+    'ほんと', 'ほんとう', 'まじ', 'なんか', 'ちょっと', 'いちばん',
+    'いま', 'きょう', 'あした', 'きのう', 'あさ', 'よる', 'ここ', 'そこ',
+    'あそこ', 'どこ', 'これ', 'それ', 'あれ', 'どれ', 'だれ', 'なに',
+    'なん', 'どう', 'なぜ', 'いつ', 'どれくらい',
+}
+
+
+def partial_kana_kind(out, exp):
+    """部分かなを function（許容）/ content（安い側）に分ける近似。
+
+    差分chunkが全部、機能語リスト・1字の形式語・送り仮名だけなら
+    function。名詞・動詞語幹らしいchunkが1つでもあれば content。
+    """
+    from ev2 import lenient_eq, nfkc
+    kinds = []
+    for gold in exp:
+        if not lenient_eq(out, gold):
+            continue
+        c = re.sub(r'\s', '', nfkc(out))
+        g = re.sub(r'\s', '', nfkc(gold))
+        chunks = []
+        for op, i1, i2, j1, j2 in difflib.SequenceMatcher(
+                None, c, g, autojunk=False).get_opcodes():
+            if op == 'equal':
+                continue
+            a, b = c[i1:i2], g[j1:j2]
+            if a and KANA_RE.match(a) and KANJI_RE.search(b):
+                chunks.append((a, b))
+        if not chunks:
+            continue
+        def chunk_kind(a, b):
+            if a in FUNCTION_KANA:
+                return 'function'
+            # 送り仮名だけ: 正解が漢字+かなで、出力かなの末尾がその
+            # 送り仮名と一致し、語幹側が1字だけ（例: みる/見る）。
+            m = re.match(r'^[㐀-䶿一-鿿豈-﫿々]+([ぁ-ゖ]+)$', b)
+            if m and a.endswith(m.group(1)) and len(a) - len(m.group(1)) <= 1:
+                return 'function'
+            # 1字かな→1字漢字の形式語（事/時/物/何/方 等）は許容側。
+            if len(a) == 1 and len(b) == 1:
+                return 'function'
+            return 'content'
+        kinds.append('content' if any(
+            chunk_kind(a, b) == 'content' for a, b in chunks) else 'function')
+    if not kinds:
+        return None
+    return 'function' if 'function' in kinds else 'content'
+
 
 def classify(out, exp, measure):
     """(主分類, 内訳) を返す。measure は誤り側でのみ必要。"""
     if is_exact(out, exp):
         return 'exact', 'exact'
     kk = kana_kind(out, exp)
-    if is_lenient(out, exp) and kk != 'all':
-        return '許容', '許容・部分かな' if kk == 'partial' else '許容・表記ゆれ'
+    if kk == 'all':
+        return '全部かな', '全部かな'
+    if is_lenient(out, exp):
+        if kk == 'partial':
+            if partial_kana_kind(out, exp) == 'function':
+                return '許容', '許容・部分かな（機能語/副詞）'
+            # 名詞・動詞語幹のかな化は安い側で手数分類する。
+            cls = chip_class(measure)
+            if cls == 'chip_high_absent':
+                return '高い', '高い・absent（部分かな内容語）'
+            if cls == 'chip_high':
+                return '高い', '高い・手数/区切り（部分かな内容語）'
+            if cls == 'chip_cheap':
+                return '安い', '安い・部分かな（内容語）'
+            return '安い', '中くらい（手数）・部分かな（内容語）'
+        return '許容', '許容・表記ゆれ'
     cls = chip_class(measure)
     if cls == 'chip_high_absent':
         return '高い', '高い・absent'
@@ -73,7 +150,7 @@ def classify(out, exp, measure):
         return '高い', '高い・手数/区切り'
     if cls == 'chip_cheap':
         return '安い', '安い'
-    return '安い', '中くらい'
+    return '安い', '中くらい（手数）'
 
 
 def classify_err(measure):
@@ -104,9 +181,12 @@ class Classifier:
         key = (i, out)
         if key not in self.cache:
             it = self.items[i]
+            from ev2 import nfkc
             chips = tiling_of(it['cc'], it['row']['reading'], out,
-                              it['draft'])
-            self.cache[key] = it['cc'].measure(chips, it['row']['exp'])
+                              it['draft'], initial=it['pool']['final'])
+            self.cache[key] = it['cc'].measure(
+                chips, it['row']['exp'],
+                use_real_lower=nfkc(out) == nfkc(it['pool']['final']))
         return self.cache[key]
 
     def rows(self, outs):
@@ -132,15 +212,18 @@ def summarize(label, rows):
     err = main['安い'] + main['高い']
     print(f'== {label} n={n}')
     print(f'  exact{main["exact"]} 許容{main["許容"]}'
-          f'（部分かな{sub["許容・部分かな"]}/表記ゆれ{sub["許容・表記ゆれ"]}）'
-          f' 安い{main["安い"]}（安い{sub["安い"]}/中くらい{sub["中くらい"]}）'
-          f' 高い{main["高い"]}（absent{sub["高い・absent"]}'
-          f'/手数・区切り{sub["高い・手数/区切り"]}）')
+          f'（部分かな機能語{sub["許容・部分かな（機能語/副詞）"]}'
+          f'/表記ゆれ{sub["許容・表記ゆれ"]}）'
+          f' 安い{main["安い"]}（安い{sub["安い"] + sub["安い・部分かな（内容語）"]}'
+          f'/中くらい手数{sub["中くらい（手数）"] + sub["中くらい（手数）・部分かな（内容語）"]}）'
+          f' 高い{main["高い"]}（absent{sub["高い・absent"] + sub["高い・absent（部分かな内容語）"]}'
+          f'/手数・区切り{sub["高い・手数/区切り"] + sub["高い・手数/区切り（部分かな内容語）"]}）'
+          f' 全部かな{main["全部かな"]}（別枚）')
     if err:
         print(f'  誤り（安い+高い）{err} のうち高い {main["高い"]}'
               f' ({main["高い"] / err:.1%})'
               f' 全部かな{sum(r["allkana"] for r in rows)}'
-              f'（誤り側に算入）')
+              f'（別枚・誤り側に入れない）')
     # 感度: 高いの閾値B/C、全部かなを許容に戻した場合
     for variant, desc in (('B', '区切り1+/3チップ+/7手+'),
                           ('C', 'aligned・2チップ以下・順位24以内だけ安い')):
@@ -151,11 +234,10 @@ def summarize(label, rows):
     if ak:
         ak_main = collections.Counter(r['main'] for r in ak)
         print(f'  感度・全部かなを許容に戻す: 許容{main["許容"] + len(ak)}'
-              f' 安い{main["安い"] - ak_main["安い"]}'
-              f' 高い{main["高い"] - ak_main["高い"]}'
-              f'（全部かなの主分類内訳{dict(sorted(ak_main.items()))}）')
+              f' 安い{main["安い"]} 高い{main["高い"]}'
+              f'（全部かなは別枚{len(ak)}）')
     # 感度D: 許容を表記ゆれのみとし、部分かなも誤り側で手数分類
-    part = [r for r in rows if r['sub'] == '許容・部分かな']
+    part = [r for r in rows if r['sub'] == '許容・部分かな（機能語/副詞）']
     if part:
         pc = collections.Counter(classify_err(r['measure']) for r in part)
         print(f'  感度D（許容=表記ゆれのみ）: 許容{sub["許容・表記ゆれ"]}'
@@ -172,7 +254,7 @@ def summarize(label, rows):
         if old in cross:
             tot = sum(cross[old].values())
             part = ' '.join(f'{k}{cross[old][k]}'
-                            for k in ('許容', '安い', '高い')
+                            for k in ('許容', '安い', '高い', '全部かな')
                             if cross[old][k])
             print(f'  旧repair_cost={old}{tot} -> {part}')
     old_high = [r for r in rows if r['old_high_err']]

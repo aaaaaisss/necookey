@@ -124,14 +124,32 @@ object AiMarks {
 
     /**
      * チップ [chip] の下段 2 番目に置く S9 の表記（[ChipBarState.aiSuggestions] 版の [chipSurface]）。
-     * 条件は印と同じ（利用者が変えたチップ・範囲をまたぐ・1 位と合わない、なら null）。
+     * 候補を選んだチップ（PICKED）では出さない。区切りを直したチップ（RESIZED）では、
+     * 区切り崩れ対策として、チップの範囲が食い違い範囲とちょうど合う場合と、
+     * 1 位経路の同じ範囲の表記のままの場合に限り出す（区切りを直した直後に
+     * 正解表記が辞書の後ろへ埋もれるのを防ぐ。点・タップ受け入れは付けない）。
      */
     fun suggestionSurface(state: ChipBarState, chip: Chip): String? =
-        surfaceFor(state, chip, state.aiSuggestions)
+        surfaceFor(state, chip, state.aiSuggestions, allowResized = true)
 
-    private fun surfaceFor(state: ChipBarState, chip: Chip, spans: List<AiMark>): String? {
+    private fun surfaceFor(
+        state: ChipBarState,
+        chip: Chip,
+        spans: List<AiMark>,
+        allowResized: Boolean = false,
+    ): String? {
         if (spans.isEmpty()) return null
-        if (chip.origin != Chip.Origin.BUNSETSU && chip.origin != Chip.Origin.WORD_SPLIT) return null
+        if (chip.origin == Chip.Origin.PICKED) return null
+        if (chip.origin == Chip.Origin.RESIZED) {
+            if (!allowResized) return null
+            // 区切りを直して食い違い範囲そのものになったチップは、その表記をそのまま出す。
+            spans.firstOrNull { it.start == chip.start && it.end == chip.end }?.let { m ->
+                return m.surface.takeIf {
+                    it.isNotEmpty() && it != chip.output && !isVariant(it, chip.output)
+                }
+            }
+            // それ以外は下の 1 位経路との照合（表記が 1 位のまま）を通ったときだけ。
+        }
         val primary = state.whole.primary ?: return null
         val marks = spans.filter { it.end > chip.start && it.start < chip.end }
         if (marks.isEmpty() || marks.any { it.start < chip.start || it.end > chip.end }) return null
