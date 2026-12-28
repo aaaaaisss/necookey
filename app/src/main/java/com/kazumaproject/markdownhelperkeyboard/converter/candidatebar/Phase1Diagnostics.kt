@@ -25,6 +25,9 @@ object Phase1Diagnostics {
     enum class Provenance { USER, S9_AUTO, S9_MARK, S9_REJECT, PARTNER, NOTATION }
 
     private const val MAX_SAMPLES = 512
+    // p帯は decide() の閾値 0.3 / 0.5 を境に含む（自動採用候補の校正を見るため）。
+    private val P_BUCKETS = listOf(0.0 to 0.3, 0.3 to 0.5, 0.5 to 0.6, 0.6 to 0.8, 0.8 to 1.01)
+    private val MARGIN_BUCKETS = listOf(0.0 to 500.0, 500.0 to 1000.0, 1000.0 to 2000.0, 2000.0 to Double.MAX_VALUE)
     private val lock = Any()
 
     private var screenSamples = 0
@@ -60,6 +63,33 @@ object Phase1Diagnostics {
     private val pauseMs = ArrayList<Long>()
     private val acceptance = HashMap<Provenance, IntArray>() // [accepted, rejected]
 
+    // ---- 実機受け入れ教師（2026-12-28）----
+    // 印が出た区間について、利用者の最終行動を判別器p・marginと結び付けて数える。
+    // pending はメモリ内だけ（表記は照合用に保持し、集計ファイル・summaryには出さない）。
+    // 確定で確定（finalize）し、次文の印が来たら未確定分は abandoned として数える。
+    enum class TeacherOutcome { ACCEPTED, REVERTED, CLASSICAL_KEPT, OTHER, ABANDONED }
+
+    private class PendingMark(
+        val start: Int, val end: Int, val prob: Double,
+        val decision: ProtectedSegments.Decision, val margin: Double,
+        val spanMarginPresent: Boolean,
+        val classicalSurface: String, val s9Surface: String,
+    ) {
+        var provisional: TeacherOutcome? = null
+        var everAccepted = false
+    }
+
+    private var teacherReading: String? = null
+    private val teacherPending = ArrayList<PendingMark>()
+    private var teacherShown = 0
+    private var teacherExplicitClassical = 0
+    // [outcome ordinal] 件数。p帯・判定・spanMargin有無・margin帯ごとにも同じ形で持つ。
+    private val teacherByOutcome = IntArray(TeacherOutcome.values().size)
+    private val teacherByPBucket = Array(P_BUCKETS.size) { IntArray(TeacherOutcome.values().size) }
+    private val teacherByDecision = HashMap<ProtectedSegments.Decision, IntArray>()
+    private val teacherBySpanMargin = Array(2) { IntArray(TeacherOutcome.values().size) } // 0=absent 1=present
+    private val teacherByMargin = Array(MARGIN_BUCKETS.size) { IntArray(TeacherOutcome.values().size) }
+
     fun reset() = synchronized(lock) {
         screenSamples = 0; screenWithPartner = 0; screenWithPartnerStrong = 0
         screenWithSelf = 0; screenChatEvidence = 0; screenEditor = 0
@@ -71,6 +101,13 @@ object Phase1Diagnostics {
         protectionSourceCounts.clear(); protectedByCounts.clear()
         pauseRuns = 0; pauseChanged = 0
         s9Ms.clear(); pauseMs.clear(); acceptance.clear()
+        teacherReading = null; teacherPending.clear()
+        teacherShown = 0; teacherExplicitClassical = 0
+        teacherByOutcome.fill(0)
+        teacherByPBucket.forEach { it.fill(0) }
+        teacherByDecision.clear()
+        teacherBySpanMargin.forEach { it.fill(0) }
+        teacherByMargin.forEach { it.fill(0) }
     }
 
     fun recordScreen(q: StructuredScreenContext.ScreenQuality) {
@@ -154,6 +191,124 @@ object Phase1Diagnostics {
         }
     }
 
+
+    /**
+     * 印が表示された文の教師収集を開始する。[shownSpans] は実際に表示された印の範囲
+     * （保護区間は表示されないのでラベルは付かない）。同じ読み・同じ範囲で再計算
+     * された場合は進行中の pending を保ち、二重に数えない。前文の未確定分は
+     * ABANDONED として確定する。表記は照合用にメモリ内だけに置く。
+     */
+    fun beginTeacher(
+        reading: String,
+        decisions: List<S9Discriminator.ShadowDecision>,
+        shownSpans: Set<Pair<Int, Int>>,
+    ) {
+        if (!enabled) return
+        synchronized(lock) {
+            val labelable = decisions.filter { !it.protected && (it.start to it.end) in shownSpans }
+            if (teacherReading == reading &&
+                teacherPending.map { it.start to it.end }.toSet() ==
+                labelable.map { it.start to it.end }.toSet()
+            ) return
+            finalizeTeacherLocked { TeacherOutcome.ABANDONED }
+            teacherReading = reading
+            for (d in labelable) {
+                teacherPending += PendingMark(
+                    d.start, d.end, d.prob, d.decision, d.margin,
+                    d.spanMargin != null, d.classicalSurface, d.s9Surface,
+                )
+                teacherShown++
+            }
+        }
+    }
+
+    /**
+     * チップの表記が変わったときの暫定ラベル。[s9ChipSurface] は印チップのS9表記
+     * （受け入れ後は null）、[classicalChipSurface] は受け入れ前の古典表記。
+     * 最終ラベルは確定時に決まる（受け入れてから戻せば REVERTED）。
+     */
+    fun noteTeacherPick(
+        chipStart: Int, chipEnd: Int, picked: String,
+        s9ChipSurface: String?, classicalChipSurface: String?,
+    ) {
+        if (!enabled) return
+        synchronized(lock) {
+            for (m in teacherPending) {
+                if (m.start < chipStart || m.end > chipEnd) continue
+                m.provisional = when {
+                    s9ChipSurface != null && picked == s9ChipSurface -> {
+                        m.everAccepted = true; TeacherOutcome.ACCEPTED
+                    }
+                    classicalChipSurface != null && picked == classicalChipSurface ->
+                        if (m.everAccepted) TeacherOutcome.REVERTED else TeacherOutcome.CLASSICAL_KEPT
+                    else -> TeacherOutcome.OTHER
+                }
+            }
+        }
+    }
+
+    /** 下段で古典表記を明示的に選んだ（無視と区別する補助カウンタ）。 */
+    fun noteTeacherExplicitClassical(chipStart: Int, chipEnd: Int) {
+        if (!enabled) return
+        synchronized(lock) {
+            teacherExplicitClassical +=
+                teacherPending.count { it.start >= chipStart && it.end <= chipEnd && !it.everAccepted }
+        }
+    }
+
+    /**
+     * チップ確定時の最終ラベル確定。[finalChips] は (開始, 終了, 表記)。
+     * 暫定ラベルがあればそれを、無ければ「印を無視して古典で確定」として数える。
+     * チップ範囲が印範囲と一致する場合は表記でも照合する（全体候補経由の受け入れ等）。
+     */
+    fun resolveTeacherOnCommit(finalChips: List<Triple<Int, Int, String>>) {
+        if (!enabled) { synchronized(lock) { teacherPending.clear(); teacherReading = null }; return }
+        synchronized(lock) {
+            finalizeTeacherLocked { m ->
+                m.provisional ?: run {
+                    val chip = finalChips.firstOrNull { it.first == m.start && it.second == m.end }
+                    when {
+                        chip == null -> TeacherOutcome.CLASSICAL_KEPT
+                        chip.third == m.s9Surface -> TeacherOutcome.ACCEPTED
+                        chip.third == m.classicalSurface -> TeacherOutcome.CLASSICAL_KEPT
+                        else -> TeacherOutcome.OTHER
+                    }
+                }
+            }
+            teacherReading = null
+        }
+    }
+
+    /** かな確定など、チップ表記で確定しなかった場合（全て OTHER）。 */
+    fun resolveTeacherOther() {
+        if (!enabled) { synchronized(lock) { teacherPending.clear(); teacherReading = null }; return }
+        synchronized(lock) {
+            finalizeTeacherLocked { TeacherOutcome.OTHER }
+            teacherReading = null
+        }
+    }
+
+    private fun finalizeTeacherLocked(outcomeOf: (PendingMark) -> TeacherOutcome) {
+        for (m in teacherPending) {
+            val o = outcomeOf(m)
+            teacherByOutcome[o.ordinal]++
+            val pb = P_BUCKETS.indexOfFirst { m.prob >= it.first && m.prob < it.second }
+                .takeIf { it >= 0 } ?: P_BUCKETS.lastIndex
+            teacherByPBucket[pb][o.ordinal]++
+            teacherByDecision.getOrPut(m.decision) { IntArray(TeacherOutcome.values().size) }[o.ordinal]++
+            teacherBySpanMargin[if (m.spanMarginPresent) 1 else 0][o.ordinal]++
+            val mb = MARGIN_BUCKETS.indexOfFirst { m.margin >= it.first && m.margin < it.second }
+                .takeIf { it >= 0 } ?: 0
+            teacherByMargin[mb][o.ordinal]++
+            // 従来の provenance 別受け入れ率にも S9_MARK として流す（abandoned は除く）。
+            if (o != TeacherOutcome.ABANDONED) {
+                val a = acceptance.getOrPut(Provenance.S9_MARK) { IntArray(2) }
+                a[if (o == TeacherOutcome.ACCEPTED) 0 else 1]++
+            }
+        }
+        teacherPending.clear()
+    }
+
     private fun percentile(samples: List<Long>, p: Double): Long {
         if (samples.isEmpty()) return -1
         val sorted = samples.sorted()
@@ -226,6 +381,36 @@ object Phase1Diagnostics {
         for (p in Provenance.values()) {
             val a = acceptance[p] ?: continue
             sb.appendLine("acceptance[$p]: accepted=${a[0]} rejected=${a[1]} rate=${ratio(a[0], a[0] + a[1])}")
+        }
+        // 実機受け入れ教師: rate = accepted / 確定ラベル（abandoned除く）。
+        fun teacherLine(label: String, counts: IntArray): String {
+            val acc = counts[TeacherOutcome.ACCEPTED.ordinal]
+            val resolved = counts.sum() - counts[TeacherOutcome.ABANDONED.ordinal]
+            return "$label: n=${counts.sum()} accepted=$acc " +
+                "reverted=${counts[TeacherOutcome.REVERTED.ordinal]} " +
+                "classical_kept=${counts[TeacherOutcome.CLASSICAL_KEPT.ordinal]} " +
+                "other=${counts[TeacherOutcome.OTHER.ordinal]} " +
+                "abandoned=${counts[TeacherOutcome.ABANDONED.ordinal]} rate=${ratio(acc, resolved)}"
+        }
+        sb.appendLine(
+            "teacher: shown=$teacherShown pending=${teacherPending.size} " +
+                "explicit_classical=$teacherExplicitClassical"
+        )
+        sb.appendLine(teacherLine("teacher_all", teacherByOutcome))
+        for ((i, b) in P_BUCKETS.withIndex()) {
+            if (teacherByPBucket[i].sum() == 0) continue
+            sb.appendLine(teacherLine("teacher_p[${b.first}-${minOf(b.second, 1.0)})", teacherByPBucket[i]))
+        }
+        for (d in ProtectedSegments.Decision.values()) {
+            val c = teacherByDecision[d] ?: continue
+            sb.appendLine(teacherLine("teacher_decision[$d]", c))
+        }
+        sb.appendLine(teacherLine("teacher_span_margin[present]", teacherBySpanMargin[1]))
+        sb.appendLine(teacherLine("teacher_span_margin[absent]", teacherBySpanMargin[0]))
+        for ((i, b) in MARGIN_BUCKETS.withIndex()) {
+            if (teacherByMargin[i].sum() == 0) continue
+            val hi = if (b.second == Double.MAX_VALUE) "inf" else b.second.toInt().toString()
+            sb.appendLine(teacherLine("teacher_margin[${b.first.toInt()}-$hi)", teacherByMargin[i]))
         }
         sb.toString().trimEnd()
     }

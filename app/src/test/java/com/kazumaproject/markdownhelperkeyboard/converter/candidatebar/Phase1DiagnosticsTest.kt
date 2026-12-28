@@ -76,4 +76,52 @@ class Phase1DiagnosticsTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun teacherLabelsLinkedToProbBucketAndOutcome() {
+        Phase1Diagnostics.enabled = true
+        Phase1Diagnostics.reset()
+        try {
+            fun decision(prob: Double, spanMargin: Double?) = S9Discriminator.ShadowDecision(
+                0, 2, "古典", "AI", prob, false,
+                ProtectedSegments.Decision.AUTO_ADOPT,
+                margin = 800.0, spanMargin = spanMargin,
+            )
+            // 受け入れ→確定
+            Phase1Diagnostics.beginTeacher("よみ", listOf(decision(0.9, 900.0)), setOf(0 to 2))
+            // 同じ読み・同じ範囲の再計算では二重に数えない
+            Phase1Diagnostics.beginTeacher("よみ", listOf(decision(0.9, 900.0)), setOf(0 to 2))
+            Phase1Diagnostics.noteTeacherPick(0, 2, "AI", "AI", "古典")
+            Phase1Diagnostics.resolveTeacherOnCommit(listOf(Triple(0, 2, "AI")))
+            // 受け入れてから戻す→確定 (spanMargins未充填)
+            Phase1Diagnostics.beginTeacher("よみ2", listOf(decision(0.55, null)), setOf(0 to 2))
+            Phase1Diagnostics.noteTeacherPick(0, 2, "AI", "AI", "古典")
+            Phase1Diagnostics.noteTeacherPick(0, 2, "古典", null, "古典")
+            Phase1Diagnostics.resolveTeacherOnCommit(listOf(Triple(0, 2, "古典")))
+            // 無視して古典で確定＋明示選択カウンタ
+            Phase1Diagnostics.beginTeacher("よみ3", listOf(decision(0.4, 700.0)), setOf(0 to 2))
+            Phase1Diagnostics.noteTeacherExplicitClassical(0, 2)
+            Phase1Diagnostics.resolveTeacherOnCommit(listOf(Triple(0, 2, "古典")))
+            // 次文が来たら未確定は abandoned。保護区間は表示されず pending にならない。
+            Phase1Diagnostics.beginTeacher("よみ4", listOf(decision(0.9, 900.0)), setOf(0 to 2))
+            val protectedDecision = S9Discriminator.ShadowDecision(
+                0, 2, "辞書", "別", 0.9, true,
+                ProtectedSegments.Decision.KEEP_CLASSICAL, margin = 800.0,
+            )
+            Phase1Diagnostics.beginTeacher("よみ5", listOf(protectedDecision), emptySet())
+            val s = Phase1Diagnostics.summary()
+            assertTrue(s.contains("teacher: shown=4 pending=0 explicit_classical=1"))
+            assertTrue(s.contains("teacher_all: n=4 accepted=1 reverted=1 classical_kept=1 other=0 abandoned=1 rate=0.333"))
+            assertTrue(s.contains("teacher_p[0.8-1.0): n=2 accepted=1"))
+            assertTrue(s.contains("teacher_p[0.5-0.6): n=1 accepted=0 reverted=1"))
+            assertTrue(s.contains("teacher_span_margin[present]: n=3 accepted=1"))
+            assertTrue(s.contains("teacher_span_margin[absent]: n=1 accepted=0 reverted=1"))
+            assertTrue(s.contains("teacher_margin[500-1000): n=4"))
+            assertTrue(s.contains("acceptance[S9_MARK]: accepted=1 rejected=2"))
+            assertTrue(!s.contains("古典") && !s.contains("よみ"))
+        } finally {
+            Phase1Diagnostics.enabled = false
+            Phase1Diagnostics.reset()
+        }
+    }
 }

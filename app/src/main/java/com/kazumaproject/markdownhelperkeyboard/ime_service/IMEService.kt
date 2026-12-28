@@ -15347,6 +15347,11 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                     },
                 )
                 Phase1Diagnostics.recordDecisions(shadowDecisions)
+                // 実機受け入れ教師（影、既定オフ）: 表示された印だけを pending にし、
+                // チップ操作・確定と結び付けて p帯別の受け入れ率を数える。表示は変えない。
+                Phase1Diagnostics.beginTeacher(
+                    input, shadowDecisions, marks.map { it.start to it.end }.toSet(),
+                )
                 if (Phase1Diagnostics.enabled) {
                     Timber.d("phase1 diagnostics:\n%s", Phase1Diagnostics.summary())
                     writePhase1DiagnosticsFile()
@@ -15459,6 +15464,25 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
 
     /** Main. */
     private fun applyChipBarState(input: String, state: ChipBarState, row: LowerRow) {
+        // 実機受け入れ教師（影）: 適用されたチップ表記の変化だけを暫定ラベルにする
+        // （印タップ受け入れ・下段選択・戻し）。挙動は変えない。
+        if (Phase1Diagnostics.enabled) {
+            val old = chipBarState
+            if (old != null && old !== state && old.reading == state.reading) {
+                for (chip in state.chips) {
+                    val prev = old.chips.firstOrNull { it.start == chip.start && it.end == chip.end }
+                        ?: continue
+                    if (prev.output == chip.output) continue
+                    val ai = AiMarks.chipSurface(old, prev)
+                    val classical = prev.before ?: if (ai != null) prev.output else null
+                    if (ai != null || classical != null) {
+                        Phase1Diagnostics.noteTeacherPick(
+                            chip.start, chip.end, chip.output, ai, classical,
+                        )
+                    }
+                }
+            }
+        }
         chipBarState = state
         chipBarLowerRow = row
         necookeyPredictionRowInput = input
@@ -15473,7 +15497,19 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
     /** 下段のチップ候補・全体候補のタップ（確定しない）。それ以外は false（通常の候補として確定）。 */
     private fun handleChipBarLowerRowClick(candidate: Candidate): Boolean {
         when (candidate.type) {
-            CANDIDATE_TYPE_CHIP_CANDIDATE -> runChipBarOp { m, s -> m.pickCandidate(s, candidate.string) }
+            CANDIDATE_TYPE_CHIP_CANDIDATE -> {
+                // 実機受け入れ教師（影）: 印チップで古典表記を明示選択した回数（無視と区別）。
+                if (Phase1Diagnostics.enabled) {
+                    val s = chipBarState
+                    val chip = s?.chips?.getOrNull(s.selected)
+                    if (s != null && chip != null && candidate.string == chip.output &&
+                        AiMarks.chipSurface(s, chip) != null
+                    ) {
+                        Phase1Diagnostics.noteTeacherExplicitClassical(chip.start, chip.end)
+                    }
+                }
+                runChipBarOp { m, s -> m.pickCandidate(s, candidate.string) }
+            }
             CANDIDATE_TYPE_CHIP_FULL_ALTERNATIVE -> runChipBarOp { m, s -> m.pickFullAlternative(s, candidate.string) }
             // 区切りの変更を戻す（docs/CHIP_BAR.md「2026-11-07 端のハンドル・戻す」）
             // ＋辞書に登録（2026-12-14）
@@ -15546,6 +15582,11 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         if (requireTouched && !ChipBarPresenter.isTouched(state)) return false
         val text = model.commit(state)
         if (text.isEmpty()) return false
+        // 実機受け入れ教師（影）: 最終ラベルを確定して集計ファイルへ（数字のみ）。
+        Phase1Diagnostics.resolveTeacherOnCommit(
+            state.chips.map { Triple(it.start, it.end, it.output) },
+        )
+        if (Phase1Diagnostics.enabled) scope.launch { writePhase1DiagnosticsFile() }
         recordCorrection(state, text)
         recordChipBarLearning(state)
         if (stringInTail.get().isEmpty()) {
@@ -16011,6 +16052,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             val tail = stringInTail.get()
             val text = input + tail
             if (text.isEmpty()) return@launch
+            Phase1Diagnostics.resolveTeacherOther()
+            if (Phase1Diagnostics.enabled) scope.launch { writePhase1DiagnosticsFile() }
             _inputString.update { "" }
             stringInTail.set("")
             beginBatchEdit()

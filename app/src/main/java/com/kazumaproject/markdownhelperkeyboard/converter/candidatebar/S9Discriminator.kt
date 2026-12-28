@@ -49,6 +49,10 @@ object S9Discriminator {
         /** 保護の根拠（learned_dictionary / user_dictionary / history / confirmed /
          *  record:<source> / span）。診断でどの配線が発火したか数えるため。 */
         val protectedBy: Set<String> = emptySet(),
+        /** S9文全体margin（教師ラベルとの突き合わせ用。集計では帯だけ使う）。 */
+        val margin: Double = Double.NaN,
+        /** 区間margin。null = spanMargins未充填/不一致で文全体marginに落とした。 */
+        val spanMargin: Double? = null,
     )
 
     // s9_discriminator.py --export-json（2026-12-28、combined pool200）の全データ学習値。
@@ -347,6 +351,8 @@ object S9Discriminator {
                 classicalRecordKnown = classicalRecord != null,
                 s9RecordKnown = s9Record != null,
                 protectedBy = protectedBy,
+                margin = ai.margin,
+                spanMargin = if (perSpan != null) spanMargin else null,
             )
         }
         shadowSink?.invoke(out)
