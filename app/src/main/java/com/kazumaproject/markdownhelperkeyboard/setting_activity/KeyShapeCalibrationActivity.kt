@@ -16,7 +16,11 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.color.DynamicColors
 import com.kazumaproject.custom_keyboard.data.KeyAction
@@ -80,6 +84,11 @@ class KeyShapeCalibrationActivity : AppCompatActivity() {
     private lateinit var restartButton: Button
     private lateinit var cancelButton: Button
 
+    // 普段のIMEと同じ位置に置くための基礎マージン（inset分は後から足す）。
+    private var baseLeftMarginPx = 0
+    private var baseRightMarginPx = 0
+    private var baseBottomMarginPx = 0
+
     private var downX = 0f
     private var downY = 0f
     private var intermediateX: Float? = null
@@ -87,9 +96,15 @@ class KeyShapeCalibrationActivity : AppCompatActivity() {
     private var firstStepDone = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // IMEはナビゲーションバー領域まで描いて下端にinset分の余白を取る。
+        // セットアップも edge-to-edge にして同じ余白を取らないと、
+        // キーボードが普段より下（ジェスチャーバー側）にずれる。
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+        )
         super.onCreate(savedInstanceState)
         title = getString(R.string.st_adaptive_key_shape_calibration)
-        loadExistingProfile()
         setContentView(buildLayout())
         showLoading()
         loadRealKeyboard()
@@ -156,23 +171,56 @@ class KeyShapeCalibrationActivity : AppCompatActivity() {
             FrameLayout.LayoutParams(-1, -2, Gravity.TOP),
         )
 
-        // 本当のキーボード。普段と同じ高さ・幅で画面下部に置く。
+        // 本当のキーボードを、普段のIMEとまったく同じ位置・寸法で置く。
+        // 学習値はキー寸法で正規化されるので計算上は位置に依らないが、
+        // 指の届き方（ずれの癖）は画面下端からの絶対位置で変わるため、
+        // 寄せ（左右）・マージン・高さの丸めまでIME側とそろえる。
         val isLandscape =
             resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-        val keyboardHeightDp = if (isLandscape) {
+        val keyboardHeightDp = (if (isLandscape) {
             appPreference.keyboard_height_landscape ?: 220
         } else {
             appPreference.keyboard_height ?: 220
-        }
+        }).coerceIn(100, 420)
         val keyboardWidthPercent = if (isLandscape) {
             appPreference.keyboard_width_landscape ?: 100
         } else {
             appPreference.keyboard_width ?: 100
-        }.coerceIn(50, 100)
+        }
+        val positionIsEnd = if (isLandscape) {
+            appPreference.keyboard_position_landscape ?: true
+        } else {
+            appPreference.keyboard_position ?: true
+        }
+        baseLeftMarginPx = dp(
+            if (isLandscape) {
+                appPreference.keyboard_margin_start_dp_landscape ?: 0
+            } else {
+                appPreference.keyboard_margin_start_dp ?: 0
+            },
+        )
+        baseRightMarginPx = dp(
+            if (isLandscape) {
+                appPreference.keyboard_margin_end_dp_landscape ?: 0
+            } else {
+                appPreference.keyboard_margin_end_dp ?: 0
+            },
+        )
+        // IME側は下マージン設定値をpxとしてそのまま使っているので、ここも合わせる。
+        baseBottomMarginPx = if (isLandscape) {
+            appPreference.keyboard_vertical_margin_bottom_landscape ?: 0
+        } else {
+            appPreference.keyboard_vertical_margin_bottom ?: 0
+        }
         val keyboardContainer = FrameLayout(this)
         keyboardView = FlickKeyboardView(this).apply {
             isClickable = false
             isFocusable = false
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            // 打鍵は外側のオーバーレイで受ける。キーごとの入力コントローラは作らない。
+            setDisplayOnly(true)
+            // 静止画としてキャッシュし、提示のたびに全キーを描き直さない。
+            setLayerType(View.LAYER_TYPE_HARDWARE, null)
         }
         configureKeyboardView(keyboardView)
         keyboardContainer.addView(
@@ -187,14 +235,46 @@ class KeyShapeCalibrationActivity : AppCompatActivity() {
         }
         keyboardContainer.addView(touchOverlay, FrameLayout.LayoutParams(-1, -1))
         val screenWidth = resources.displayMetrics.widthPixels
+        val keyboardWidthPx = if (keyboardWidthPercent == 100) {
+            FrameLayout.LayoutParams.MATCH_PARENT
+        } else {
+            (screenWidth * (keyboardWidthPercent / 100f)).toInt()
+        }
         root.addView(
             keyboardContainer,
             FrameLayout.LayoutParams(
-                screenWidth * keyboardWidthPercent / 100,
-                dp(keyboardHeightDp.coerceIn(160, 420)),
-                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL,
-            ),
+                keyboardWidthPx,
+                dp(keyboardHeightDp),
+                Gravity.BOTTOM or if (positionIsEnd) Gravity.END else Gravity.START,
+            ).apply {
+                leftMargin = baseLeftMarginPx
+                rightMargin = baseRightMarginPx
+                bottomMargin = baseBottomMarginPx
+            },
         )
+        // システムバー／カットアウト分だけ、IMEと同じだけ内側へ寄せる。
+        // 上部はアクションバー込みのinsetで説明欄が隠れないようにする。
+        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or
+                    WindowInsetsCompat.Type.displayCutout(),
+            )
+            view.setPadding(0, bars.top, 0, 0)
+            (keyboardContainer.layoutParams as? FrameLayout.LayoutParams)?.let { params ->
+                val left = baseLeftMarginPx + bars.left
+                val right = baseRightMarginPx + bars.right
+                val bottom = baseBottomMarginPx + bars.bottom
+                if (params.leftMargin != left || params.rightMargin != right ||
+                    params.bottomMargin != bottom
+                ) {
+                    params.leftMargin = left
+                    params.rightMargin = right
+                    params.bottomMargin = bottom
+                    keyboardContainer.layoutParams = params
+                }
+            }
+            insets
+        }
 
         // フリック方向のポップアップ。キーの上には何も描かず、ここに大きく出す。
         popupCard = LinearLayout(this).apply {
@@ -206,7 +286,9 @@ class KeyShapeCalibrationActivity : AppCompatActivity() {
                 setColor(Color.rgb(28, 28, 30))
                 setStroke(dp(2), Color.rgb(10, 132, 255))
             }
-            elevation = dp(8).toFloat()
+            // 影（elevation）は文字が変わるたびに描き直しが重いので付けない。
+            elevation = 0f
+            minimumWidth = dp(280)
             visibility = View.GONE
         }
         popupOutput = TextView(this).apply {
@@ -226,7 +308,7 @@ class KeyShapeCalibrationActivity : AppCompatActivity() {
         root.addView(
             popupCard,
             FrameLayout.LayoutParams(-2, -2, Gravity.CENTER).apply {
-                bottomMargin = dp(keyboardHeightDp.coerceIn(160, 420) / 2)
+                bottomMargin = dp(keyboardHeightDp / 2)
             },
         )
         return root
@@ -277,6 +359,7 @@ class KeyShapeCalibrationActivity : AppCompatActivity() {
     private fun loadRealKeyboard() {
         lifecycleScope.launch {
             val loaded = withContext(Dispatchers.IO) {
+                loadExistingProfile()
                 runCatching {
                     val layouts = keyboardRepository.getLayoutsNotFlowEnsuringStableIds()
                     val selection = resolveInitialCustomKeyboardSelection(
@@ -377,6 +460,10 @@ class KeyShapeCalibrationActivity : AppCompatActivity() {
         refreshPrompt()
     }
 
+    private fun TextView.setTextIfChanged(newText: CharSequence) {
+        if (text?.toString() != newText.toString()) text = newText
+    }
+
     private fun refreshPrompt() {
         val current = calibration ?: return
         val prompt = current.nextPrompt()
@@ -385,14 +472,16 @@ class KeyShapeCalibrationActivity : AppCompatActivity() {
             return
         }
         firstStepDone = false
-        instruction.text = getString(
-            R.string.st_adaptive_key_shape_calibration_prompt_output,
-            prompt.outputLabel,
+        instruction.setTextIfChanged(
+            getString(
+                R.string.st_adaptive_key_shape_calibration_prompt_output,
+                prompt.outputLabel,
+            ),
         )
-        progressText.text = getString(
+        progressText.setTextIfChanged(getString(
             R.string.st_adaptive_key_shape_calibration_progress,
             current.done + 1, current.total,
-        )
+        ))
         progressBar.max = current.total
         progressBar.progress = current.done
         primaryButton.visibility = View.GONE
@@ -404,9 +493,9 @@ class KeyShapeCalibrationActivity : AppCompatActivity() {
 
     /** ポップアップに「何を・青いどのキーで・どちらへ」を番号付きで出す。 */
     private fun showPopup(prompt: KeyShapeCalibration.Prompt) {
-        popupOutput.text = "「${prompt.outputLabel}」"
+        popupOutput.setTextIfChanged("「${prompt.outputLabel}」")
         val second = prompt.secondDirection
-        popupSteps.text = when {
+        popupSteps.setTextIfChanged(when {
             prompt.direction == AdaptiveKeyShape.Cardinal.TAP -> getString(
                 R.string.st_adaptive_key_shape_calibration_step_tap, prompt.label,
             )
@@ -425,8 +514,8 @@ class KeyShapeCalibrationActivity : AppCompatActivity() {
                 prompt.label,
                 directionLabel(prompt.direction), directionArrow(prompt.direction),
             )
-        }
-        popupCard.visibility = View.VISIBLE
+        })
+        if (popupCard.visibility != View.VISIBLE) popupCard.visibility = View.VISIBLE
     }
 
     private fun onKeyboardTouch(event: MotionEvent): Boolean {
@@ -547,7 +636,7 @@ class KeyShapeCalibrationActivity : AppCompatActivity() {
         popupCard.visibility = View.GONE
         highlightOverlay.setTarget(null)
         instruction.text = if (result.accepted) {
-            saveProfile()
+            lifecycleScope.launch(Dispatchers.IO) { saveProfile() }
             getString(
                 R.string.st_adaptive_key_shape_calibration_done,
                 result.keysCalibrated, "%.3f".format(result.meanOffset),
@@ -616,8 +705,15 @@ class KeyShapeCalibrationActivity : AppCompatActivity() {
         }
 
         fun setTarget(newTarget: KeyShapeCalibration.CalibrationTarget?) {
+            val old = target
+            if (old == newTarget) return
             target = newTarget
-            invalidate()
+            // 全面ではなく、消える矩形と出る矩形だけ描き直す。
+            old?.let { invalidate(it.leftPx, it.topPx, it.leftPx + it.widthPx, it.topPx + it.heightPx) }
+            newTarget?.let {
+                invalidate(it.leftPx, it.topPx, it.leftPx + it.widthPx, it.topPx + it.heightPx)
+            }
+            if (old == null && newTarget == null) invalidate()
         }
 
         override fun onDraw(canvas: Canvas) {

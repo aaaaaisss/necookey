@@ -267,6 +267,28 @@ class FlickKeyboardView @JvmOverloads constructor(
     val activeKeyHitTestMode: KeyHitTestMode
         get() = keyHitTestMode
     private var controllerRebindPending = false
+
+    /**
+     * 表示専用（セットアップ画面など、打鍵を外側で受ける用途）。
+     * キーごとの入力コントローラ（ポップアップ・長押し・フリック判定）を作らない。
+     * 見た目・配置・寸法は通常表示と同一で、生成コストだけ落とす。
+     */
+    private var displayOnly: Boolean = false
+
+    fun setDisplayOnly(enabled: Boolean) {
+        if (displayOnly == enabled) return
+        displayOnly = enabled
+        if (enabled) {
+            cancelInputControllers()
+            controllerRebindPending = false
+            keyInfos.forEach { info ->
+                info.view.isClickable = false
+                info.view.isFocusable = false
+                info.view.importantForAccessibility =
+                    View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+        }
+    }
     private var keyboardRenderRevision: Int = 0
     private var renderedKeyboardRenderRevision: Int = -1
     private var keyCharacterCase: KeyCharacterCase = KeyCharacterCase.AS_DEFINED
@@ -725,6 +747,11 @@ class FlickKeyboardView @JvmOverloads constructor(
         val keyData = item.keyData
         val index = childCount
         val keyView = createKeyView(keyData)
+        if (displayOnly) {
+            keyView.isClickable = false
+            keyView.isFocusable = false
+            keyView.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
         keyView.layoutParams = createLayoutParams(item.placement, keyData)
         val controller = attachKeyBehavior(keyView, keyData, item.id)
         applyVisibleKeyFilter(keyView, keyData)
@@ -1271,16 +1298,18 @@ class FlickKeyboardView @JvmOverloads constructor(
 
                 applyImageButtonSizing(this, keyData)
 
-                val originalBg = defaultKeyBackgroundDrawable(keyData, isDarkTheme)
-
-                val insetBg = android.graphics.drawable.InsetDrawable(
-                    originalBg,
-                    leftInset,
-                    topInset,
-                    rightInset,
-                    bottomInset
-                )
-                background = insetBg
+                // custom（枠なし）は直後に neumorph へ差し替えるので、
+                // 捨てる既定背景をキーごとに inflate しない。
+                if (themeMode != "custom" || customBorderEnable) {
+                    val originalBg = defaultKeyBackgroundDrawable(keyData, isDarkTheme)
+                    background = android.graphics.drawable.InsetDrawable(
+                        originalBg,
+                        leftInset,
+                        topInset,
+                        rightInset,
+                        bottomInset
+                    )
+                }
 
                 addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
                     updateImageButtonMatrix(this, keyData)
@@ -1340,7 +1369,12 @@ class FlickKeyboardView @JvmOverloads constructor(
                 applyButtonText(this, keyData)
                 isPressed = keyData.isHiLighted
 
-                val originalBg: Drawable? = defaultKeyBackgroundDrawable(keyData, isDarkTheme)
+                val originalBg: Drawable? =
+                    if (themeMode == "custom" && !customBorderEnable) {
+                        null
+                    } else {
+                        defaultKeyBackgroundDrawable(keyData, isDarkTheme)
+                    }
 
                 originalBg?.let {
                     val insetBg = android.graphics.drawable.InsetDrawable(
@@ -1449,6 +1483,7 @@ class FlickKeyboardView @JvmOverloads constructor(
         keyData: KeyData,
         itemId: String = "",
     ): Any? {
+        if (displayOnly) return null
         val layout = currentLayout ?: return null
 
         when (keyData.keyType.toSupportedKeyType()) {
