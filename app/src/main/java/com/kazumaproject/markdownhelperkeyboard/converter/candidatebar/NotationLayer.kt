@@ -198,7 +198,7 @@ object NotationLayer {
                 kanjiFamilies.getOrPut(r.inputStart to r.inputEnd) { HashSet() } += stem
             }
         }
-        data class Cand(val start: Int, val end: Int, val surface: String)
+        data class Cand(val start: Int, val end: Int, val surface: String, val tiling: Boolean = false)
         val cands = ArrayList<Cand>()
         for (s in reading.indices) {
             for (e in s + 3..reading.length) {
@@ -213,6 +213,43 @@ object NotationLayer {
                 cands += Cand(r.inputStart, r.inputEnd, r.surface)
             }
         }
+        // 記録タイリング緩和: 古典1区間を記録で2片に割り、片側だけ相手表記へ替えた合成候補。
+        // 例: 古典 優しい人（1区間）→ やさしい＋人。片側の意味束ねと相手出現を確認済みのものだけ。
+        val recBySpan = HashMap<Pair<Int, Int>, MutableSet<String>>()
+        for (r in records) recBySpan.getOrPut(r.inputStart to r.inputEnd) { HashSet() } += r.surface
+        fun pieceHit(surface: String, readingLen: Int): Boolean =
+            if (surface.all { isKana(it) }) {
+                readingLen >= 3 && partnerTexts.any { kanaOccurrence(it, surface) }
+            } else {
+                readingLen >= 2 && partnerTexts.any { kanjiOccurrence(it, surface) }
+            }
+        for (w in words) {
+            for (mid in w.start + 1 until w.end) {
+                for (left in recBySpan[w.start to mid].orEmpty()) {
+                    for (right in recBySpan[mid to w.end].orEmpty()) {
+                        if (left + right == w.output) continue
+                        if (right.isNotEmpty() && w.output.endsWith(right)) {
+                            val piece = w.output.dropLast(right.length)
+                            if (piece.isNotEmpty() && piece != left &&
+                                sameMeaningNotation(reading.substring(w.start, mid), piece, left, explicitPairs) &&
+                                pieceHit(left, mid - w.start)
+                            ) {
+                                cands += Cand(w.start, w.end, left + right, tiling = true)
+                            }
+                        }
+                        if (left.isNotEmpty() && w.output.startsWith(left)) {
+                            val piece = w.output.drop(left.length)
+                            if (piece.isNotEmpty() && piece != right &&
+                                sameMeaningNotation(reading.substring(mid, w.end), piece, right, explicitPairs) &&
+                                pieceHit(right, w.end - mid)
+                            ) {
+                                cands += Cand(w.start, w.end, left + right, tiling = true)
+                            }
+                        }
+                    }
+                }
+            }
+        }
         val usable = cands.filter { it.start in bounds && it.end in bounds }
             .sortedWith(compareByDescending<Cand> { it.end - it.start }.thenBy { it.start })
         val used = BooleanArray(reading.length)
@@ -222,7 +259,8 @@ object NotationLayer {
             val classicalSpan = words.filter { it.start >= c.start && it.end <= c.end }
                 .joinToString("") { it.output }
             if (classicalSpan.isEmpty() || classicalSpan == c.surface) continue
-            if (!sameMeaningNotation(reading.substring(c.start, c.end), classicalSpan, c.surface, explicitPairs)) continue
+            if (!c.tiling &&
+                !sameMeaningNotation(reading.substring(c.start, c.end), classicalSpan, c.surface, explicitPairs)) continue
             if (classicalSpan.all { isKana(it) } && !c.surface.all { isKana(it) } &&
                 (kanjiFamilies[c.start to c.end]?.size ?: 0) > 1
             ) {

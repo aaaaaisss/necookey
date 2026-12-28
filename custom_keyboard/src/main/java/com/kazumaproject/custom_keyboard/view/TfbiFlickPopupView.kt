@@ -203,7 +203,15 @@ class TfbiFlickPopupView(context: Context) : View(context), KeyboardFontAware {
      */
     private fun drawMorphCells(canvas: Canvas) {
         val characters = petalCharacters + (TfbiFlickDirection.TAP to tapCharacter)
-        val present = characters.keys.mapNotNull { dir -> rects[dir]?.let { dir to it } }
+        // 割り当ての無い方向のセルは描かない（空セルが形を崩す）。
+        // 中心（タップ）だけは、空でも形の真ん中として残す。
+        val present = characters.keys.mapNotNull { dir ->
+            if (dir != TfbiFlickDirection.TAP && characters[dir].isNullOrBlank()) {
+                null
+            } else {
+                rects[dir]?.let { dir to it }
+            }
+        }
         if (present.isEmpty()) return
         fun cardinal(dir: TfbiFlickDirection): AdaptiveKeyShape.Cardinal = when (dir) {
             TfbiFlickDirection.TAP -> AdaptiveKeyShape.Cardinal.TAP
@@ -229,49 +237,64 @@ class TfbiFlickPopupView(context: Context) : View(context), KeyboardFontAware {
         val all = candidates.map { it.second }
         val bounds = doubleArrayOf(0.0, 0.0, width.toDouble(), height.toDouble())
         val skin = KeyboardSkinRegistry.find(skinId)
-        for ((dir, self) in candidates) {
+        val density = resources.displayMetrics.density
+        fun polygonPath(polygon: List<AdaptiveKeyShape.Pt>): Path {
+            val path = Path()
+            path.moveTo(polygon[0].x.toFloat(), polygon[0].y.toFloat())
+            for (i in 1 until polygon.size) {
+                path.lineTo(polygon[i].x.toFloat(), polygon[i].y.toFloat())
+            }
+            path.close()
+            return path
+        }
+        val cells = candidates.mapNotNull { (dir, self) ->
             val polygon = AdaptiveKeyShape.visualCellPolygon(
                 self, all, bounds, applyShape = false,
             )
-            if (polygon.size < 3) continue
+            if (polygon.size < 3) null else Triple(dir, self, polygon)
+        }
+        // 隙間なく満たす: セルを縮めず直線で塗り、外形だけ角丸に切り取る。
+        // 境界は細い区切り線だけ（太い枠線をセルごとに引くと二重線になる）。
+        canvas.save()
+        val outline = Path().apply {
+            addRoundRect(
+                RectF(0f, 0f, width.toFloat(), height.toFloat()),
+                14f * density, 14f * density, Path.Direction.CW,
+            )
+        }
+        canvas.clipPath(outline)
+        val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+        for ((dir, _, polygon) in cells) {
             val selected = dir == highlightedDirection
-            val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = when {
-                    skin != null && selected -> skin.palette.selection
-                    skin != null -> skin.palette.key
-                    selected -> highlightBgPaint.color
-                    else -> bgPaint.color
-                }
+            fill.color = when {
+                skin != null && selected -> skin.palette.selection
+                skin != null -> skin.palette.key
+                selected -> highlightBgPaint.color
+                else -> bgPaint.color
             }
-            val cx = polygon.map { it.x }.average()
-            val cy = polygon.map { it.y }.average()
-            val gap = 2.0 * resources.displayMetrics.density
-            val avgR = polygon.map { kotlin.math.hypot(it.x - cx, it.y - cy) }.average()
-            val shrink = if (avgR > gap) (avgR - gap) / avgR else 0.9
-            val pts = polygon.map {
-                AdaptiveKeyShape.Pt(cx + (it.x - cx) * shrink, cy + (it.y - cy) * shrink)
-            }
-            val path = Path()
-            val n = pts.size
-            fun mid(a: AdaptiveKeyShape.Pt, b: AdaptiveKeyShape.Pt) =
-                AdaptiveKeyShape.Pt((a.x + b.x) / 2.0, (a.y + b.y) / 2.0)
-            val start = mid(pts[n - 1], pts[0])
-            path.moveTo(start.x.toFloat(), start.y.toFloat())
-            for (i in 0 until n) {
-                val vertex = pts[i]
-                val nextMid = mid(vertex, pts[(i + 1) % n])
-                path.quadTo(
-                    vertex.x.toFloat(), vertex.y.toFloat(),
-                    nextMid.x.toFloat(), nextMid.y.toFloat(),
-                )
-            }
-            path.close()
-            canvas.drawPath(path, fill)
-            canvas.drawPath(path, strokePaint)
+            canvas.drawPath(polygonPath(polygon), fill)
+        }
+        val separator = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = density.coerceAtLeast(1f)
+            color = ColorUtils.setAlphaComponent(
+                skin?.palette?.text ?: textPaint.color, 0x33,
+            )
+        }
+        for ((_, _, polygon) in cells) {
+            canvas.drawPath(polygonPath(polygon), separator)
+        }
+        canvas.restore()
+        separator.color = ColorUtils.setAlphaComponent(
+            skin?.palette?.text ?: textPaint.color, 0x55,
+        )
+        canvas.drawPath(outline, separator)
+        for ((dir, self, _) in cells) {
+            val selected = dir == highlightedDirection
             textPaint.color = when {
                 skin != null && selected -> skin.palette.selectionText
                 skin != null -> skin.palette.text
-                else -> textPaint.color
+                else -> strokePaint.color
             }
             val label = inputTextTransform(characters[dir].orEmpty())
             if (label.isNotEmpty()) {

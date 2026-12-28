@@ -14,7 +14,7 @@ enum class ScreenSide { PARTNER, SELF, UNKNOWN }
 enum class ExpressionSource { EDITOR, PARTNER, SELF, COMMIT, SCREEN_UNKNOWN }
 
 /** 相手/自分判定の根拠（診断で内訳を見るため。保存はしない）。 */
-enum class SideReason { VIEW_ID, BUBBLE_EDGE, FULL_WIDTH_CHAT, LABEL_EDGE, NONE }
+enum class SideReason { VIEW_ID, BUBBLE_EDGE, FULL_WIDTH_CHAT, LABEL_EDGE, META_ADJACENT, NAME_ADJACENT, CONFLICT, QUOTE, NONE }
 
 data class ScreenNodeSnapshot(
     val text: String,
@@ -48,7 +48,11 @@ object StructuredScreenContext {
         val text: String,
         val role: ScreenRole,
         val order: Int,
+        val isNameLabel: Boolean = false,
     )
+
+    private enum class MetaKind { TIME, READ }
+    private class Meta(val node: ScreenNodeFilter.Node, val kind: MetaKind)
 
     /**
      * ノード列を構造化する（2026-12-28 見直し）。
@@ -75,14 +79,17 @@ object StructuredScreenContext {
     ): Result {
         var droppedUi = 0
         val cands = ArrayList<Cand>()
+        val metas = ArrayList<Meta>()
         for ((index, n) in nodes.withIndex()) {
             val name = ScreenNodeFilter.nameOfDescription(n.text)
             val text = (name ?: n.text).trim()
             if (text.isEmpty()) continue
+            // 時刻・既読はUIとして落とす前に、側判定の隣接証拠としてだけ保持する（本文には入れない）。
+            metaKindOf(text)?.let { metas += Meta(n, it) }
             val kind = if (name != null) ScreenNodeFilter.Kind.LABEL else ScreenNodeFilter.kindOf(n)
             if (kind == ScreenNodeFilter.Kind.UI && !n.editable) { droppedUi++; continue }
             val role = roleOf(n, kind, text, screenTop, screenHeight)
-            cands += Cand(n, text, role, index)
+            cands += Cand(n, text, role, index, isNameLabel = name != null)
         }
         // 同じ文言の重複は、位置情報が一番よいもの（狭い＝吹き出し寄りが分かる）を残す。
         // 親コンテナ（全幅）と子テキスト（吹き出し幅）の両方に同じ文がある形が典型。
@@ -95,15 +102,15 @@ object StructuredScreenContext {
                 edgeSide(it.node, screenWidth, screenLeft)?.first == ScreenSide.SELF
         }
         val viewIdSides = deduped.count { viewIdSide(it.node) != null }
-        val messageCount = deduped.count { it.role == ScreenRole.MESSAGE }
-        val chatEvidence = selfBubbles > 0 || viewIdSides > 0 ||
-            (editorPresent && messageCount >= 3)
+        // 全幅本文を相手にするのは強いチャット証拠（自分吹き出し/viewId側）があるときだけ。
+        // 入力欄＋本文だけでは記事・全幅の自分文まで相手に誤帰属する（影評価で汚染の主因）。
+        val chatEvidence = selfBubbles > 0 || viewIdSides > 0
         val out = ArrayList<ScreenNodeSnapshot>()
         var chars = 0
         for (c in deduped) {
             if (chars + c.text.length > maxChars && c.role != ScreenRole.EDITOR) continue
             chars += c.text.length
-            val (side, conf, reason) = inferSide(c.node, c.role, screenWidth, screenLeft, chatEvidence)
+            val (side, conf, reason) = inferSideWithVotes(c, deduped, metas, screenWidth, screenLeft, chatEvidence)
             out += ScreenNodeSnapshot(
                 text = c.text, role = c.role, side = side,
                 clickable = c.node.clickable, editable = c.node.editable, focused = c.node.focused,
@@ -201,27 +208,109 @@ object StructuredScreenContext {
         return null
     }
 
+    private val TIME_RE = Regex("""^\d{1,2}:\d{2}$""")
+    private val READ_RE = Regex("""^(既読|未読|送信済み|配信済み|既読済み)(\s*\d+)?$""")
+    private val QUOTE_ID_TOKENS = setOf("quote", "quoted", "citation")
+
+    private fun metaKindOf(text: String): MetaKind? = when {
+        TIME_RE.matches(text) -> MetaKind.TIME
+        READ_RE.matches(text) -> MetaKind.READ
+        else -> null
+    }
+
+    private fun idTokens(id: String): Set<String> =
+        id.substringAfterLast('/').split(Regex("[^A-Za-z]+"))
+            .flatMap { it.split(Regex("(?<=[a-z])(?=[A-Z])")) }
+            .map { it.lowercase() }.toSet()
+
+    private fun isQuoteNode(n: ScreenNodeFilter.Node): Boolean =
+        idTokens(n.viewId).any { it in QUOTE_ID_TOKENS } ||
+            idTokens(n.containerViewId).any { it in QUOTE_ID_TOKENS }
+
+    /**
+     * 証拠の投票で相手/自分を決める（2026-12-29、影評価の提案判定を移植）。
+     * viewId・辺・時刻/既読の隣接・名前ラベルの隣接・全幅を重み付きで合算し、
+     * 両側に強い証拠が割れたら不明へ降格する（誤帰属は文脈なしより悪いため）。
+     * 引用ブロックは吹き出し主の発話として数えない。
+     */
+    private fun inferSideWithVotes(
+        c: Cand, all: List<Cand>, metas: List<Meta>,
+        screenWidth: Int, screenLeft: Int, strongChat: Boolean,
+    ): Triple<ScreenSide, Double, SideReason> {
+        val n = c.node
+        if (c.role != ScreenRole.MESSAGE && c.role != ScreenRole.LABEL && c.role != ScreenRole.HEADING) {
+            return Triple(ScreenSide.UNKNOWN, 0.0, SideReason.NONE)
+        }
+        if (isQuoteNode(n)) return Triple(ScreenSide.UNKNOWN, 0.0, SideReason.QUOTE)
+        val unit = if (screenWidth > 0) screenWidth / 1000.0 else 1.0
+        var partner = 0.0
+        var self = 0.0
+        var reason = SideReason.NONE
+        var reasonWeight = 0.0
+        fun vote(side: ScreenSide, weight: Double, r: SideReason) {
+            if (side == ScreenSide.PARTNER) partner += weight else if (side == ScreenSide.SELF) self += weight
+            if (weight > reasonWeight) { reasonWeight = weight; reason = r }
+        }
+        viewIdSide(n)?.let { vote(it, 3.0, SideReason.VIEW_ID) }
+        val edge = edgeSide(n, screenWidth, screenLeft)
+        edge?.let { (side, conf) ->
+            vote(side, if (conf >= 0.65) 3.0 else 0.8,
+                if (c.role == ScreenRole.LABEL) SideReason.LABEL_EDGE else SideReason.BUBBLE_EDGE)
+        }
+        // 時刻/既読の隣接: 既読が左・時刻が左＝自分、時刻が右＝相手。
+        if (n.right > n.left) {
+            for (m in metas) {
+                val mn = m.node
+                if (mn.right <= mn.left) continue
+                if (mn.top > n.bottom + 40 * unit || mn.bottom < n.top - 40 * unit) continue
+                when {
+                    mn.right <= n.left + 10 * unit ->
+                        vote(ScreenSide.SELF, if (m.kind == MetaKind.READ) 3.0 else 1.5, SideReason.META_ADJACENT)
+                    mn.left >= n.right - 10 * unit && m.kind == MetaKind.TIME ->
+                        vote(ScreenSide.PARTNER, 1.5, SideReason.META_ADJACENT)
+                }
+            }
+            // 名前/アバターの隣接（上・左に揃う短いラベル）は相手への投票。
+            for (lab in all) {
+                if (lab === c || lab.role != ScreenRole.LABEL) continue
+                val ln = lab.node
+                if (ln.right <= ln.left) continue
+                val shortLabel = lab.isNameLabel ||
+                    (!ln.clickable && lab.text.length <= 16 && lab.text.none { it in "。、！？!?" } &&
+                        (screenWidth <= 0 || ln.right - ln.left <= screenWidth * 0.40))
+                if (!shortLabel) continue
+                val above = ln.bottom <= n.top + 10 * unit && n.top - ln.bottom <= 90 * unit
+                val leftAligned = kotlin.math.abs(ln.left - n.left) <= 140 * unit || ln.right <= n.left
+                val sameRowLeft = ln.right <= n.left + 10 * unit && ln.top < n.bottom && ln.bottom > n.top
+                if ((above && leftAligned) || sameRowLeft) {
+                    vote(ScreenSide.PARTNER, 2.0, SideReason.NAME_ADJACENT)
+                    break
+                }
+            }
+        }
+        // 全幅の左寄り本文は強いチャット証拠があるときだけ弱い相手投票。
+        val g = geometry(n, screenWidth, screenLeft)
+        if (strongChat && c.role == ScreenRole.MESSAGE && edge == null && viewIdSide(n) == null &&
+            g != null && g.leftRatio <= 0.12 && g.widthRatio >= 0.80
+        ) {
+            vote(ScreenSide.PARTNER, 0.7, SideReason.FULL_WIDTH_CHAT)
+        }
+        if (partner == 0.0 && self == 0.0) return Triple(ScreenSide.UNKNOWN, 0.0, SideReason.NONE)
+        val weaker = minOf(partner, self)
+        val stronger = maxOf(partner, self)
+        if (weaker >= 2.0 && stronger < 2.0 * weaker) {
+            return Triple(ScreenSide.UNKNOWN, 0.3, SideReason.CONFLICT)
+        }
+        val margin = kotlin.math.abs(partner - self)
+        val conf = 0.5 + 0.45 * margin / (margin + 2.0)
+        return Triple(if (partner > self) ScreenSide.PARTNER else ScreenSide.SELF, conf, reason)
+    }
+
     fun inferSide(
         n: ScreenNodeFilter.Node, role: ScreenRole, screenWidth: Int,
         screenLeft: Int = 0, chatEvidence: Boolean = false,
-    ): Triple<ScreenSide, Double, SideReason> {
-        if (role != ScreenRole.MESSAGE && role != ScreenRole.LABEL && role != ScreenRole.HEADING) {
-            return Triple(ScreenSide.UNKNOWN, 0.0, SideReason.NONE)
-        }
-        viewIdSide(n)?.let { return Triple(it, 0.90, SideReason.VIEW_ID) }
-        edgeSide(n, screenWidth, screenLeft)?.let { (side, conf) ->
-            return Triple(side, conf, if (role == ScreenRole.LABEL) SideReason.LABEL_EDGE else SideReason.BUBBLE_EDGE)
-        }
-        // 全幅の左寄り本文: チャット画面の証拠があるときだけ相手（弱い確信）。
-        // AIチャットの相手本文はこの形が典型で、従来は全部ここで落ちていた。
-        val g = geometry(n, screenWidth, screenLeft)
-        if (chatEvidence && role == ScreenRole.MESSAGE && g != null &&
-            g.leftRatio <= 0.12 && g.widthRatio >= 0.80
-        ) {
-            return Triple(ScreenSide.PARTNER, 0.55, SideReason.FULL_WIDTH_CHAT)
-        }
-        return Triple(ScreenSide.UNKNOWN, 0.0, SideReason.NONE)
-    }
+    ): Triple<ScreenSide, Double, SideReason> =
+        inferSideWithVotes(Cand(n, n.text, role, 0), emptyList(), emptyList(), screenWidth, screenLeft, chatEvidence)
 
     /**
      * 画面品質（2026-12-27、2026-12-28 拡張）。

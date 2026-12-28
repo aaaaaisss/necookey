@@ -580,7 +580,10 @@
     <string name="freeze_log_copied">フリーズ記録をコピーしました</string>
     <string name="freeze_log_cleared">フリーズ記録を消去しました</string>
     <string name="st_adaptive_key_shape_summary">普段のキーボードで、指のずれに判定範囲を合わせます</string>
-    <string name="st_adaptive_key_shape_calibration_intro_real">普段の「%1$s」を表示します。同じキーはまとめて確認します。青いキーを押し、方向はポップアップを見てください。全%2$d回です。</string>
+    <string name="st_adaptive_key_shape_calibration_intro_real">普段の「%1$s」を表示します。同じ操作を3回ずつ繰り返します。青いキーを押し、方向はポップアップを見てください。全%2$d回です。</string>
+    <string name="st_adaptive_key_shape_calibration_repeat">（%1$d/%2$d回目）</string>
+    <string name="st_adaptive_key_shape_calibration_retry_too_small">もう少し大きくフリックしてください。</string>
+    <string name="st_adaptive_key_shape_calibration_retry_second">もう一度: 指を離さず、2回目は%1$sへ %2$s</string>
     <string name="st_adaptive_key_shape_calibration_loading">普段のキーボードを読み込んでいます…</string>
     <string name="st_adaptive_key_shape_calibration_default_layout">標準キーボード</string>
     <string name="st_adaptive_key_shape_calibration_no_targets">このキーボードには文字を入力できるキーが見つかりませんでした。配置を確認してからもう一度開いてください。</string>

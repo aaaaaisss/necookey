@@ -1,8 +1,12 @@
 package com.kazumaproject.custom_keyboard.view
 
 import android.content.Context
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.PorterDuff
+import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
 import android.util.TypedValue
 import android.view.Gravity
@@ -13,6 +17,7 @@ import android.widget.ImageView
 import android.widget.TextView
 import androidx.appcompat.widget.AppCompatImageView
 import androidx.appcompat.widget.AppCompatTextView
+import androidx.core.graphics.ColorUtils
 import com.kazumaproject.core.domain.skin.KeyboardSkinId
 import com.kazumaproject.core.ui.skin.KeyboardSkinRegistry
 import com.kazumaproject.core.data.popup.PopupViewStyle
@@ -92,6 +97,9 @@ class CrossFlickPopupView(context: Context) : FrameLayout(context), KeyboardFont
         val backgroundShape = GradientDrawable()
 
         init {
+            // 見た目変形で文字を寄せたとき、セルの端で切れないようにする。
+            clipChildren = false
+            clipToPadding = false
             addView(textView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
             addView(imageView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
             background = backgroundShape
@@ -181,6 +189,8 @@ class CrossFlickPopupView(context: Context) : FrameLayout(context), KeyboardFont
     }
 
     private val cells = mutableMapOf<FlickDirection, CellView>()
+    /** 見た目変形時のセル塗り色（タイル描画用）。 */
+    private val morphFillColors = mutableMapOf<FlickDirection, Int>()
     private var colorTheme: FlickPopupColorTheme? = null
     private var highlightedDirection: FlickDirection? = null
     private var popupTextSizeSp: Float = 18f
@@ -270,7 +280,12 @@ class CrossFlickPopupView(context: Context) : FrameLayout(context), KeyboardFont
 
         gridPositions.forEach { (direction, pos) ->
             val action = map[direction]
-            val margin = (1 * context.resources.displayMetrics.density).toInt()
+            // 見た目変形時は隙間なくタイルするのでマージンを付けない。
+            val margin = if (AdaptiveKeyShape.visualMorph) {
+                0
+            } else {
+                (1 * context.resources.displayMetrics.density).toInt()
+            }
 
             val params = GridLayout.LayoutParams(
                 GridLayout.spec(pos.first),
@@ -329,13 +344,18 @@ class CrossFlickPopupView(context: Context) : FrameLayout(context), KeyboardFont
             applyMorphTransform(dir, cell)
             KeyboardSkinRegistry.find(skinId)?.let { skin ->
                 val selected = dir == highlightedDirection
-                cell.background = skin.popupDrawable(resources, com.kazumaproject.core.ui.skin.PopupDirection.CENTER, selected)
+                morphFillColors[dir] =
+                    if (selected) skin.palette.selection else skin.palette.key
+                cell.background = if (AdaptiveKeyShape.visualMorph) {
+                    null
+                } else {
+                    skin.popupDrawable(resources, com.kazumaproject.core.ui.skin.PopupDirection.CENTER, selected)
+                }
                 val color = if (selected) skin.palette.selectionText else skin.palette.text
                 cell.textView.setTextColor(color)
                 cell.imageView.setColorFilter(color, PorterDuff.Mode.SRC_IN)
                 return@forEach
             }
-            cell.background = cell.backgroundShape
             if (theme != null) {
                 cell.applyColors(
                     theme,
@@ -343,6 +363,12 @@ class CrossFlickPopupView(context: Context) : FrameLayout(context), KeyboardFont
                     popupBackgroundColor,
                     popupTextColor
                 )
+                morphFillColors[dir] = popupBackgroundColor
+                    ?: if (dir == highlightedDirection) {
+                        theme.segmentHighlightGradientStartColor
+                    } else {
+                        theme.centerGradientStartColor
+                    }
             } else {
                 cell.applyFallbackColors(
                     context,
@@ -350,37 +376,133 @@ class CrossFlickPopupView(context: Context) : FrameLayout(context), KeyboardFont
                     popupBackgroundColor,
                     popupTextColor
                 )
+                morphFillColors[dir] = popupBackgroundColor ?: run {
+                    val typedValue = TypedValue()
+                    val attr = if (dir == highlightedDirection) {
+                        materialR.attr.colorSecondaryContainer
+                    } else {
+                        materialR.attr.colorSurfaceContainer
+                    }
+                    context.theme.resolveAttribute(attr, typedValue, true)
+                    context.getColor(typedValue.resourceId)
+                }
             }
+            // 見た目変形時は背面のタイル描画が塗るので、セル背景は消す。
+            cell.background = if (AdaptiveKeyShape.visualMorph) null else cell.backgroundShape
         }
+        invalidate()
+    }
+
+    private fun cardinalOf(dir: FlickDirection): AdaptiveKeyShape.Cardinal = when (dir) {
+        FlickDirection.TAP -> AdaptiveKeyShape.Cardinal.TAP
+        FlickDirection.UP -> AdaptiveKeyShape.Cardinal.TOP
+        FlickDirection.DOWN -> AdaptiveKeyShape.Cardinal.BOTTOM
+        FlickDirection.UP_LEFT_FAR, FlickDirection.UP_LEFT ->
+            AdaptiveKeyShape.Cardinal.LEFT
+        FlickDirection.UP_RIGHT_FAR, FlickDirection.UP_RIGHT ->
+            AdaptiveKeyShape.Cardinal.RIGHT
+        else -> AdaptiveKeyShape.Cardinal.TAP
     }
 
     /**
-     * 見た目の形変形（既定オフ）: 学習した方向中心へセルを寄せて少し傾ける。
-     * キー・2段階ポップアップと同じ方向オフセットを使うので、
-     * 見た目とフリック判定が一緒に寄っていく。
+     * 見た目の形変形（既定オフ）: セル自体は動かさず（動かすと隙間・重なりが出る）、
+     * 文字だけを学習した方向中心へ寄せる。セルの形は [dispatchDraw] の
+     * タイル描画が同じ方向オフセットで切り分ける。
      */
     private fun applyMorphTransform(dir: FlickDirection, cell: CellView) {
+        cell.translationX = 0f
+        cell.translationY = 0f
+        cell.rotation = 0f
         if (!AdaptiveKeyShape.visualMorph) {
-            cell.translationX = 0f
-            cell.translationY = 0f
-            cell.rotation = 0f
+            cell.textView.translationX = 0f
+            cell.textView.translationY = 0f
+            cell.imageView.translationX = 0f
+            cell.imageView.translationY = 0f
             return
         }
-        val cardinal = when (dir) {
-            FlickDirection.TAP -> AdaptiveKeyShape.Cardinal.TAP
-            FlickDirection.UP -> AdaptiveKeyShape.Cardinal.TOP
-            FlickDirection.DOWN -> AdaptiveKeyShape.Cardinal.BOTTOM
-            FlickDirection.UP_LEFT_FAR, FlickDirection.UP_LEFT ->
-                AdaptiveKeyShape.Cardinal.LEFT
-            FlickDirection.UP_RIGHT_FAR, FlickDirection.UP_RIGHT ->
-                AdaptiveKeyShape.Cardinal.RIGHT
-            else -> AdaptiveKeyShape.Cardinal.TAP
-        }
-        val shift = AdaptiveKeyShape.popupDirectionShift(cardinal)
+        val shift = AdaptiveKeyShape.popupDirectionShift(cardinalOf(dir))
         val w = (cell.layoutParams?.width ?: cell.width).toFloat()
         val h = (cell.layoutParams?.height ?: cell.height).toFloat()
-        cell.translationX = (shift.x * w).toFloat()
-        cell.translationY = (shift.y * h).toFloat()
-        cell.rotation = (AdaptiveKeyShape.directionOffsetDeg(cardinal) * 0.6).toFloat()
+        cell.textView.translationX = (shift.x * w).toFloat()
+        cell.textView.translationY = (shift.y * h).toFloat()
+        cell.imageView.translationX = (shift.x * w).toFloat()
+        cell.imageView.translationY = (shift.y * h).toFloat()
+    }
+
+    /**
+     * 見た目変形時のセル形: 学習した方向中心へ寄せた中心から power diagram で
+     * 隙間なく切り分けて背面に塗る（キー・2段階ポップアップと同じ考え方）。
+     * 外形だけ角丸に切り取り、境界は細い区切り線だけにする。
+     */
+    override fun dispatchDraw(canvas: Canvas) {
+        if (AdaptiveKeyShape.visualMorph && cells.isNotEmpty() &&
+            width > 0 && height > 0
+        ) {
+            drawMorphTiles(canvas)
+        }
+        super.dispatchDraw(canvas)
+    }
+
+    private fun drawMorphTiles(canvas: Canvas) {
+        val density = resources.displayMetrics.density
+        val candidates = cells.mapNotNull { (dir, cell) ->
+            if (cell.width <= 0 || cell.height <= 0) return@mapNotNull null
+            val left = gridLayout.left + cell.left
+            val top = gridLayout.top + cell.top
+            val shift = AdaptiveKeyShape.popupDirectionShift(cardinalOf(dir))
+            dir to AdaptiveKeyShape.KeyCandidate(
+                keyId = dir.name,
+                centerX = left + cell.width / 2.0 + shift.x * cell.width,
+                centerY = top + cell.height / 2.0 + shift.y * cell.height,
+                width = cell.width.toDouble(),
+                height = cell.height.toDouble(),
+            )
+        }
+        if (candidates.isEmpty()) return
+        val all = candidates.map { it.second }
+        val bounds = doubleArrayOf(0.0, 0.0, width.toDouble(), height.toDouble())
+        fun polygonPath(polygon: List<AdaptiveKeyShape.Pt>): Path {
+            val path = Path()
+            path.moveTo(polygon[0].x.toFloat(), polygon[0].y.toFloat())
+            for (i in 1 until polygon.size) {
+                path.lineTo(polygon[i].x.toFloat(), polygon[i].y.toFloat())
+            }
+            path.close()
+            return path
+        }
+        val polygons = candidates.mapNotNull { (dir, self) ->
+            val polygon = AdaptiveKeyShape.visualCellPolygon(
+                self, all, bounds, applyShape = false,
+            )
+            if (polygon.size < 3) null else dir to polygon
+        }
+        canvas.save()
+        val outline = Path().apply {
+            addRoundRect(
+                RectF(0f, 0f, width.toFloat(), height.toFloat()),
+                14f * density, 14f * density, Path.Direction.CW,
+            )
+        }
+        canvas.clipPath(outline)
+        val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+        for ((dir, polygon) in polygons) {
+            fill.color = morphFillColors[dir] ?: Color.GRAY
+            canvas.drawPath(polygonPath(polygon), fill)
+        }
+        val separator = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = density.coerceAtLeast(1f)
+            color = ColorUtils.setAlphaComponent(
+                popupTextColor ?: colorTheme?.textColor ?: Color.BLACK, 0x33,
+            )
+        }
+        for ((_, polygon) in polygons) {
+            canvas.drawPath(polygonPath(polygon), separator)
+        }
+        canvas.restore()
+        separator.color = ColorUtils.setAlphaComponent(
+            popupTextColor ?: colorTheme?.textColor ?: Color.BLACK, 0x55,
+        )
+        canvas.drawPath(outline, separator)
     }
 }

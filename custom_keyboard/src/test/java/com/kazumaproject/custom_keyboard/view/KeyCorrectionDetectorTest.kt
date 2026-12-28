@@ -14,6 +14,7 @@ class KeyCorrectionDetectorTest {
         AdaptiveKeyShape.reset()
         AdaptiveKeyShape.mode = AdaptiveKeyShape.Mode.OFF
         AdaptiveKeyShape.onlineLearning = false
+        AdaptiveKeyShape.visualMorph = false
     }
 
     private fun kana(
@@ -129,10 +130,16 @@ class KeyCorrectionDetectorTest {
         assertTrue(AdaptiveKeyShape.summary().contains("corrections_detected=1"))
 
         AdaptiveKeyShape.onlineLearning = true
-        repeat(10) { AdaptiveKeyShape.learnFromCorrection(teacher) }
+        // 弱い教師: 誤教師が数件混ざっても中心は大きく動かない
+        repeat(3) { AdaptiveKeyShape.learnFromCorrection(teacher) }
+        AdaptiveKeyShape.applyPending()
+        val dx3 = AdaptiveKeyShape.shapeOf("か").centerDx
+        assertTrue(dx3 < 0.0 && dx3 >= -0.06)
+        // 本物の教師が積み重なれば効く（ただし上限内）
+        repeat(17) { AdaptiveKeyShape.learnFromCorrection(teacher) }
         AdaptiveKeyShape.applyPending()
         val dx = AdaptiveKeyShape.shapeOf("か").centerDx
-        assertTrue(dx < -0.1 && dx >= -0.35)
+        assertTrue(dx < -0.1 && dx >= -0.2)
     }
 
     @Test
@@ -148,6 +155,89 @@ class KeyCorrectionDetectorTest {
         assertEquals("か", teacher!!.intendedKeyId)
         assertEquals(-0.6, teacher.dxNorm, 1e-9)
         assertEquals(1, KeyCorrectionDetector.stats.accepted)
+    }
+
+    @Test
+    fun projectionThresholdIsNotBypassedByDistanceOr() {
+        // 投影0.10（中心寄り）でも打ち直し先中心から0.90以内なので、
+        // 旧OR条件では教師化していた。投影だけで判定する今は棄却される。
+        val weak = KeyCorrectionDetector()
+        weak.onGesture(kana("あ", 0.0, touchDx = 0.10, upTimeMs = 0))
+        weak.onGesture(delete(500))
+        assertNull(weak.onGesture(kana("か", 1.0, upTimeMs = 900)))
+
+        val strong = KeyCorrectionDetector()
+        strong.onGesture(kana("あ", 0.0, touchDx = 0.45, upTimeMs = 0))
+        strong.onGesture(delete(500))
+        val teacher = strong.onGesture(kana("か", 1.0, upTimeMs = 900))
+        assertNotNull(teacher)
+        // 弱い教師の重み範囲に留まり、境界に近いほど重い
+        assertTrue(teacher!!.weight in 0.3..0.6)
+        assertTrue(teacher.weight > 0.5)
+    }
+
+    @Test
+    fun deletedCharDoesNotFabricateTeacherViaStalePrev() {
+        // 本物の修正（あ→か）の直後に か とその前の文字を消して か を打つ。
+        // 削除済みの あ が prevKana に残っていると教師が捏造される。
+        val d = KeyCorrectionDetector()
+        d.onGesture(kana("あ", 0.0, touchDx = 0.4, upTimeMs = 0))
+        d.onGesture(delete(400))
+        assertNotNull(d.onGesture(kana("か", 1.0, upTimeMs = 800)))
+        d.onGesture(delete(1_200))
+        d.onGesture(delete(1_500))
+        assertNull(d.onGesture(kana("か", 1.0, upTimeMs = 1_900)))
+    }
+
+    @Test
+    fun survivingPrevCharStillWorksForTwoCharNotice() {
+        // あ・さ と打って さ だけ消して か（棄却）→ か と あ を消して か。
+        // 前文字 あ は実際に残っていたので、2文字目で気づく型として教師になる。
+        val d = KeyCorrectionDetector()
+        d.onGesture(kana("あ", 0.0, touchDx = 0.4, upTimeMs = 0))
+        d.onGesture(kana("さ", 2.0, upTimeMs = 300))
+        d.onGesture(delete(600))
+        assertNull(d.onGesture(kana("か", 1.0, upTimeMs = 900)))
+        d.onGesture(delete(1_200))
+        d.onGesture(delete(1_500))
+        val teacher = d.onGesture(kana("か", 1.0, upTimeMs = 1_900))
+        assertNotNull(teacher)
+        assertEquals(-0.6, teacher!!.dxNorm, 1e-9)
+    }
+
+    @Test
+    fun neighborRetypeWithDifferentDirectionIsNotTeacher() {
+        // 上フリック→消して隣キータップは言い換えが濃厚なので教師にしない
+        val mismatch = KeyCorrectionDetector()
+        mismatch.onGesture(
+            kana("あ", 0.0, touchDx = 0.4, flickDy = -0.6, upTimeMs = 0)
+        )
+        mismatch.onGesture(delete(500))
+        assertNull(mismatch.onGesture(kana("か", 1.0, upTimeMs = 900)))
+        assertEquals(
+            1, KeyCorrectionDetector.stats.rejectedNeighborDirectionMismatch,
+        )
+
+        // 方向まで一致する隣キー打ち直しは教師になる
+        val match = KeyCorrectionDetector()
+        match.onGesture(
+            kana("あ", 0.0, touchDx = 0.4, flickDy = -0.6, upTimeMs = 0)
+        )
+        match.onGesture(delete(500))
+        assertNotNull(
+            match.onGesture(kana("か", 1.0, flickDy = -0.6, upTimeMs = 900))
+        )
+    }
+
+    @Test
+    fun interveningOperationClearsCandidate() {
+        // 候補バー確定などが挟まったら、以後の打ち直しは教師にしない
+        val d = KeyCorrectionDetector()
+        d.onGesture(kana("あ", 0.0, touchDx = 0.4, upTimeMs = 0))
+        d.onGesture(delete(500))
+        d.onInterveningOperation()
+        assertNull(d.onGesture(kana("か", 1.0, upTimeMs = 900)))
+        assertEquals(1, KeyCorrectionDetector.stats.rejectedIntervening)
     }
 
     @Test

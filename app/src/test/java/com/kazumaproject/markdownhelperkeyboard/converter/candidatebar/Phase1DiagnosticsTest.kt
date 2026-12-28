@@ -124,4 +124,38 @@ class Phase1DiagnosticsTest {
             Phase1Diagnostics.reset()
         }
     }
+
+    @Test
+    fun teacherImplicitRoutesAndReadingGuard() {
+        Phase1Diagnostics.enabled = true
+        Phase1Diagnostics.reset()
+        try {
+            fun decision() = S9Discriminator.ShadowDecision(
+                0, 2, "古典", "AI", 0.9, false,
+                ProtectedSegments.Decision.AUTO_ADOPT, margin = 800.0,
+            )
+            // 未確定のまま送信（external_end）: 印をまたぐ区間の表記を繋いで照合する。
+            Phase1Diagnostics.beginTeacher("よみ", listOf(decision()), setOf(0 to 2))
+            Phase1Diagnostics.resolveTeacherOnCommit(
+                listOf(Triple(0, 1, "A"), Triple(1, 2, "I")),
+                reading = "よみ", implicitRoute = "external_end",
+            )
+            // 別の読みの確定では前文を数えず abandoned にする。
+            Phase1Diagnostics.beginTeacher("よみ2", listOf(decision()), setOf(0 to 2))
+            Phase1Diagnostics.resolveTeacherOnCommit(
+                listOf(Triple(0, 2, "AI")), reading = "べつのよみ", implicitRoute = "enter",
+            )
+            // かな確定も読みが違うものは other にしない。
+            Phase1Diagnostics.beginTeacher("よみ3", listOf(decision()), setOf(0 to 2))
+            Phase1Diagnostics.resolveTeacherOther(reading = "べつのよみ")
+            val s = Phase1Diagnostics.summary()
+            assertTrue(s.contains("teacher_all: n=3 accepted=1"))
+            assertTrue(s.contains("other=0 abandoned=2"))
+            assertTrue(s.contains("teacher_implicit: external_end=1"))
+            assertTrue(!s.contains("teacher_implicit: enter"))
+        } finally {
+            Phase1Diagnostics.enabled = false
+            Phase1Diagnostics.reset()
+        }
+    }
 }

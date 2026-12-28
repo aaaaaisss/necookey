@@ -32,6 +32,9 @@ class KeyShapeCalibration(
         val normalizedHeight: Double = 0.2,
         val keyTypeName: String = "NORMAL",
         val legacyKeyId: String? = null,
+        /** 同じ操作の繰り返しの何回目か（0始まり）と総回数。 */
+        val repeatIndex: Int = 0,
+        val repeatCount: Int = 1,
     ) {
         val isTwoStep: Boolean get() = secondDirection != null
     }
@@ -130,10 +133,15 @@ class KeyShapeCalibration(
          * 選ぶキーは学習のために散らばらせるが、提示順はバラバラにしない。
          * 左上から右下へキーごとにまとめ、同じキーでは
          * タップ→1段階→2段階の順に確認する。
+         *
+         * 1つの操作は続けて[repetitions]回（既定3回）打ってもらう。
+         * 1回だけでは中心のずれもばらつきも測れず、縮小推定でほぼ消えてしまう。
+         * 基本の操作は最大12種類（タップ6・1段階3・2段階3、足りない分は他で補う）。
          */
         fun promptsFor(
             targets: List<CalibrationTarget>,
-            maxPrompts: Int = 32,
+            maxPrompts: Int = 36,
+            repetitions: Int = 3,
         ): List<Prompt> {
             val eligible = targets.filter { it.hasOutput }
             if (eligible.isEmpty()) return emptyList()
@@ -173,7 +181,7 @@ class KeyShapeCalibration(
                     .map { (dir, output) -> FlickChoice(target, dir, output) }
             }
             val flicks = diverseChoices(
-                flickChoices, 10,
+                flickChoices, 8,
                 targetOf = { it.target }, directionOf = { it.direction },
             ).map { prompt(it.target, it.output, it.direction) }
 
@@ -195,18 +203,136 @@ class KeyShapeCalibration(
                     }
             }
             val twoSteps = diverseChoices(
-                twoStepChoices, 10,
+                twoStepChoices, 8,
                 targetOf = { it.target }, directionOf = { it.first },
             ).map { prompt(it.target, it.output, it.first, it.second) }
 
-            var result = taps + flicks + twoSteps
-            // フリック割り当てが少ないレイアウトではタップをもう一周して材料を確保する。
-            if (result.size < 16) {
-                val extra = representative(eligible.filter { it.tapOutput.isNotBlank() }, 12)
-                    .map { prompt(it, it.tapOutput, AdaptiveKeyShape.Cardinal.TAP) }
-                result = result + extra
+            // 基本12種類: タップ6・1段階3・2段階3。割り当てが無い種類は
+            // 残りの候補で補い、全体の回数は繰り返しで確保する。
+            val base = mutableListOf<Prompt>()
+            base += taps.take(6)
+            base += flicks.take(3)
+            base += twoSteps.take(3)
+            val rest = taps.drop(6) + flicks.drop(3) + twoSteps.drop(3)
+            for (candidate in rest) {
+                if (base.size >= 12) break
+                if (candidate !in base) base += candidate
             }
-            return sortForDisplay(result).take(maxPrompts.coerceAtLeast(1))
+            if (base.isEmpty()) return emptyList()
+            // キーが少ないレイアウトでは繰り返しを増やして材料（12サンプル以上）を確保する。
+            var reps = repetitions.coerceAtLeast(1)
+            while (base.size * reps < 24 && reps < 6) reps++
+            val sorted = sortForDisplay(base)
+            return sorted.flatMap { prompt ->
+                (0 until reps).map { repeat ->
+                    prompt.copy(repeatIndex = repeat, repeatCount = reps)
+                }
+            }.take(maxPrompts.coerceAtLeast(1))
+        }
+
+        /** 合否の理由。フィードバック文の出し分けに使う。 */
+        enum class GestureReject {
+            NONE, TOO_SMALL, WRONG_DIRECTION, FIRST_DIRECTION, SECOND_DIRECTION, TAP_MOVED,
+        }
+
+        data class GestureVerdict(
+            val accepted: Boolean,
+            val reject: GestureReject,
+            val flickDxNorm: Double = 0.0,
+            val flickDyNorm: Double = 0.0,
+            val secondDxNorm: Double = 0.0,
+            val secondDyNorm: Double = 0.0,
+        )
+
+        /**
+         * 提示に対する実際の指の経路の合否。
+         *
+         * [points] は押した点を原点、キー寸法で正規化した経路（DOWN→MOVE…→UP）。
+         * 本番判定（主軸4方向、境界は45°）より狭くしないこと。以前は8方向の
+         * 最近傍で判定していたため、右フリックは±17.5°しか通らず、
+         * 「やってるのに怒られて何回もやる」状態だった。
+         * ここでは提示方向との角度差（主軸42°・斜め35°まで）と移動量だけを見る。
+         * 2段階は1段目方向への射影が最大の8割に達した最早点を曲がり角とする
+         * （MOVEの間隔が粗くても、曲がった後の移動を2段目として拾える）。
+         */
+        fun analyzeGesture(prompt: Prompt, points: List<AdaptiveKeyShape.Pt>): GestureVerdict {
+            if (points.isEmpty()) {
+                return GestureVerdict(false, GestureReject.TOO_SMALL)
+            }
+            val end = points.last()
+            fun angleDiffDeg(dx: Double, dy: Double, dir: AdaptiveKeyShape.Cardinal): Double {
+                val angle = Math.toDegrees(kotlin.math.atan2(dy, dx))
+                var diff = angle - AdaptiveKeyShape.baseAngleDeg(dir)
+                while (diff > 180) diff -= 360
+                while (diff < -180) diff += 360
+                return kotlin.math.abs(diff)
+            }
+            fun tolerance(dir: AdaptiveKeyShape.Cardinal): Double =
+                if (dir in AdaptiveKeyShape.CARDINAL_DIRECTIONS) 42.0 else 35.0
+            fun checkLeg(
+                dx: Double, dy: Double, dir: AdaptiveKeyShape.Cardinal, minLength: Double,
+            ): GestureReject = when {
+                hypot(dx, dy) < minLength -> GestureReject.TOO_SMALL
+                angleDiffDeg(dx, dy, dir) > tolerance(dir) -> GestureReject.WRONG_DIRECTION
+                else -> GestureReject.NONE
+            }
+
+            if (prompt.direction == AdaptiveKeyShape.Cardinal.TAP) {
+                val maxMove = points.maxOf { hypot(it.x, it.y) }
+                return if (hypot(end.x, end.y) < 0.4 && maxMove < 0.65) {
+                    GestureVerdict(true, GestureReject.NONE)
+                } else {
+                    GestureVerdict(false, GestureReject.TAP_MOVED)
+                }
+            }
+            val second = prompt.secondDirection
+            if (second == null) {
+                val reject = checkLeg(end.x, end.y, prompt.direction, 0.18)
+                return GestureVerdict(
+                    reject == GestureReject.NONE, reject, end.x, end.y,
+                )
+            }
+            val firstAngle = Math.toRadians(AdaptiveKeyShape.baseAngleDeg(prompt.direction))
+            val ux = kotlin.math.cos(firstAngle)
+            val uy = kotlin.math.sin(firstAngle)
+            val projections = points.map { it.x * ux + it.y * uy }
+            val maxProjection = projections.max()
+            val cornerIndex = projections.indexOfFirst { it >= maxProjection * 0.8 }
+                .takeIf { it >= 0 } ?: points.lastIndex
+            val corner = points[cornerIndex]
+            // 1段目方向へほとんど進んでいない場合、曲がり角は原点になり
+            // 「小さすぎ」になってしまう。大きく別方向へ動いたなら方向違い。
+            val firstReject = if (maxProjection < 0.18 &&
+                hypot(end.x, end.y) >= 0.18 &&
+                angleDiffDeg(end.x, end.y, prompt.direction) > tolerance(prompt.direction)
+            ) {
+                GestureReject.WRONG_DIRECTION
+            } else {
+                checkLeg(corner.x, corner.y, prompt.direction, 0.18)
+            }
+            if (firstReject != GestureReject.NONE) {
+                return GestureVerdict(
+                    false,
+                    if (firstReject == GestureReject.TOO_SMALL) {
+                        GestureReject.TOO_SMALL
+                    } else {
+                        GestureReject.FIRST_DIRECTION
+                    },
+                    corner.x, corner.y, end.x - corner.x, end.y - corner.y,
+                )
+            }
+            val secondDx = end.x - corner.x
+            val secondDy = end.y - corner.y
+            val secondReject = checkLeg(secondDx, secondDy, second, 0.15)
+            return GestureVerdict(
+                secondReject == GestureReject.NONE,
+                when (secondReject) {
+                    GestureReject.NONE -> GestureReject.NONE
+                    GestureReject.TOO_SMALL -> GestureReject.TOO_SMALL
+                    else -> GestureReject.SECOND_DIRECTION
+                },
+                corner.x, corner.y, secondDx, secondDy,
+            )
         }
 
         /**

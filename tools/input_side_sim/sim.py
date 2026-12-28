@@ -67,6 +67,7 @@ class DetectorCfg:
     dir_diff_range: tuple = (20.0, 70.0)     # 同キー方向違いの証拠
     tap_dist_range: tuple = (0.6, 1.8)       # FLICK_THRESHOLD 倍率
     fix_stale_prev: bool = False             # 削除済み文字を prevKana に残さない
+    prev_preserve: bool = False              # 1回削除では実際に残る前文字を保持(実装版)
     candidate_reset: bool = False            # 候補バー操作を介入として渡す(要呼出側変更)
     require_retype_centered: float | None = None  # 打ち直しタッチの中心距離上限
     strict_projection: bool = False   # OR条件(打ち直し先中心から1.0以内)を外す
@@ -113,7 +114,11 @@ class Detector:
             else:
                 teacher = None
             # 原文: prevKana = pending（削除済みの元文字が残る）
-            if cfg.fix_stale_prev and deleted_at is not None:
+            if cfg.prev_preserve and self.second_deleted_at is not None:
+                self.prev = None          # 2回削除: 両方消えた
+            elif cfg.prev_preserve and deleted_at is not None:
+                pass                      # 1回削除: 元の prev が実際に残る
+            elif cfg.fix_stale_prev and deleted_at is not None:
                 self.prev = None
             else:
                 self.prev = pending
@@ -355,6 +360,18 @@ def part_a():
             strict_projection=True, boundary_proj_min=0.28,
             neighbor_same_direction=True,
             dir_diff_range=(30.0, 62.0), tap_dist_range=(0.72, 1.45)),
+        # 2026-12-29 実装版 (KeyCorrectionDetector.kt): safe_v2 + prev保持。
+        # candidate_reset は onInterveningOperation() 配線が前提(呼出側未配線)。
+        "implemented": DetectorCfg(
+            prev_preserve=True, candidate_reset=True,
+            strict_projection=True, boundary_proj_min=0.28,
+            neighbor_same_direction=True,
+            dir_diff_range=(30.0, 62.0), tap_dist_range=(0.72, 1.45)),
+        "implemented_no_caller": DetectorCfg(
+            prev_preserve=True, candidate_reset=False,
+            strict_projection=True, boundary_proj_min=0.28,
+            neighbor_same_direction=True,
+            dir_diff_range=(30.0, 62.0), tap_dist_range=(0.72, 1.45)),
     }
     print("=" * 78)
     print(f"Part A: 修正検出 (n={n}/scenario, seed={SEED})")
@@ -393,6 +410,11 @@ def part_a():
     center = 0.0
     for k in range(1, 8):
         center = max(-0.2, center * 0.85 + (-0.62) * 0.15)
+        print(f"  k={k}: centerDx={center:+.3f} (キー寸法比)")
+    print("弱い教師(実装版): alpha=0.15*weight0.4=0.06, 目標±0.30丸め, pull0.995")
+    center = 0.0
+    for k in range(1, 8):
+        center = max(-0.2, (center * 0.94 + (-0.30) * 0.06) * 0.995)
         print(f"  k={k}: centerDx={center:+.3f} (キー寸法比)")
     return results
 
@@ -716,6 +738,62 @@ def part_b_visual():
             off = clamp(off * 0.97 + target * 0.03, 0.22)
         print(f"  追随率={follow:.1f}: 200回更新後のoffset={off:+.3f} "
               f"(真のバイアス0.15)")
+    print("実装版の減衰 (alpha x0.25=0.0075, prior pull 0.99, 2000回更新):")
+    for follow in (0.0, 0.5, 0.8, 1.0):
+        off = 0.0
+        for _ in range(2000):
+            target = follow * off + 0.15
+            off = clamp((off * (1 - 0.0075) + target * 0.0075) * 0.99, 0.22)
+        print(f"  追随率={follow:.1f}: 平衡offset={off:+.3f} (真のバイアス0.15)")
+
+
+def part_c_direction_residual():
+    """方向3階層: 旧合算 vs 残差学習(実装版)。各階層EMA重み stage0.35w/type0.5w/key1.0w,
+    cap 6/8/12、総量上限12、|diff|>30棄却。diffはクランプしない
+    (先に丸めるとEMA到達点が0側へ偏る)。"""
+    print("=" * 78)
+    print("Part C: 方向階層 旧合算 vs 残差学習 (sd=14°, 200軌跡平均±sd)")
+
+    def run(true_diffs, w, n, residual, trials=200):
+        finals = []
+        for t in range(trials):
+            rng = random.Random(1000 + t)
+            stage = typ = 0.0
+            keys = [0.0] * len(true_diffs)
+            for i in range(n):
+                k = i % len(true_diffs)
+                diff = true_diffs[k] + rng.gauss(0, 14)
+                if abs(diff) > 30:
+                    continue
+                if residual:
+                    stage = clamp(stage * (1 - w * 0.35)
+                                  + (diff - typ - keys[k]) * w * 0.35, 6)
+                    typ = clamp(typ * (1 - w * 0.5)
+                                + (diff - stage - keys[k]) * w * 0.5, 8)
+                    keys[k] = clamp(keys[k] * (1 - w)
+                                    + (diff - stage - typ) * w, 12)
+                else:
+                    stage = clamp(stage * (1 - w * 0.35) + diff * w * 0.35, 6)
+                    typ = clamp(typ * (1 - w * 0.5) + diff * w * 0.5, 8)
+                    keys[k] = clamp(keys[k] * (1 - w) + diff * w, 12)
+            finals.append([clamp(stage + typ + keys[k], 12)
+                           for k in range(len(true_diffs))])
+        out = []
+        for k in range(len(true_diffs)):
+            m = sum(f[k] for f in finals) / trials
+            sd = math.sqrt(sum((f[k] - m) ** 2 for f in finals) / trials)
+            out.append(f"key{k}:{m:+.2f}±{sd:.2f}")
+        return " ".join(out)
+
+    for label, diffs, w, n in (
+            ("共通6° キャリブw0.35 n40", [6], 0.35, 40),
+            ("共通6° 日常w0.03 n200", [6], 0.03, 200),
+            ("共通18° キャリブ n40", [18], 0.35, 40),
+            ("キー別 A10/B0 キャリブ n80", [10, 0], 0.35, 80),
+            ("キー別 A10/B-6 日常 n400", [10, -6], 0.03, 400),
+            ("共通0°(ノイズのみ) キャリブ n40", [0], 0.35, 40)):
+        print(f"  {label:32s} 旧合算 {run(diffs, w, n, False)}")
+        print(f"  {'':32s} 残差   {run(diffs, w, n, True)}")
 
 
 if __name__ == "__main__":
@@ -724,3 +802,4 @@ if __name__ == "__main__":
     part_b_stream()
     part_b_direction()
     part_b_visual()
+    part_c_direction_residual()

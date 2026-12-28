@@ -24,7 +24,8 @@ import kotlin.math.sin
  * - STEALTH: 判定だけ適応させる。見た目は不変。
  *
  * 学習: キャリブレーション（強い教師）＋日常入力の継続学習。
- * 通常確定は自己確認ループになるため弱く（EMA 小）、補正（打ち直し）は強く。
+ * 通常確定は自己確認ループになるため弱く（EMA 小）、補正（打ち直し）も
+ * 言い換えと完全には区別できないため弱い教師として小さく扱う。
  * prior pull とクランプで暴走を防ぎ、反映はセッション境界（applyPending）のみ。
  * 文字列・順序・時刻は保存しない。保存するのはキー別パラメータだけ。
  */
@@ -146,6 +147,16 @@ object AdaptiveKeyShape {
      * 到達可能性が保たれる。旧プロファイルの過大な値も判定時にここで止まる。
      */
     private const val MAX_DIR_OFFSET_TOTAL_DEG = 12.0
+    /**
+     * 見た目変形ON時の日常学習の減衰。変形した見た目中心をユーザーが狙うと
+     * タッチ平均が見た目を追い、学習がそれを追う閉ループで中心が上限まで
+     * 漂いうる（合成: 追随率0.5以上で上限0.22に張り付く）。学習率を1/4にし
+     * prior pull を強めると、追随率1でも平衡点が真バイアスの近傍に留まる。
+     * 代償として変形ON中の適応は遅く・控えめになる（安全側）。
+     */
+    private const val VISUAL_MORPH_LEARNING_DAMP = 0.25
+    private const val VISUAL_MORPH_PRIOR_PULL = 0.99
+    private const val PRIOR_PULL = 0.995
     /** 実効中心ずれの上限（キー寸法比）。キー中心そのものが隣キーに奪われない範囲。 */
     private const val MAX_CENTER_OFFSET = 0.22
     private const val MIN_SIZE_WEIGHT = 0.85
@@ -611,7 +622,16 @@ object AdaptiveKeyShape {
         )
     }
 
-    /** 方向オフセットを全体・種別・個別の階層で更新する（lock 保持前提）。 */
+    /**
+     * 方向オフセットを全体・種別・個別の階層で更新する（lock 保持前提）。
+     *
+     * 残差学習: 各階層は「diff 全体」ではなく「他階層で説明できない残り」を学ぶ。
+     * 旧方式は3階層がそれぞれ diff へ寄るため合算が過補正し、真のずれ6°でも
+     * 総量が9–11°に達して総量上限12°だけが砦になっていた。残差化すると
+     * 合算は diff へ収束し、上限は異常値の最後の歯止めに戻る。
+     * diff 自体はクランプしない（ノイズの大きい diff を先に丸めると
+     * EMA の到達点が0側へ偏って過小補正になる。合成で確認済み）。
+     */
     private fun learnDirectionOffsetLocked(
         keyId: String, dir: Cardinal, stage: FlickStage,
         flickDxNorm: Double, flickDyNorm: Double, weight: Double,
@@ -628,11 +648,6 @@ object AdaptiveKeyShape {
             guardRejectedAngle++
             return
         }
-        fun update(map: HashMap<String, Double>, key: String, w: Double, cap: Double) {
-            val prev = map[key] ?: 0.0
-            map[key] = (prev * (1 - w) + diff * w).coerceIn(-cap, cap)
-        }
-        // 階層ごとの上限も小さくし、合計は判定時の総量上限でさらに止める。
         // 反映は pending 経由（セッション境界）で、打鍵中の自己強化を断つ。
         val pendingStage = pendingStageDirOffsetDeg
             ?: HashMap(stageDirOffsetDeg).also { pendingStageDirOffsetDeg = it }
@@ -640,11 +655,47 @@ object AdaptiveKeyShape {
             ?: HashMap(typeDirOffsetDeg).also { pendingTypeDirOffsetDeg = it }
         val pendingKey = pendingKeyDirOffsetDeg
             ?: HashMap(keyDirOffsetDeg).also { pendingKeyDirOffsetDeg = it }
-        update(pendingStage, "${stage.name}|${dir.name}", weight * 0.35, cap = 6.0)
-        if (!keyTypeName.isNullOrBlank()) {
-            update(pendingType, "$keyTypeName|${stage.name}|${dir.name}", weight * 0.5, cap = 8.0)
+        val stageKey = "${stage.name}|${dir.name}"
+        val typeKey = keyTypeName?.takeIf { it.isNotBlank() }
+            ?.let { "$it|${stage.name}|${dir.name}" }
+        val keyKey = "$keyId|${stage.name}|${dir.name}"
+        // 2段目が未学習の間、判定は1段目の値をフォールバックで使う。
+        // 2段目を初めて学ぶときは1段目の現在値で種付けしてから残差を学び、
+        // 「フォールバック分＋新規学習分」の二重計上による跳ねを防ぐ。
+        if (stage == FlickStage.SECOND) {
+            fun seed(map: HashMap<String, Double>, secondKey: String, firstKey: String) {
+                if (secondKey !in map) map[firstKey]?.let { map[secondKey] = it }
+            }
+            seed(pendingStage, stageKey, "${FlickStage.FIRST.name}|${dir.name}")
+            if (typeKey != null) {
+                seed(
+                    pendingType, typeKey,
+                    "$keyTypeName|${FlickStage.FIRST.name}|${dir.name}",
+                )
+            }
+            seed(pendingKey, keyKey, "$keyId|${FlickStage.FIRST.name}|${dir.name}")
         }
-        update(pendingKey, "$keyId|${stage.name}|${dir.name}", weight, cap = 12.0)
+        val legacy = pendingDirOffsetDeg?.get(dir) ?: dirOffsetDeg[dir] ?: 0.0
+        var stageCur = pendingStage[stageKey] ?: 0.0
+        var typeCur = typeKey?.let { pendingType[it] } ?: 0.0
+        var keyCur = pendingKey[keyKey] ?: 0.0
+        // 粗い階層から順に、他階層の現在値を引いた残差へ EMA で寄せる。
+        fun residualUpdate(cur: Double, others: Double, w: Double, cap: Double): Double =
+            (cur * (1 - w) + (diff - others) * w).coerceIn(-cap, cap)
+        stageCur = residualUpdate(
+            stageCur, legacy + typeCur + keyCur, weight * 0.35, cap = 6.0,
+        )
+        pendingStage[stageKey] = stageCur
+        if (typeKey != null) {
+            typeCur = residualUpdate(
+                typeCur, legacy + stageCur + keyCur, weight * 0.5, cap = 8.0,
+            )
+            pendingType[typeKey] = typeCur
+        }
+        keyCur = residualUpdate(
+            keyCur, legacy + stageCur + typeCur, weight, cap = 12.0,
+        )
+        pendingKey[keyKey] = keyCur
     }
 
     // ---- 日常入力からの継続学習 ----
@@ -671,15 +722,18 @@ object AdaptiveKeyShape {
     ) {
         if (!onlineLearning || keyId.isNullOrEmpty()) return
         if (hypot(dxNorm, dyNorm) > 0.6) return
-        val alpha = if (correction) 0.25 else 0.03
+        // 見た目変形ONでは閉ループ漂いを避けるため日常学習を減衰させる。
+        val damp = if (visualMorph) VISUAL_MORPH_LEARNING_DAMP else 1.0
+        val pull = if (visualMorph) VISUAL_MORPH_PRIOR_PULL else PRIOR_PULL
+        val alpha = (if (correction) 0.25 else 0.03) * damp
         synchronized(lock) {
             val s = pendingShapes.getOrPut(keyId) { shapes[keyId]?.copy() ?: KeyShape() }
             // 領域モデルで説明できる分を除いた残差だけを個別キーへ学習する。
             val residualDx = dxNorm - regionalModel.predictDx(normalizedCenterX, normalizedCenterY)
             val residualDy = dyNorm - regionalModel.predictDy(normalizedCenterX, normalizedCenterY)
-            s.centerDx = ((s.centerDx * (1 - alpha) + residualDx * alpha) * 0.995)
+            s.centerDx = ((s.centerDx * (1 - alpha) + residualDx * alpha) * pull)
                 .coerceIn(-0.2, 0.2)
-            s.centerDy = ((s.centerDy * (1 - alpha) + residualDy * alpha) * 0.995)
+            s.centerDy = ((s.centerDy * (1 - alpha) + residualDy * alpha) * pull)
                 .coerceIn(-0.2, 0.2)
             s.samples++
             if (hypot(flickDxNorm, flickDyNorm) >= 0.25) {
@@ -712,33 +766,37 @@ object AdaptiveKeyShape {
     }
 
     /**
-     * 修正検出（[KeyCorrectionDetector]）からの強い教師。
-     * 「打ち直し先のキーを狙っていたのに元のタッチが別判定された」証拠なので、
-     * 打ち直し先の中心を元のタッチ位置へ寄せる。日常学習スイッチが
-     * オフの間は集計だけして形は変えない（影で検出率を測れる）。
-     * 1回の反映は小さく抑え、中心オフセットの上限で暴走を防ぐ。
+     * 修正検出（[KeyCorrectionDetector]）からの弱い教師。
+     * 「打ち直し先のキーを狙っていたのに元のタッチが別判定された」証拠だが、
+     * 言い換えとの区別は完全ではないため、証拠の強さ [KeyCorrectionDetector.Teacher.weight]
+     * で反映量を絞り、目標も裾サンプルに引っ張られない範囲へ丸める。
+     * 日常学習スイッチがオフの間は集計だけして形は変えない（影で検出率を測れる）。
+     * 誤教師1件の中心移動は最大でも約0.02キー寸法（旧方式の約1/5）。
      */
     fun learnFromCorrection(teacher: KeyCorrectionDetector.Teacher) {
         synchronized(lock) { correctionsDetected++ }
         if (!onlineLearning) return
-        // サンプルを上限内に縮める（隣キー中心から遠いタッチで引っ張りすぎない）。
-        val dist = hypot(teacher.dxNorm, teacher.dyNorm)
-        val scale = if (dist > 0.6) 0.6 / dist else 1.0
-        val dx = teacher.dxNorm * scale
-        val dy = teacher.dyNorm * scale
+        // 目標を±0.30に丸める（隣キー中心から遠いタッチで引っ張りすぎない）。
+        val dx = teacher.dxNorm.coerceIn(-0.30, 0.30)
+        val dy = teacher.dyNorm.coerceIn(-0.30, 0.30)
+        val damp = if (visualMorph) VISUAL_MORPH_LEARNING_DAMP else 1.0
+        val pull = if (visualMorph) VISUAL_MORPH_PRIOR_PULL else PRIOR_PULL
+        val weight = teacher.weight.coerceIn(0.1, 0.6)
         synchronized(lock) {
             val s = pendingShapes.getOrPut(teacher.intendedKeyId) {
                 shapes[teacher.intendedKeyId]?.copy() ?: KeyShape()
             }
-            val alpha = 0.15
+            val alpha = 0.15 * weight * damp
             val residualDx = dx - regionalModel.predictDx(
                 teacher.normalizedCenterX, teacher.normalizedCenterY,
             )
             val residualDy = dy - regionalModel.predictDy(
                 teacher.normalizedCenterX, teacher.normalizedCenterY,
             )
-            s.centerDx = (s.centerDx * (1 - alpha) + residualDx * alpha).coerceIn(-0.2, 0.2)
-            s.centerDy = (s.centerDy * (1 - alpha) + residualDy * alpha).coerceIn(-0.2, 0.2)
+            s.centerDx = ((s.centerDx * (1 - alpha) + residualDx * alpha) * pull)
+                .coerceIn(-0.2, 0.2)
+            s.centerDy = ((s.centerDy * (1 - alpha) + residualDy * alpha) * pull)
+                .coerceIn(-0.2, 0.2)
             s.samples++
             if (teacher.sameKeyDirectionFix &&
                 teacher.intendedDirection != Cardinal.TAP &&
@@ -746,7 +804,8 @@ object AdaptiveKeyShape {
             ) {
                 learnDirectionOffsetLocked(
                     teacher.intendedKeyId, teacher.intendedDirection, FlickStage.FIRST,
-                    teacher.flickDxNorm, teacher.flickDyNorm, weight = 0.2,
+                    teacher.flickDxNorm, teacher.flickDyNorm,
+                    weight = 0.2 * weight * damp,
                     keyTypeName = teacher.keyTypeName,
                 )
             }

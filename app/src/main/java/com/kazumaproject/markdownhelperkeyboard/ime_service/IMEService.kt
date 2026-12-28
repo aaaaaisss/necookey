@@ -2170,6 +2170,9 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
     }
 
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
+        // 前の欄の未確定文（送信して次の欄・同じ欄の再開等）は、捨てる前に
+        // 見えていた変換を受け入れたものとして学習・教師へ流す。新しい欄へは書かない。
+        learnVisibleComposingAsAccepted("start_input")
         dismissKeyboardSelectionPopups()
         clearComposingGate()
         heldCandidateUi.clear()
@@ -2906,6 +2909,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
     override fun onFinishInput() {
         // 待ちのまま欄を離れる: 前の欄にかなのまま残さない（来ていれば最終 1 位、無ければラティスの 1 位）
         if (composingGate.isWaiting(inputString.value)) flushComposingGateBeforeCommit()
+        // 未確定のまま欄を離れた文も学習・教師へ（送信・別欄へ移動）。
+        learnVisibleComposingAsAccepted("finish_input")
         dismissKeyboardSelectionPopups()
         modeSwitchAwaitingCursorPosition = false
         dismissJob?.cancel()
@@ -2914,6 +2919,9 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
+        // 入力そのものが終わる場合だけ未確定文を学習・教師へ流す
+        // （キーボードを隠しただけなら戻って直せるので流さない）。
+        if (finishingInput) learnVisibleComposingAsAccepted("finish_input_view")
         FreezeWatchdog.onImeInputViewShown(false)
         ScreenContextStore.onKeyboardHidden()
         dismissKeyboardSelectionPopups()
@@ -2963,6 +2971,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
     }
 
     override fun onDestroy() {
+        learnVisibleComposingAsAccepted("destroy")
         flushUserHistory()
         FreezeWatchdog.onImeDestroyed()
         ContextLexicon.provider = null
@@ -3891,6 +3900,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
 
             hasTail && caretTop -> {
                 Timber.d("onUpdateSelection hasTail && caretTop: $tail $caretTop")
+                // アプリ側で composing が終わった（送信して欄が空になった等）。
+                learnVisibleComposingAsAccepted("external_end")
                 stringInTail.set("")
                 if (_inputString.value.isNotEmpty()) {
                     _inputString.update { "" }
@@ -3915,6 +3926,9 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             // No tail but still holding input → cleanup
             _inputString.value.isNotEmpty() -> {
                 Timber.d("onUpdateSelection _inputString.value.isNotEmpty() : $tail")
+                // アプリ側で composing が終わった（送信・欄のクリア・カーソル移動で確定）。
+                // 見えていた変換を受け入れたものとして学習・教師へ流してから掃除する。
+                learnVisibleComposingAsAccepted("external_end")
                 _inputString.update { "" }
                 beginBatchEdit()
                 setComposingText("", 0)
@@ -6896,6 +6910,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
 
                     KeyAction.SwitchToNextIme -> {
                         if (!onKeyboardSwitchLongPressUp) {
+                            learnVisibleComposingAsAccepted("keyboard_switch")
                             switchNextKeyboard()
                             _inputString.update { "" }
                             finishComposingText()
@@ -10777,6 +10792,17 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         val session = bunsetsuConversionSession ?: return false
         val commitString = session.segments.joinToString(separator = "") { it.displayText }
         val tailText = session.tailText
+        if (tailText.isEmpty()) {
+            var pos = 0
+            Phase1Diagnostics.resolveTeacherOnCommit(
+                session.segments.map { segment ->
+                    Triple(pos, pos + segment.reading.length, segment.displayText)
+                        .also { pos += segment.reading.length }
+                },
+                reading = session.rawInput,
+            )
+            if (Phase1Diagnostics.enabled) scope.launch { writePhase1DiagnosticsFile() }
+        }
         recordBunsetsuLearning(
             originalReading = session.rawInput,
             segments = session.segments,
@@ -12245,6 +12271,16 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             return
         }
         recordListCorrection(candidate, insertString)
+        if (insertString.isNotEmpty() && candidate.length.toInt() == insertString.length &&
+            stringInTail.get().isEmpty()
+        ) {
+            // 候補タップで読み全体を確定したら教師も確定する（前は次文で abandoned になっていた）。
+            Phase1Diagnostics.resolveTeacherOnCommit(
+                teacherSegmentsOf(candidate, insertString), reading = insertString,
+            )
+            if (Phase1Diagnostics.enabled) scope.launch { writePhase1DiagnosticsFile() }
+            clearChipBarState()
+        }
         if (insertString.isNotEmpty()) {
             isHenkan.set(false)
             henkanPressedWithBunsetsuDetect = false
@@ -12903,7 +12939,20 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
 
     private fun commitCurrentHenkanForNewInput(currentInputMode: InputMode) {
         if (!isHenkan.get()) return
-
+        // 次の打鍵で変換中を確定して次文へ進む経路でも教師を確定する。
+        val henkanInput = inputString.value
+        val henkanCandidate = suggestionAdapter?.suggestions?.getOrNull(
+            (suggestionClickNum - 1).coerceAtLeast(0)
+        )
+        if (henkanInput.isNotEmpty() && henkanCandidate != null &&
+            henkanCandidate.length.toInt() == henkanInput.length && stringInTail.get().isEmpty()
+        ) {
+            Phase1Diagnostics.resolveTeacherOnCommit(
+                teacherSegmentsOf(henkanCandidate, henkanInput), reading = henkanInput,
+            )
+            if (Phase1Diagnostics.enabled) scope.launch { writePhase1DiagnosticsFile() }
+            clearChipBarState()
+        }
         withTopRowLearningInput(inputString.value) {
             recordCurrentHenkanCandidateLearning(currentInputMode)
         }
@@ -14942,15 +14991,26 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
 
     private val chipStripListener = object : ChipStripView.Listener {
         // AI の印のチップ（選んでいないとき）のタップ = S9 の表記を受け入れて選ぶ（2026-12-15）。それ以外は選択 / 選択解除。
-        override fun onChipTap(index: Int) = runChipBarOp { m, s ->
-            if (s.selected != index && s.expanded < 0) m.aiAccept(s, index) ?: m.tap(s, index) else m.tap(s, index)
+        override fun onChipTap(index: Int) {
+            // 表記変更の打ち直しをキー修正教師にしない。
+            getActiveKeyboardSurface()?.customLayout?.notifyInterveningOperation()
+            runChipBarOp { m, s ->
+                if (s.selected != index && s.expanded < 0) m.aiAccept(s, index) ?: m.tap(s, index) else m.tap(s, index)
+            }
         }
         // チップの間のタップ = くっつけて再変換・選択（docs/CHIP_BAR.md「2026-11-04 くっつけるの復活」）
-        override fun onJoin(index: Int) = runChipBarOp { m, s -> m.join(s, index) }
-        override fun onConfirm() = confirmChipBar()
+        override fun onJoin(index: Int) {
+            getActiveKeyboardSurface()?.customLayout?.notifyInterveningOperation()
+            runChipBarOp { m, s -> m.join(s, index) }
+        }
+        override fun onConfirm() {
+            getActiveKeyboardSurface()?.customLayout?.notifyInterveningOperation()
+            confirmChipBar()
+        }
         // 区切り編集モード（長押しで入る。docs/CHIP_BAR.md「2026-11-02 区切り編集モード」）: タップごとに区切りをまとめて反映する。
         // 続けてタップしたときは最後の区切りだけを再変換する（並んだ古い操作は今の目標と同じなので何もしない）。
         override fun onSegmentation(reading: String, boundaries: Set<Int>, select: Int?) {
+            getActiveKeyboardSurface()?.customLayout?.notifyInterveningOperation()
             chipBarSegmentTarget = Triple(reading, boundaries, select)
             runChipBarOp { m, s ->
                 val (r, b, sel) = chipBarSegmentTarget ?: return@runChipBarOp null
@@ -15591,6 +15651,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         // 実機受け入れ教師（影）: 最終ラベルを確定して集計ファイルへ（数字のみ）。
         Phase1Diagnostics.resolveTeacherOnCommit(
             state.chips.map { Triple(it.start, it.end, it.output) },
+            reading = insertString,
         )
         if (Phase1Diagnostics.enabled) scope.launch { writePhase1DiagnosticsFile() }
         recordCorrection(state, text)
@@ -15609,6 +15670,126 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         clearSuggestionStateAfterCommit()
         resetFlagsEnterKeyNotHenkan()
         return true
+    }
+
+    /**
+     * 確定操作なしで入力が終わったとき（アプリの送信ボタン・入力欄を離れる・次の欄へ移る・
+     * 確定キーでチップに触っていない・入力欄の外をタップ等）、入力欄に見えている変換を
+     * そのまま受け入れたものとして学習・受け入れ教師へ流す。
+     *
+     * 仕様上、確定しなくても入力欄には変換済みの文字が入っているので、送信はたいてい
+     * 未確定のまま行われる。ここを通さないと、その文は学習にも教師にも一切残らない。
+     * 学習の中身は候補欄チェック（✓）で確定したときと同じ（[recordChipBarLearning]。
+     * 触っていない 1 位は学習辞書には書かず、確定履歴・後続語・既存学習の更新だけ。
+     * チップを直していればその分も書く）。入力欄の文字は変えない（既に送られた／
+     * 確定済みの文字を書き直さない）。内部の入力状態は消費するので、二重には数えない。
+     *
+     * 見えている変換が特定できないとき（かなのまま・カタカナ変換中・辞書ポップアップ内・
+     * 日本語以外）は何もしない。学習しない欄・シークレットでは学習側が止まる
+     * （[isLearningWriteEnabled]）。
+     */
+    private fun learnVisibleComposingAsAccepted(route: String): Boolean {
+        val input = inputString.value
+        if (input.isEmpty() || dictionaryInputConnection != null) return false
+        if (currentInputModeForSession != InputMode.ModeJapanese || hasConvertedKatakana) return false
+        val tail = stringInTail.get()
+        val bunsetsu = bunsetsuConversionSession
+        val chipState = chipBarState?.takeIf { it.reading == input && isChipBarMode() }
+        var learned = false
+        when {
+            bunsetsu != null && bunsetsu.rawInput == input -> {
+                var pos = 0
+                val segments = bunsetsu.segments.map { segment ->
+                    Triple(pos, pos + segment.reading.length, segment.displayText)
+                        .also { pos += segment.reading.length }
+                }
+                Phase1Diagnostics.resolveTeacherOnCommit(segments, reading = input, implicitRoute = route)
+                recordBunsetsuLearning(
+                    originalReading = bunsetsu.rawInput,
+                    segments = bunsetsu.segments,
+                    complete = tail.isEmpty() && bunsetsu.tailText.isEmpty(),
+                )
+                learned = true
+            }
+            chipState != null -> {
+                val text = chipBarModel?.commit(chipState).orEmpty()
+                if (text.isEmpty()) return false
+                Phase1Diagnostics.resolveTeacherOnCommit(
+                    chipState.chips.map { Triple(it.start, it.end, it.output) },
+                    reading = input,
+                    implicitRoute = route,
+                )
+                recordCorrection(chipState, text)
+                recordChipBarLearning(chipState)
+                if (tail.isEmpty()) {
+                    rememberCommittedTextForReconversion(reading = input, committedText = text)
+                }
+                learned = true
+            }
+            isHenkan.get() -> {
+                // 変換中で選択中の候補が見えている。学習は通常の確定と同じ経路。
+                val candidate = suggestionAdapter?.suggestions?.getOrNull(
+                    (suggestionClickNum - 1).coerceAtLeast(0)
+                )
+                if (candidate != null && candidate.length.toInt() == input.length) {
+                    Phase1Diagnostics.resolveTeacherOnCommit(
+                        teacherSegmentsOf(candidate, input), reading = input, implicitRoute = route,
+                    )
+                }
+                withTopRowLearningInput(input) {
+                    recordCurrentHenkanCandidateLearning(currentInputModeForSession)
+                }
+                learned = true
+            }
+            else -> {
+                // チップ方式でないライブ変換: 入力欄に見えている 1 位だけを受け入れる
+                // （かなのままのときは候補欄の 1 位を勝手に受け入れたことにしない）。
+                val candidate = suggestionAdapter?.suggestions?.firstOrNull {
+                    it.length.toInt() == input.length && getCandidateCommitString(it) == lastCandidate
+                }
+                if (candidate == null || lastCandidate.isNullOrEmpty() ||
+                    candidate.type.toInt() in intArrayOf(9, 11, 12, 13, 14, 15, 28, 30) ||
+                    candidate.type == CANDIDATE_TYPE_TIME
+                ) {
+                    return false
+                }
+                Phase1Diagnostics.resolveTeacherOnCommit(
+                    teacherSegmentsOf(candidate, input), reading = input, implicitRoute = route,
+                )
+                withTopRowLearningInput(input) {
+                    recordCandidateLearning(
+                        currentInputMode = currentInputModeForSession,
+                        originalReading = input + tail,
+                        segmentReading = input,
+                        output = getCandidateCommitString(candidate),
+                        candidate = candidate,
+                        candidateIndex = 0,
+                        complete = tail.isEmpty(),
+                        explicitlySelected = false,
+                    )
+                }
+                learned = true
+            }
+        }
+        if (!learned) return false
+        if (Phase1Diagnostics.enabled) scope.launch { writePhase1DiagnosticsFile() }
+        clearComposingGate()
+        clearChipBarState()
+        clearBunsetsuConversionSession()
+        _inputString.update { "" }
+        stringInTail.set("")
+        return true
+    }
+
+    /** 候補の変換区間を教師照合用の (読みの開始, 終了, 表記) にする。区間が読みを覆わなければ全体 1 区間。 */
+    private fun teacherSegmentsOf(candidate: Candidate, reading: String): List<Triple<Int, Int, String>> {
+        val segments = candidate.conversionSegments
+            .map { Triple(it.inputStart, it.inputEnd, it.output) }
+            .sortedBy { it.first }
+        val covers = segments.isNotEmpty() && segments.first().first == 0 &&
+            segments.last().second == reading.length &&
+            segments.zipWithNext().all { (a, b) -> a.second == b.first }
+        return if (covers) segments else listOf(Triple(0, reading.length, getCandidateCommitString(candidate)))
     }
 
     /**
@@ -16058,7 +16239,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             val tail = stringInTail.get()
             val text = input + tail
             if (text.isEmpty()) return@launch
-            Phase1Diagnostics.resolveTeacherOther()
+            Phase1Diagnostics.resolveTeacherOther(reading = input)
             if (Phase1Diagnostics.enabled) scope.launch { writePhase1DiagnosticsFile() }
             _inputString.update { "" }
             stringInTail.set("")
@@ -17467,6 +17648,9 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
     private fun finishInputEnterKey() {
         // 並べ替え待ちの確定: 最終 1 位（来ていれば）かラティスの 1 位を書いてから確定（古い・空の文字列は確定しない）
         if (composingGate.isWaiting(inputString.value)) flushComposingGateBeforeCommit()
+        // 確定キーでチップに触っていなくても、見えている変換で確定する以上
+        // 学習・教師は候補欄チェック（✓）と同じに効かせる。
+        learnVisibleComposingAsAccepted("enter")
         _inputString.update { "" }
         finishComposingText()
         clearSuggestionStateAfterCommit()

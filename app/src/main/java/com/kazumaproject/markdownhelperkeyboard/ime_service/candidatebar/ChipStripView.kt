@@ -89,6 +89,8 @@ class ChipStripView @JvmOverloads constructor(
 
     private var data: ChipStripData = ChipStripData.EMPTY
     private var laid: ChipStripLayout.Laid = ChipStripLayout.Laid.EMPTY
+    /** 横幅に合わせて決めた表記の文字サイズ（描画時の縦の縮小とは別）。 */
+    private var laidTextSize = baseTextSize
     private var scroll = 0f
     /** 手でスクロールしたか（読みが変わるまで右端へ戻さない）。 */
     private var userScrolled = false
@@ -347,6 +349,7 @@ class ChipStripView @JvmOverloads constructor(
             result = layoutSpec.layout(data) { textPaint.measureText(it) }
         }
         laid = result
+        laidTextSize = textPaint.textSize
         scroll = layoutSpec.scrollFor(result, data, available, scroll, reveal = reveal, followEnd = followEnd)
     }
 
@@ -363,15 +366,38 @@ class ChipStripView @JvmOverloads constructor(
         if (Color.alpha(backgroundFill) != 0) canvas.drawColor(backgroundFill)
         if (data.items.isEmpty()) return
         val h = height.toFloat()
-        val vPad = (h * 0.14f).coerceAtMost(8f * density)
-        val radius = (h - vPad * 2f) / 2f
-        val baseline = h / 2f - (textPaint.descent() + textPaint.ascent()) / 2f
-        // 読み仮名があるチップは、表記を少し下げて上に小さく読みを出す。
+        // 読み仮名があるときは上下の余白を詰めて2行分の高さを確保する。
         val hasReading = data.items.any { it.reading.isNotEmpty() && it.reading != it.label }
-        val labelBaseline = if (hasReading) baseline + h * 0.13f else baseline
-        readingPaint.textSize = textPaint.textSize * ChipStripLayout.READING_TEXT_SCALE
-        val readingBaseline = vPad + (h - vPad * 2f) * 0.30f -
-            (readingPaint.descent() + readingPaint.ascent()) / 2f
+        val vPad = if (hasReading) {
+            (h * 0.07f).coerceAtMost(4f * density)
+        } else {
+            (h * 0.14f).coerceAtMost(8f * density)
+        }
+        val radius = (h - vPad * 2f) / 2f
+        textPaint.textSize = laidTextSize
+        readingPaint.textSize = laidTextSize * ChipStripLayout.READING_TEXT_SCALE
+        val labelBaseline: Float
+        val readingBaseline: Float
+        if (hasReading) {
+            // 実測の行高で2行を置く。高さが足りなければ両方縮めて重なりを防ぐ。
+            val twoLine = ChipStripLayout.twoLineBaselines(
+                height = h,
+                vPad = vPad,
+                labelAscent = textPaint.ascent(),
+                labelDescent = textPaint.descent(),
+                readingAscent = readingPaint.ascent(),
+                readingDescent = readingPaint.descent(),
+                gap = 2f * density,
+            )
+            textPaint.textSize = laidTextSize * twoLine.scale
+            readingPaint.textSize =
+                laidTextSize * ChipStripLayout.READING_TEXT_SCALE * twoLine.scale
+            labelBaseline = twoLine.labelBaseline
+            readingBaseline = twoLine.readingBaseline
+        } else {
+            labelBaseline = h / 2f - (textPaint.descent() + textPaint.ascent()) / 2f
+            readingBaseline = labelBaseline
+        }
         drawConfirm(canvas, h, vPad)
         canvas.save()
         canvas.clipRect(0f, 0f, contentRight(), h)

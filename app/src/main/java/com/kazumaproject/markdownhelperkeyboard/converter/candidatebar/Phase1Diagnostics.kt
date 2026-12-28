@@ -83,6 +83,8 @@ object Phase1Diagnostics {
     private val teacherPending = ArrayList<PendingMark>()
     private var teacherShown = 0
     private var teacherExplicitClassical = 0
+    // 確定せずに終わった経路（送信・欄離脱・確定キーで触っていない等）で確定した印の件数（経路名→件数）。
+    private val teacherImplicitByRoute = HashMap<String, Int>()
     // [outcome ordinal] 件数。p帯・判定・spanMargin有無・margin帯ごとにも同じ形で持つ。
     private val teacherByOutcome = IntArray(TeacherOutcome.values().size)
     private val teacherByPBucket = Array(P_BUCKETS.size) { IntArray(TeacherOutcome.values().size) }
@@ -102,7 +104,7 @@ object Phase1Diagnostics {
         pauseRuns = 0; pauseChanged = 0
         s9Ms.clear(); pauseMs.clear(); acceptance.clear()
         teacherReading = null; teacherPending.clear()
-        teacherShown = 0; teacherExplicitClassical = 0
+        teacherShown = 0; teacherExplicitClassical = 0; teacherImplicitByRoute.clear()
         teacherByOutcome.fill(0)
         teacherByPBucket.forEach { it.fill(0) }
         teacherByDecision.clear()
@@ -257,20 +259,48 @@ object Phase1Diagnostics {
     }
 
     /**
-     * チップ確定時の最終ラベル確定。[finalChips] は (開始, 終了, 表記)。
-     * 暫定ラベルがあればそれを、無ければ「印を無視して古典で確定」として数える。
-     * チップ範囲が印範囲と一致する場合は表記でも照合する（全体候補経由の受け入れ等）。
+     * 確定時の最終ラベル確定。[finalChips] は (読みの開始, 終了, 表記) で、読み全体を
+     * 隙間なく覆う区間（チップ・候補の変換区間・文節）。暫定ラベルがあればそれを、
+     * 無ければ印の範囲を覆う区間の表記を繋いで照合する（印が区間をまたいでも、
+     * 全体候補 1 区間でも同じ）。範囲をちょうど覆えなければ古典のままとして数える。
+     *
+     * [reading] を渡すと、その読みの印だけを確定する。別の読みの未確定分が残っていたら
+     * この確定のものではないので ABANDONED にする（次文の確定で前文を誤って
+     * 受け入れ／却下として数えない）。
+     * [implicitRoute] は確定操作なしで終わった経路名（送信・欄離脱など）。集計に残す。
      */
-    fun resolveTeacherOnCommit(finalChips: List<Triple<Int, Int, String>>) {
+    fun resolveTeacherOnCommit(
+        finalChips: List<Triple<Int, Int, String>>,
+        reading: String? = null,
+        implicitRoute: String? = null,
+    ) {
         if (!enabled) { synchronized(lock) { teacherPending.clear(); teacherReading = null }; return }
         synchronized(lock) {
+            if (reading != null && teacherReading != null && teacherReading != reading) {
+                finalizeTeacherLocked { TeacherOutcome.ABANDONED }
+                teacherReading = null
+                return
+            }
+            if (implicitRoute != null && teacherPending.isNotEmpty()) {
+                teacherImplicitByRoute[implicitRoute] =
+                    (teacherImplicitByRoute[implicitRoute] ?: 0) + teacherPending.size
+            }
             finalizeTeacherLocked { m ->
                 m.provisional ?: run {
-                    val chip = finalChips.firstOrNull { it.first == m.start && it.second == m.end }
-                    when {
-                        chip == null -> TeacherOutcome.CLASSICAL_KEPT
-                        chip.third == m.s9Surface -> TeacherOutcome.ACCEPTED
-                        chip.third == m.classicalSurface -> TeacherOutcome.CLASSICAL_KEPT
+                    val covering = finalChips
+                        .filter { it.first >= m.start && it.second <= m.end }
+                        .sortedBy { it.first }
+                    val surface = if (covering.isNotEmpty() &&
+                        covering.first().first == m.start && covering.last().second == m.end &&
+                        covering.zipWithNext().all { (a, b) -> a.second == b.first }
+                    ) {
+                        covering.joinToString("") { it.third }
+                    } else {
+                        null
+                    }
+                    when (surface) {
+                        null, m.classicalSurface -> TeacherOutcome.CLASSICAL_KEPT
+                        m.s9Surface -> TeacherOutcome.ACCEPTED
                         else -> TeacherOutcome.OTHER
                     }
                 }
@@ -279,11 +309,15 @@ object Phase1Diagnostics {
         }
     }
 
-    /** かな確定など、チップ表記で確定しなかった場合（全て OTHER）。 */
-    fun resolveTeacherOther() {
+    /** かな確定など、チップ表記で確定しなかった場合（全て OTHER）。[reading] の照合は [resolveTeacherOnCommit] と同じ。 */
+    fun resolveTeacherOther(reading: String? = null) {
         if (!enabled) { synchronized(lock) { teacherPending.clear(); teacherReading = null }; return }
         synchronized(lock) {
-            finalizeTeacherLocked { TeacherOutcome.OTHER }
+            if (reading != null && teacherReading != null && teacherReading != reading) {
+                finalizeTeacherLocked { TeacherOutcome.ABANDONED }
+            } else {
+                finalizeTeacherLocked { TeacherOutcome.OTHER }
+            }
             teacherReading = null
         }
     }
@@ -397,6 +431,12 @@ object Phase1Diagnostics {
                 "explicit_classical=$teacherExplicitClassical"
         )
         sb.appendLine(teacherLine("teacher_all", teacherByOutcome))
+        if (teacherImplicitByRoute.isNotEmpty()) {
+            sb.appendLine(
+                "teacher_implicit: " + teacherImplicitByRoute.entries
+                    .sortedBy { it.key }.joinToString(" ") { "${it.key}=${it.value}" }
+            )
+        }
         for ((i, b) in P_BUCKETS.withIndex()) {
             if (teacherByPBucket[i].sum() == 0) continue
             sb.appendLine(teacherLine("teacher_p[${b.first}-${minOf(b.second, 1.0)})", teacherByPBucket[i]))

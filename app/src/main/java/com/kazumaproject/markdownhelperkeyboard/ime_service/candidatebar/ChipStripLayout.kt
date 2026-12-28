@@ -154,6 +154,42 @@ class ChipStripLayout(
         /** チップ上段の読み仮名の文字サイズ比（表記に対する）。 */
         const val READING_TEXT_SCALE = 0.55f
 
+        /**
+         * 読み仮名（上）と表記（下）の2行のベースライン。
+         *
+         * 高さが足りないと読みと表記が重なっていたため、フォントの
+         * ascent/descent から実際の行高を測り、収まらなければ両方を
+         * 同じ倍率で縮めて、ブロック全体を上下中央に置く。
+         * ascent は負、descent は正（Paint の fontMetrics と同じ符号）。
+         */
+        data class TwoLineBaselines(
+            val scale: Float,
+            val readingBaseline: Float,
+            val labelBaseline: Float,
+        )
+
+        fun twoLineBaselines(
+            height: Float,
+            vPad: Float,
+            labelAscent: Float,
+            labelDescent: Float,
+            readingAscent: Float,
+            readingDescent: Float,
+            gap: Float,
+        ): TwoLineBaselines {
+            val labelHeight = labelDescent - labelAscent
+            val readingHeight = readingDescent - readingAscent
+            val available = (height - vPad * 2f).coerceAtLeast(1f)
+            val needed = readingHeight + gap + labelHeight
+            val scale = if (needed > 0f) minOf(1f, available / needed) else 1f
+            val blockHeight = needed * scale
+            val top = (height - blockHeight) / 2f
+            val readingBaseline = top - readingAscent * scale
+            val labelBaseline = readingBaseline + readingDescent * scale +
+                gap * scale - labelAscent * scale
+            return TwoLineBaselines(scale, readingBaseline, labelBaseline)
+        }
+
         /** 読みを 1 文字（コードポイント）ずつ（presenter の letters と同じ分け方）。 */
         fun codePoints(reading: String): List<String> {
             val out = ArrayList<String>()

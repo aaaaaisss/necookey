@@ -13,6 +13,7 @@ class AdaptiveKeyShapeTest {
         AdaptiveKeyShape.reset()
         AdaptiveKeyShape.mode = AdaptiveKeyShape.Mode.OFF
         AdaptiveKeyShape.onlineLearning = false
+        AdaptiveKeyShape.visualMorph = false
     }
 
     private fun twoKeys() = listOf(
@@ -346,6 +347,86 @@ class AdaptiveKeyShapeTest {
             ),
             1e-9,
         )
+    }
+
+    private fun directionSamples(angleDeg: Double, n: Int) =
+        List(n) {
+            val rad = Math.toRadians(angleDeg)
+            AdaptiveKeyShape.CalibrationSample(
+                "あ", 0.0, 0.0, AdaptiveKeyShape.Cardinal.RIGHT,
+                flickDxNorm = 0.6 * kotlin.math.cos(rad),
+                flickDyNorm = 0.6 * kotlin.math.sin(rad),
+            )
+        }
+
+    @Test
+    fun directionHierarchyResidualDoesNotOvercorrect() {
+        // 真のずれ+6°。旧方式は3階層合算で上限12°に張り付いていた。
+        // 残差学習では合算が6°近傍に収まる。
+        assertTrue(AdaptiveKeyShape.calibrate(directionSamples(6.0, 40)).accepted)
+        val total = AdaptiveKeyShape.directionOffsetDeg(
+            AdaptiveKeyShape.Cardinal.RIGHT, keyId = "あ",
+            keyTypeName = "NORMAL",
+        )
+        assertTrue("total=$total", total in 4.0..7.5)
+    }
+
+    @Test
+    fun directionHierarchyStillClampsAtTotalCap() {
+        // 真のずれ+18°でも総量上限12°を超えない（到達可能性の砦は維持）
+        assertTrue(AdaptiveKeyShape.calibrate(directionSamples(18.0, 40)).accepted)
+        val total = AdaptiveKeyShape.directionOffsetDeg(
+            AdaptiveKeyShape.Cardinal.RIGHT, keyId = "あ",
+            keyTypeName = "NORMAL",
+        )
+        assertTrue("total=$total", total in 9.0..12.0)
+    }
+
+    @Test
+    fun secondStageSeedingAvoidsDoubleCountingFirstStage() {
+        // 1段目で+6°学習済みの状態から2段目を学び始めても、
+        // フォールバック分と新規学習分の二重計上で跳ねない。
+        assertTrue(AdaptiveKeyShape.calibrate(directionSamples(6.0, 40)).accepted)
+        AdaptiveKeyShape.onlineLearning = true
+        val rad = Math.toRadians(6.0)
+        repeat(5) {
+            AdaptiveKeyShape.learnFromGesture(
+                "あ", 0.0, 0.0, 0.0, 0.0,
+                secondDirection = AdaptiveKeyShape.Cardinal.RIGHT,
+                secondFlickDxNorm = 0.6 * kotlin.math.cos(rad),
+                secondFlickDyNorm = 0.6 * kotlin.math.sin(rad),
+                keyTypeName = "NORMAL",
+            )
+        }
+        AdaptiveKeyShape.applyPending()
+        val second = AdaptiveKeyShape.directionOffsetDeg(
+            AdaptiveKeyShape.Cardinal.RIGHT, keyId = "あ",
+            stage = AdaptiveKeyShape.FlickStage.SECOND,
+            keyTypeName = "NORMAL",
+        )
+        assertTrue("second=$second", second in 4.0..7.5)
+    }
+
+    @Test
+    fun visualMorphDampsOnlineLearningAgainstClosedLoopDrift() {
+        AdaptiveKeyShape.onlineLearning = true
+        repeat(200) {
+            AdaptiveKeyShape.learnFromGesture("あ", 0.15, 0.0, 0.0, 0.0)
+        }
+        AdaptiveKeyShape.applyPending()
+        val plain = AdaptiveKeyShape.shapeOf("あ").centerDx
+
+        AdaptiveKeyShape.reset()
+        AdaptiveKeyShape.onlineLearning = true
+        AdaptiveKeyShape.visualMorph = true
+        repeat(200) {
+            AdaptiveKeyShape.learnFromGesture("あ", 0.15, 0.0, 0.0, 0.0)
+        }
+        AdaptiveKeyShape.applyPending()
+        val morphed = AdaptiveKeyShape.shapeOf("あ").centerDx
+        // 変形ONでは同じ入力でも中心の移動が半分以下に抑えられる
+        assertTrue("plain=$plain morphed=$morphed", morphed > 0.0)
+        assertTrue("plain=$plain morphed=$morphed", morphed < plain * 0.6)
     }
 
 }

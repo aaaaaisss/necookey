@@ -119,4 +119,33 @@ class IMEServiceCommitAndSpaceContractTest {
         require(endIndex >= 0) { "Missing end marker: $end" }
         return substring(startIndex, endIndex)
     }
+
+    /**
+     * 未確定のまま終わる経路（送信・欄離脱・次の欄・確定キーで触っていない等）でも、
+     * 見えている変換を受け入れたものとして学習・教師へ流す。かなボタンだけは
+     * 逃げ道なので学習せず、教師は other（却下）として数える。
+     */
+    @Test
+    fun implicitCommitRoutesLearnVisibleComposing() {
+        val source = imeServiceSource()
+        val helper = source.functionBody(
+            start = "private fun learnVisibleComposingAsAccepted(",
+            end = "\n    private fun "
+        )
+        assertTrue(helper.contains("recordChipBarLearning(chipState)"))
+        assertTrue(helper.contains("resolveTeacherOnCommit("))
+        assertTrue(helper.contains("implicitRoute = route"))
+        for (route in listOf(
+            "start_input", "finish_input", "finish_input_view", "external_end", "enter",
+        )) {
+            assertTrue(route, source.contains("learnVisibleComposingAsAccepted(\"$route\")"))
+        }
+        val kana = source.functionBody(start = "private fun commitKanaAsIs()", end = "\n    private fun ")
+        assertTrue(kana.contains("resolveTeacherOther(reading = input)"))
+        assertTrue(!kana.contains("recordChipBarLearning"))
+        val candidateClick = source.functionBody(
+            start = "private fun setCandidateClick(", end = "\n    private fun "
+        )
+        assertTrue(candidateClick.contains("resolveTeacherOnCommit("))
+    }
 }

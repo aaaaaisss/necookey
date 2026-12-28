@@ -205,6 +205,9 @@ class FlickKeyboardView @JvmOverloads constructor(
     // 修正検出（既定オフの適応学習が有効なときだけ食わせる）。
     private val keyCorrectionDetector = KeyCorrectionDetector()
 
+    /** 候補バー操作・確定など、ジェスチャとして検出器に渡らない操作が挟まったら呼ぶ。 */
+    fun notifyInterveningOperation() = keyCorrectionDetector.onInterveningOperation()
+
     /**
      * 適応キー形状で使うキーID。かなキーは keyId が無いのでラベルを使う
      * （キャリブレーションの提示キーIDと一致させる）。
@@ -411,7 +414,19 @@ class FlickKeyboardView @JvmOverloads constructor(
                 info to AdaptiveKeyShape.visualCellPolygon(self, all, bounds)
             }
         }
-        val gap = dpToPx(3).toFloat()
+        // 隙間なく満たす: セルを縮めず直線でそのまま塗る（縮小＋角丸めだと
+        // セル間に背景の溝ができて見づらい、という実機フィードバック）。
+        // 境界は細い区切り線だけで示す。塗りを全部終えてから線を引くので、
+        // 隣セルの塗りが線の半分を消すこともない。
+        fun polygonPath(polygon: List<AdaptiveKeyShape.Pt>): Path {
+            morphPath.reset()
+            morphPath.moveTo(polygon[0].x.toFloat(), polygon[0].y.toFloat())
+            for (i in 1 until polygon.size) {
+                morphPath.lineTo(polygon[i].x.toFloat(), polygon[i].y.toFloat())
+            }
+            morphPath.close()
+            return morphPath
+        }
         for ((info, polygon) in morphCache) {
             if (polygon.size < 3 || info.view.visibility != View.VISIBLE) continue
             val palette = resolveKeyVisualPalette(info.keyData)
@@ -420,35 +435,20 @@ class FlickKeyboardView @JvmOverloads constructor(
             } else {
                 palette.baseColor
             }
-            // 隙間分だけ重心へ縮め、角は中点経由の二次曲線で丸める。
-            val cx = polygon.map { it.x }.average()
-            val cy = polygon.map { it.y }.average()
-            val avgR = polygon.map { kotlin.math.hypot(it.x - cx, it.y - cy) }.average()
-            val shrink = if (avgR > gap) (avgR - gap) / avgR else 0.9
-            val pts = polygon.map {
-                AdaptiveKeyShape.Pt(cx + (it.x - cx) * shrink, cy + (it.y - cy) * shrink)
-            }
-            morphPath.reset()
-            val n = pts.size
-            fun mid(a: AdaptiveKeyShape.Pt, b: AdaptiveKeyShape.Pt) =
-                AdaptiveKeyShape.Pt((a.x + b.x) / 2.0, (a.y + b.y) / 2.0)
-            val start = mid(pts[n - 1], pts[0])
-            morphPath.moveTo(start.x.toFloat(), start.y.toFloat())
-            for (i in 0 until n) {
-                val vertex = pts[i]
-                val nextMid = mid(vertex, pts[(i + 1) % n])
-                morphPath.quadTo(
-                    vertex.x.toFloat(), vertex.y.toFloat(),
-                    nextMid.x.toFloat(), nextMid.y.toFloat(),
-                )
-            }
-            morphPath.close()
-            canvas.drawPath(morphPath, morphFillPaint)
+            canvas.drawPath(polygonPath(polygon), morphFillPaint)
+        }
+        for ((info, polygon) in morphCache) {
+            if (polygon.size < 3 || info.view.visibility != View.VISIBLE) continue
+            val palette = resolveKeyVisualPalette(info.keyData)
             if (customBorderEnable) {
                 morphStrokePaint.color = customBorderColor
                 morphStrokePaint.strokeWidth = borderWidth.toFloat().coerceAtLeast(1f)
-                canvas.drawPath(morphPath, morphStrokePaint)
+            } else {
+                morphStrokePaint.color =
+                    ColorUtils.setAlphaComponent(palette.textColor, 0x33)
+                morphStrokePaint.strokeWidth = dpToPx(1).toFloat().coerceAtLeast(1f)
             }
+            canvas.drawPath(polygonPath(polygon), morphStrokePaint)
         }
     }
 
@@ -2232,8 +2232,16 @@ class FlickKeyboardView @JvmOverloads constructor(
                 view.width <= 0 || view.height <= 0
             ) return@mapNotNull null
             val keyData = info.keyData
-            val flickMap = keyData.keyId?.let { layout.flickKeyMaps[it] }?.firstOrNull()
-                ?: layout.flickKeyMaps[keyData.label]?.firstOrNull()
+            // 本番で実際に使われる割り当て表だけを見る。キー種別を変えた後に
+            // 残った古い表（十字キーの2段階表など）から提示すると、
+            // 「設定してない文字をやれと言われる」ことになる。
+            val keyType = keyData.keyType.toSupportedKeyType()
+            val usesFlickMap = keyType == KeyType.CROSS_FLICK ||
+                keyType == KeyType.PETAL_FLICK
+            val usesTwoStepMap = keyType == KeyType.TWO_STEP_FLICK
+            val flickMap = if (!usesFlickMap) null else
+                keyData.keyId?.let { layout.flickKeyMaps[it] }?.firstOrNull()
+                    ?: layout.flickKeyMaps[keyData.label]?.firstOrNull()
             fun flickOutput(direction: FlickDirection): String =
                 when (val action = flickMap?.get(direction)) {
                     is FlickAction.Input -> action.char
@@ -2244,8 +2252,9 @@ class FlickKeyboardView @JvmOverloads constructor(
                     }
                     null -> ""
                 }
-            val twoStepMap = keyData.keyId?.let { layout.twoStepFlickKeyMaps[it] }
-                ?: layout.twoStepFlickKeyMaps[keyData.label]
+            val twoStepMap = if (!usesTwoStepMap) null else
+                keyData.keyId?.let { layout.twoStepFlickKeyMaps[it] }
+                    ?: layout.twoStepFlickKeyMaps[keyData.label]
             fun tfbiCardinal(direction: TfbiFlickDirection): AdaptiveKeyShape.Cardinal? =
                 when (direction) {
                     TfbiFlickDirection.UP -> AdaptiveKeyShape.Cardinal.TOP
@@ -2258,26 +2267,37 @@ class FlickKeyboardView @JvmOverloads constructor(
                     TfbiFlickDirection.UP_LEFT -> AdaptiveKeyShape.Cardinal.TOP_LEFT
                     TfbiFlickDirection.TAP -> null
                 }
-            val tapOutput = flickOutput(FlickDirection.TAP).ifBlank {
-                twoStepMap?.get(TfbiFlickDirection.TAP)?.get(TfbiFlickDirection.TAP).orEmpty()
-            }.ifBlank {
-                when (val action = keyData.action) {
-                    is KeyAction.Text -> action.text
-                    is KeyAction.InputText -> action.text
-                    else -> ""
-                }
+            val actionTapOutput = when (val action = keyData.action) {
+                is KeyAction.Text -> action.text
+                is KeyAction.InputText -> action.text
+                else -> ""
+            }
+            // タップで実際に出る文字だけを提示する。フリック系は割り当て表の
+            // TAP が正で、表に無いのに action の文字を提示しない
+            // （表が無いキーだけは通常キーとして action を使う）。
+            val tapOutput = when {
+                usesFlickMap && flickMap != null -> flickOutput(FlickDirection.TAP)
+                usesTwoStepMap && twoStepMap != null ->
+                    twoStepMap[TfbiFlickDirection.TAP]?.get(TfbiFlickDirection.TAP).orEmpty()
+                else -> actionTapOutput
             }
             val firstOutputs = mutableMapOf<AdaptiveKeyShape.Cardinal, String>()
             // 十字／花びらフリックは主軸4方向で判定される。
+            // 左右は本番の解決順（far→near）と同じく、斜め割り当てしか
+            // 無いキーでも左／右フリックで実際に出る文字を提示する。
             val cardinalMap = mapOf(
-                AdaptiveKeyShape.Cardinal.LEFT to FlickDirection.UP_LEFT_FAR,
-                AdaptiveKeyShape.Cardinal.TOP to FlickDirection.UP,
-                AdaptiveKeyShape.Cardinal.RIGHT to FlickDirection.UP_RIGHT_FAR,
-                AdaptiveKeyShape.Cardinal.BOTTOM to FlickDirection.DOWN,
+                AdaptiveKeyShape.Cardinal.LEFT to
+                    listOf(FlickDirection.UP_LEFT_FAR, FlickDirection.UP_LEFT),
+                AdaptiveKeyShape.Cardinal.TOP to listOf(FlickDirection.UP),
+                AdaptiveKeyShape.Cardinal.RIGHT to
+                    listOf(FlickDirection.UP_RIGHT_FAR, FlickDirection.UP_RIGHT),
+                AdaptiveKeyShape.Cardinal.BOTTOM to listOf(FlickDirection.DOWN),
             )
-            for ((cardinal, direction) in cardinalMap) {
-                val output = flickOutput(direction)
-                if (output.isNotBlank()) firstOutputs[cardinal] = output
+            for ((cardinal, directions) in cardinalMap) {
+                val output = directions.firstNotNullOfOrNull {
+                    flickOutput(it).takeIf { text -> text.isNotBlank() }
+                }
+                if (output != null) firstOutputs[cardinal] = output
             }
             // 2段階キーは1段目だけでも入力できる（2段目=タップの出力）。
             if (twoStepMap != null) {

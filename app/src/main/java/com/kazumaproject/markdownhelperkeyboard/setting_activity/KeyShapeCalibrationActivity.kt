@@ -91,9 +91,9 @@ class KeyShapeCalibrationActivity : AppCompatActivity() {
 
     private var downX = 0f
     private var downY = 0f
-    private var intermediateX: Float? = null
-    private var intermediateY: Float? = null
     private var firstStepDone = false
+    /** 指の経路（ピクセル）。合否は経路全体で判定する。 */
+    private val gesturePath = mutableListOf<Pair<Float, Float>>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // IMEはナビゲーションバー領域まで描いて下端にinset分の余白を取る。
@@ -478,10 +478,19 @@ class KeyShapeCalibrationActivity : AppCompatActivity() {
                 prompt.outputLabel,
             ),
         )
-        progressText.setTextIfChanged(getString(
-            R.string.st_adaptive_key_shape_calibration_progress,
-            current.done + 1, current.total,
-        ))
+        progressText.setTextIfChanged(
+            getString(
+                R.string.st_adaptive_key_shape_calibration_progress,
+                current.done + 1, current.total,
+            ) + if (prompt.repeatCount > 1) {
+                " " + getString(
+                    R.string.st_adaptive_key_shape_calibration_repeat,
+                    prompt.repeatIndex + 1, prompt.repeatCount,
+                )
+            } else {
+                ""
+            },
+        )
         progressBar.max = current.total
         progressBar.progress = current.done
         primaryButton.visibility = View.GONE
@@ -524,15 +533,20 @@ class KeyShapeCalibrationActivity : AppCompatActivity() {
             MotionEvent.ACTION_DOWN -> {
                 downX = event.x
                 downY = event.y
-                intermediateX = null
-                intermediateY = null
+                gesturePath.clear()
+                gesturePath += event.x to event.y
                 firstStepDone = false
             }
-            MotionEvent.ACTION_MOVE -> trackIntermediate(event.x, event.y)
-            MotionEvent.ACTION_UP -> recordGesture(event.x, event.y)
+            MotionEvent.ACTION_MOVE -> {
+                gesturePath += event.x to event.y
+                trackIntermediate(event.x, event.y)
+            }
+            MotionEvent.ACTION_UP -> {
+                gesturePath += event.x to event.y
+                recordGesture(event.x, event.y)
+            }
             MotionEvent.ACTION_CANCEL -> {
-                intermediateX = null
-                intermediateY = null
+                gesturePath.clear()
                 firstStepDone = false
                 calibration?.nextPrompt()?.let { showPopup(it) }
             }
@@ -541,16 +555,18 @@ class KeyShapeCalibrationActivity : AppCompatActivity() {
     }
 
     private fun trackIntermediate(x: Float, y: Float) {
-        if (intermediateX != null) return
+        if (firstStepDone) return
         val prompt = calibration?.nextPrompt() ?: return
         if (!prompt.isTwoStep) return
         val target = targetsById[prompt.keyId] ?: return
         if (target.widthPx <= 0 || target.heightPx <= 0) return
         val dx = ((x - downX) / target.widthPx).toDouble()
         val dy = ((y - downY) / target.heightPx).toDouble()
-        if (hypot(dx, dy) >= FLICK_THRESHOLD) {
-            intermediateX = x
-            intermediateY = y
+        // どの方向へ動いても進めるのではなく、1段目の方向へ進んだときだけ
+        // 2段目の案内へ切り替える。
+        val angle = Math.toRadians(AdaptiveKeyShape.baseAngleDeg(prompt.direction))
+        val projection = dx * kotlin.math.cos(angle) + dy * kotlin.math.sin(angle)
+        if (projection >= FLICK_THRESHOLD) {
             firstStepDone = true
             showPopup(prompt)
         }
@@ -574,53 +590,63 @@ class KeyShapeCalibrationActivity : AppCompatActivity() {
             showPopup(prompt)
             return
         }
-        val midX = intermediateX ?: upX
-        val midY = intermediateY ?: upY
-        val flickDx = ((midX - downX) / target.widthPx).toDouble()
-        val flickDy = ((midY - downY) / target.heightPx).toDouble()
-        val secondDx = ((upX - midX) / target.widthPx).toDouble()
-        val secondDy = ((upY - midY) / target.heightPx).toDouble()
-        intermediateX = null
-        intermediateY = null
-
-        val second = prompt.secondDirection
-        val accepted = when {
-            prompt.direction == AdaptiveKeyShape.Cardinal.TAP ->
-                hypot(flickDx, flickDy) < FLICK_THRESHOLD * 2
-            second != null ->
-                AdaptiveKeyShape.fixedCardinal(
-                    flickDx, flickDy, FLICK_THRESHOLD, AdaptiveKeyShape.ALL_DIRECTIONS,
-                ) == prompt.direction &&
-                    AdaptiveKeyShape.fixedCardinal(
-                        secondDx, secondDy, FLICK_THRESHOLD, AdaptiveKeyShape.ALL_DIRECTIONS,
-                    ) == second
-            else -> AdaptiveKeyShape.fixedCardinal(
-                flickDx, flickDy, FLICK_THRESHOLD, AdaptiveKeyShape.ALL_DIRECTIONS,
-            ) == prompt.direction
+        // 合否は経路全体で、本番判定より狭くない基準で見る
+        // （KeyShapeCalibration.analyzeGesture）。
+        val points = gesturePath.map { (x, y) ->
+            AdaptiveKeyShape.Pt(
+                ((x - downX) / target.widthPx).toDouble(),
+                ((y - downY) / target.heightPx).toDouble(),
+            )
         }
-        if (!accepted) {
-            feedback.text = when {
-                prompt.direction == AdaptiveKeyShape.Cardinal.TAP -> getString(
+        gesturePath.clear()
+        val verdict = KeyShapeCalibration.analyzeGesture(prompt, points)
+        if (!verdict.accepted) {
+            val second = prompt.secondDirection
+            feedback.text = when (verdict.reject) {
+                KeyShapeCalibration.GestureReject.TOO_SMALL -> getString(
+                    R.string.st_adaptive_key_shape_calibration_retry_too_small,
+                )
+                KeyShapeCalibration.GestureReject.TAP_MOVED -> getString(
                     R.string.st_adaptive_key_shape_calibration_retry_tap, prompt.label,
                 )
-                second != null -> getString(
-                    R.string.st_adaptive_key_shape_calibration_retry_flick2,
-                    prompt.label, directionLabel(prompt.direction),
-                    directionLabel(second),
-                    directionArrow(prompt.direction) + directionArrow(second),
-                )
-                else -> getString(
-                    R.string.st_adaptive_key_shape_calibration_retry_flick,
-                    prompt.label, directionLabel(prompt.direction),
-                    directionArrow(prompt.direction),
-                )
+                KeyShapeCalibration.GestureReject.SECOND_DIRECTION ->
+                    if (second != null) {
+                        getString(
+                            R.string.st_adaptive_key_shape_calibration_retry_second,
+                            directionLabel(second), directionArrow(second),
+                        )
+                    } else {
+                        getString(
+                            R.string.st_adaptive_key_shape_calibration_retry_flick,
+                            prompt.label, directionLabel(prompt.direction),
+                            directionArrow(prompt.direction),
+                        )
+                    }
+                else -> if (second != null) {
+                    getString(
+                        R.string.st_adaptive_key_shape_calibration_retry_flick2,
+                        prompt.label, directionLabel(prompt.direction),
+                        directionLabel(second),
+                        directionArrow(prompt.direction) + directionArrow(second),
+                    )
+                } else {
+                    getString(
+                        R.string.st_adaptive_key_shape_calibration_retry_flick,
+                        prompt.label, directionLabel(prompt.direction),
+                        directionArrow(prompt.direction),
+                    )
+                }
             }
             firstStepDone = false
             showPopup(prompt)
             return
         }
         feedback.text = ""
-        current.record(dxNorm, dyNorm, flickDx, flickDy, secondDx, secondDy)
+        current.record(
+            dxNorm, dyNorm,
+            verdict.flickDxNorm, verdict.flickDyNorm,
+            verdict.secondDxNorm, verdict.secondDyNorm,
+        )
         refreshPrompt()
     }
 

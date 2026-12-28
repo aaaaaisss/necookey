@@ -172,6 +172,24 @@ class NotationBundleTest {
     }
 
     @Test
+    fun alignToPartnerTilingInsideOneSegment() {
+        // 古典1区間 優しい人 を記録で割り、左片だけ相手表記 やさしい へ寄せる
+        fun rec(s: Int, e: Int, reading: String, surface: String) =
+            SegmentCandidateRecord(s, e, reading, surface, emptySet(), 0, 0.0, 0, 0, 0.0, null)
+        val aligned = NotationLayer.alignToPartner(
+            reading = "やさしいひと",
+            words = listOf(ChipWord(0, 6, "優しい人")),
+            records = listOf(
+                rec(0, 4, "やさしい", "やさしい"),
+                rec(0, 4, "やさしい", "優しい"),
+                rec(4, 6, "ひと", "人"),
+            ),
+            partnerTexts = listOf("やさしいね"),
+        )
+        assertEquals("やさしい人", aligned)
+    }
+
+    @Test
     fun pauseShadowOffByDefault() {
         assertTrue(!SumireLmGate.pauseShadowEnabled)
         assertTrue(!NotationLayer.shadowEnabled)
@@ -238,6 +256,59 @@ class StructuredScreenContextV2Test {
         assertEquals(ScreenSide.PARTNER, r.snapshots[0].side)
         assertEquals(ScreenSide.SELF, r.snapshots[1].side)
         assertEquals(SideReason.VIEW_ID, r.snapshots[1].sideReason)
+    }
+
+    @Test
+    fun articleEditorFullWidthStaysUnknown() {
+        // 入力欄＋全幅本文だけでは相手にしない（記事・全幅の自分文の誤帰属防止）
+        val nodes = listOf(
+            ScreenNodeFilter.Node("記事の本文です。これは全幅に広がっています。", left = 16, top = 100, right = 984, bottom = 300),
+            ScreenNodeFilter.Node("続きの本文です。これも全幅に広がっています。", left = 16, top = 320, right = 984, bottom = 520),
+            ScreenNodeFilter.Node("さらに続きの本文です。全幅です。", left = 16, top = 540, right = 984, bottom = 740),
+        )
+        val r = StructuredScreenContext.analyze(nodes, screenWidth = 1000, screenHeight = 2000, editorPresent = true, now = 0L)
+        assertTrue(r.snapshots.all { it.side == ScreenSide.UNKNOWN })
+        assertTrue(!r.quality.hasPartner)
+    }
+
+    @Test
+    fun viewIdEdgeConflictDemotesToUnknown() {
+        val nodes = listOf(
+            ScreenNodeFilter.Node(
+                "相手のはずの文です。", left = 20, top = 100, right = 420, bottom = 180,
+                viewId = "com.example:id/message_user_bubble",
+            ),
+        )
+        val r = StructuredScreenContext.analyze(nodes, screenWidth = 1000, screenHeight = 2000, now = 0L)
+        assertEquals(ScreenSide.UNKNOWN, r.snapshots[0].side)
+        assertEquals(SideReason.CONFLICT, r.snapshots[0].sideReason)
+    }
+
+    @Test
+    fun centerBubbleDecidedByMetaAdjacency() {
+        val nodes = listOf(
+            ScreenNodeFilter.Node("中央寄りの相手の文です。", left = 200, top = 300, right = 800, bottom = 380),
+            ScreenNodeFilter.Node("12:30", left = 812, top = 345, right = 887, bottom = 385),
+            ScreenNodeFilter.Node("中央寄りの自分の文です。", left = 200, top = 420, right = 800, bottom = 500),
+            ScreenNodeFilter.Node("既読", left = 95, top = 465, right = 160, bottom = 505),
+        )
+        val r = StructuredScreenContext.analyze(nodes, screenWidth = 1000, screenHeight = 2000, now = 0L)
+        assertEquals(ScreenSide.PARTNER, r.snapshots[0].side)
+        assertEquals(SideReason.META_ADJACENT, r.snapshots[0].sideReason)
+        assertEquals(ScreenSide.SELF, r.snapshots[1].side)
+    }
+
+    @Test
+    fun quoteBlockNotCountedAsPartner() {
+        val nodes = listOf(
+            ScreenNodeFilter.Node(
+                "引用された文です。", left = 20, top = 100, right = 420, bottom = 180,
+                containerViewId = "com.example:id/quote_block",
+            ),
+        )
+        val r = StructuredScreenContext.analyze(nodes, screenWidth = 1000, screenHeight = 2000, now = 0L)
+        assertEquals(ScreenSide.UNKNOWN, r.snapshots[0].side)
+        assertEquals(SideReason.QUOTE, r.snapshots[0].sideReason)
     }
 
     @Test

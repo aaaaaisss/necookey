@@ -60,10 +60,28 @@ class KeyShapeCalibrationTest {
     }
 
     @Test
+    fun promptsRepeatEachOperationThreeTimes() {
+        val prompts = KeyShapeCalibration.promptsFor(customTargets())
+        // 基本12種類 × 3回連続
+        assertEquals(36, prompts.size)
+        for (chunk in prompts.chunked(3)) {
+            assertEquals(3, chunk.size)
+            assertTrue(chunk.all {
+                it.keyId == chunk[0].keyId &&
+                    it.direction == chunk[0].direction &&
+                    it.secondDirection == chunk[0].secondDirection &&
+                    it.outputLabel == chunk[0].outputLabel &&
+                    it.repeatCount == 3
+            })
+            assertEquals(listOf(0, 1, 2), chunk.map { it.repeatIndex })
+        }
+    }
+
+    @Test
     fun promptsUseRealAssignmentsAndStayShort() {
         val targets = customTargets()
         val prompts = KeyShapeCalibration.promptsFor(targets)
-        assertTrue(prompts.size in 12..32)
+        assertTrue(prompts.size in 12..36)
         val byId = targets.associateBy { it.keyId }
         // 出力のないキーは提示しない
         assertTrue(prompts.none { it.keyId == "layout1:delete" })
@@ -157,6 +175,84 @@ class KeyShapeCalibrationTest {
         c.reset()
         assertEquals(0, c.done)
         assertEquals(first, c.nextPrompt())
+    }
+
+    private fun prompt(
+        direction: Cardinal,
+        second: Cardinal? = null,
+    ) = KeyShapeCalibration.Prompt(
+        keyId = "k", label = "あ", outputLabel = "い",
+        direction = direction, secondDirection = second,
+    )
+
+    private fun path(vararg points: Pair<Double, Double>) =
+        points.map { AdaptiveKeyShape.Pt(it.first, it.second) }
+
+    @Test
+    fun analyzeGestureAcceptsProductionLikeFlicks() {
+        // 右へ少し下がりながら（約20°）: 本番では右フリック。旧・8方向最近傍では落ちていた。
+        val right = KeyShapeCalibration.analyzeGesture(
+            prompt(Cardinal.RIGHT), path(0.0 to 0.0, 0.3 to 0.11, 0.55 to 0.2),
+        )
+        assertTrue(right.accepted)
+        // 上へ少し右へ寄りながら（約25°）
+        assertTrue(
+            KeyShapeCalibration.analyzeGesture(
+                prompt(Cardinal.TOP), path(0.0 to 0.0, 0.12 to -0.3, 0.22 to -0.5),
+            ).accepted,
+        )
+        // 逆方向・小さすぎは落ちる
+        assertEquals(
+            KeyShapeCalibration.GestureReject.WRONG_DIRECTION,
+            KeyShapeCalibration.analyzeGesture(
+                prompt(Cardinal.RIGHT), path(0.0 to 0.0, -0.5 to 0.0),
+            ).reject,
+        )
+        assertEquals(
+            KeyShapeCalibration.GestureReject.TOO_SMALL,
+            KeyShapeCalibration.analyzeGesture(
+                prompt(Cardinal.RIGHT), path(0.0 to 0.0, 0.08 to 0.0),
+            ).reject,
+        )
+        // タップは多少動いてもよい、フリックしたら落ちる
+        assertTrue(
+            KeyShapeCalibration.analyzeGesture(
+                prompt(Cardinal.TAP), path(0.0 to 0.0, 0.1 to 0.05, 0.08 to 0.02),
+            ).accepted,
+        )
+        assertEquals(
+            KeyShapeCalibration.GestureReject.TAP_MOVED,
+            KeyShapeCalibration.analyzeGesture(
+                prompt(Cardinal.TAP), path(0.0 to 0.0, 0.55 to 0.0),
+            ).reject,
+        )
+    }
+
+    @Test
+    fun analyzeGestureTwoStepFindsCornerFromPath() {
+        // 右→下。MOVEが粗く、曲がり角の点が無くても2段目を拾う。
+        val verdict = KeyShapeCalibration.analyzeGesture(
+            prompt(Cardinal.RIGHT, Cardinal.BOTTOM),
+            path(0.0 to 0.0, 0.45 to 0.05, 0.5 to 0.45),
+        )
+        assertTrue(verdict.accepted)
+        assertTrue(verdict.secondDyNorm > 0.2)
+        // 2段目が逆（右→上）なら2段目の理由で落ちる
+        assertEquals(
+            KeyShapeCalibration.GestureReject.SECOND_DIRECTION,
+            KeyShapeCalibration.analyzeGesture(
+                prompt(Cardinal.RIGHT, Cardinal.BOTTOM),
+                path(0.0 to 0.0, 0.45 to 0.0, 0.5 to -0.45),
+            ).reject,
+        )
+        // 1段目が逆なら1段目の理由で落ちる
+        assertEquals(
+            KeyShapeCalibration.GestureReject.FIRST_DIRECTION,
+            KeyShapeCalibration.analyzeGesture(
+                prompt(Cardinal.RIGHT, Cardinal.BOTTOM),
+                path(0.0 to 0.0, -0.45 to 0.0, -0.5 to 0.45),
+            ).reject,
+        )
     }
 
     private fun vector(dir: AdaptiveKeyShape.Cardinal?): Pair<Double, Double> = when (dir) {

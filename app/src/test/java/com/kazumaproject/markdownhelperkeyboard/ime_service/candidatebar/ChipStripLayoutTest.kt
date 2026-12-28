@@ -243,6 +243,32 @@ class ChipStripLayoutTest {
     }
 
     @Test
+    fun twoLineBaselinesNeverOverlapReadingAndLabel() {
+        // 表記17px（ascent-14/descent4）、読み9.35px（ascent-7.7/descent2.2）相当
+        for (height in listOf(60f, 52f, 44f, 36f, 30f)) {
+            val two = ChipStripLayout.twoLineBaselines(
+                height = height, vPad = 4f,
+                labelAscent = -14f, labelDescent = 4f,
+                readingAscent = -7.7f, readingDescent = 2.2f,
+                gap = 2f,
+            )
+            val readingBottom = two.readingBaseline + 2.2f * two.scale
+            val labelTop = two.labelBaseline - 14f * two.scale
+            assertTrue("h=$height readingBottom=$readingBottom labelTop=$labelTop",
+                readingBottom < labelTop)
+            assertTrue(two.readingBaseline + -7.7f * two.scale >= 0f)
+            assertTrue(two.labelBaseline + 4f * two.scale <= height)
+        }
+        // 高さが十分なら縮めない
+        val roomy = ChipStripLayout.twoLineBaselines(
+            height = 60f, vPad = 4f,
+            labelAscent = -14f, labelDescent = 4f,
+            readingAscent = -7.7f, readingDescent = 2.2f, gap = 2f,
+        )
+        assertEquals(1f, roomy.scale)
+    }
+
+    @Test
     fun layoutReservesWidthForReadingAboveChip() {
         // 表記「着物」(20px) より読み「きもの」(30px×0.55=16.5px) が狭い場合は表記幅のまま
         val a = spec.layout(

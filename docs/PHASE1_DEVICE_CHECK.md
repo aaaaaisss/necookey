@@ -81,8 +81,9 @@
    下段の2番目（受け入れ前の表記）で戻してよい。その行動自体が教師になる。
    教師のために無理に受け入れたり避けたりしないこと（分布がずれる）。
 3. 印が出た文が最低でも20〜30件たまるまで（`teacher: shown=` が目安）、
-   数十文〜半日ほど普通に使う。最後の文も確定まで終える
-   （`pending=` が残っていたら、その文を確定するか次文を打ってから取る）。
+   数十文〜半日ほど普通に使う。確定せずにそのまま送信してよい
+   （送信・欄離脱でも教師は確定する。`teacher_implicit:` 行に経路別件数が出る。
+   `pending=` が残っていたら、その文を送信するか次文を打ってから取る）。
 4. 設定「実機確認ログを見る・コピー」で集計をコピーして貼るか、
    `phase1_diagnostics.txt` を貼る（数字だけ）。
 
@@ -91,6 +92,7 @@
 集計ファイル全体を貼れば足りるが、特に見るのは:
 - `teacher: shown / pending / explicit_classical`
 - `teacher_all` と `teacher_decision[AUTO_ADOPT]`・`[MARK]` の n と rate
+- `teacher_implicit:` の経路別件数（`external_end` = 確定せず送信等で確定した分）
 - `teacher_p[...]` 各帯の n と rate（pが高い帯ほど rate が高いか＝校正）
 - `teacher_span_margin[present]` と `[absent]` の n（区間margin充填確認）
 - `teacher_margin[...]` 各帯の n と rate
