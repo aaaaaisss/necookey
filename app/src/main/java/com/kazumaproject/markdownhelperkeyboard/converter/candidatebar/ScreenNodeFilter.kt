@@ -17,7 +17,12 @@ package com.kazumaproject.markdownhelperkeyboard.converter.candidatebar
 object ScreenNodeFilter {
     enum class Kind { BODY, LABEL, UI }
 
-    /** ノード 1 つ分（[text] は text か contentDescription）。 */
+    /**
+     * ノード 1 つ分（[text] は text か contentDescription）。
+     * 位置は画面座標。[containerLeft] 等は最も近いクリック可能な祖先（吹き出し本体）の位置で、
+     * 文字ノード自体が全幅でも吹き出しの寄りが分かる場合に使う（2026-12-28）。
+     * [viewId] は resource-id（相手/自分の手がかりになるアプリがある。本文は含まない）。
+     */
     class Node(
         val text: String,
         val clickable: Boolean = false,
@@ -30,6 +35,14 @@ object ScreenNodeFilter {
         val top: Int = -1,
         val right: Int = -1,
         val bottom: Int = -1,
+        val viewId: String = "",
+        val depth: Int = -1,
+        val longClickable: Boolean = false,
+        val containerLeft: Int = -1,
+        val containerTop: Int = -1,
+        val containerRight: Int = -1,
+        val containerBottom: Int = -1,
+        val containerViewId: String = "",
     )
 
     const val BODY_MIN_CHARS = 12
@@ -107,7 +120,10 @@ object ScreenNodeFilter {
             // チャットの吹き出しはクリックできる短いひらがなの文が多い（どこがきもい・わかった）。ひらがな [CLICKABLE_HIRAGANA_MIN] 字以上は
             // 残す（2026-12-13 ユーザーログ: チャットで画面の文が記録に無い。[keepClickableHiragana] = false で従来どおり UI）
             val hiraText = keepClickableHiragana && t.count { it in '\u3041'..'\u3096' } >= CLICKABLE_HIRAGANA_MIN
-            if (n.fromDescription || buttonLike || (!hasKanji(t) && !hasKatakanaWord(t) && !hiraText)) return Kind.UI
+            // 説明文由来でも、文らしいもの（ひらがな多め）は吹き出し本文の可能性があるので落とさない
+            // （2026-12-28: Flutter/RN 系チャットは本文が contentDescription に出る）。
+            if (buttonLike || (!hasKanji(t) && !hasKatakanaWord(t) && !hiraText)) return Kind.UI
+            if (n.fromDescription && !hiraText && !hasSentencePunct(t)) return Kind.UI
             return Kind.LABEL
         }
         if (n.heading) return Kind.BODY

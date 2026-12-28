@@ -29,9 +29,17 @@ object Phase1Diagnostics {
 
     private var screenSamples = 0
     private var screenWithPartner = 0
+    private var screenWithPartnerStrong = 0
+    private var screenWithSelf = 0
+    private var screenChatEvidence = 0
+    private var screenEditor = 0
     private var uiNoiseSum = 0.0
     private var sentenceLikeSum = 0.0
     private var sideKnownSum = 0.0
+    private var messageSum = 0.0
+    private var droppedUiSum = 0.0
+    private var fullWidthSum = 0.0
+    private var boundsKnownSum = 0.0
 
     private var decisions = 0
     private var autoAdopt = 0
@@ -48,8 +56,10 @@ object Phase1Diagnostics {
     private val acceptance = HashMap<Provenance, IntArray>() // [accepted, rejected]
 
     fun reset() = synchronized(lock) {
-        screenSamples = 0; screenWithPartner = 0
+        screenSamples = 0; screenWithPartner = 0; screenWithPartnerStrong = 0
+        screenWithSelf = 0; screenChatEvidence = 0; screenEditor = 0
         uiNoiseSum = 0.0; sentenceLikeSum = 0.0; sideKnownSum = 0.0
+        messageSum = 0.0; droppedUiSum = 0.0; fullWidthSum = 0.0; boundsKnownSum = 0.0
         decisions = 0; autoAdopt = 0; mark = 0; keepClassical = 0
         protectedDecisions = 0; classicalKnown = 0; s9Known = 0
         pauseRuns = 0; pauseChanged = 0
@@ -61,8 +71,16 @@ object Phase1Diagnostics {
         synchronized(lock) {
             screenSamples++
             if (q.hasPartner) screenWithPartner++
+            if (q.hasPartnerStrong) screenWithPartnerStrong++
+            if (q.selfNodes > 0) screenWithSelf++
+            if (q.chatEvidence) screenChatEvidence++
+            if (q.editorPresent) screenEditor++
             uiNoiseSum += q.uiNoiseRatio
             sentenceLikeSum += q.sentenceLikeRatio
+            messageSum += q.messageNodes
+            droppedUiSum += q.droppedUiNodes
+            fullWidthSum += q.fullWidthRatio
+            boundsKnownSum += q.boundsKnownRatio
             val sides = q.partnerNodes + q.selfNodes + q.unknownSideNodes
             if (sides > 0) sideKnownSum += (q.partnerNodes + q.selfNodes).toDouble() / sides
         }
@@ -144,6 +162,16 @@ object Phase1Diagnostics {
                 "ui_noise_avg=${if (screenSamples == 0) "n/a" else "%.3f".format(uiNoiseSum / screenSamples)} " +
                 "sentence_like_avg=${if (screenSamples == 0) "n/a" else "%.3f".format(sentenceLikeSum / screenSamples)} " +
                 "side_known_avg=${if (screenSamples == 0) "n/a" else "%.3f".format(sideKnownSum / screenSamples)}"
+        )
+        // 画面読み取りの内訳（2026-12-28）: 相手が強い判定か弱い推定か、全幅で落ちていないか。
+        fun avg(sum: Double) = if (screenSamples == 0) "n/a" else "%.3f".format(sum / screenSamples)
+        sb.appendLine(
+            "screen2: partner_strong_rate=${ratio(screenWithPartnerStrong, screenSamples)} " +
+                "self_rate=${ratio(screenWithSelf, screenSamples)} " +
+                "chat_evidence_rate=${ratio(screenChatEvidence, screenSamples)} " +
+                "editor_rate=${ratio(screenEditor, screenSamples)} " +
+                "message_avg=${avg(messageSum)} dropped_ui_avg=${avg(droppedUiSum)} " +
+                "full_width_avg=${avg(fullWidthSum)} bounds_known_avg=${avg(boundsKnownSum)}"
         )
         sb.appendLine(
             "decisions: n=$decisions auto=$autoAdopt mark=$mark keep=$keepClassical " +

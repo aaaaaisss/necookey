@@ -13,6 +13,9 @@ enum class ScreenRole { EDITOR, MESSAGE, HEADING, LABEL, UI, UNKNOWN }
 enum class ScreenSide { PARTNER, SELF, UNKNOWN }
 enum class ExpressionSource { EDITOR, PARTNER, SELF, COMMIT, SCREEN_UNKNOWN }
 
+/** 相手/自分判定の根拠（診断で内訳を見るため。保存はしない）。 */
+enum class SideReason { VIEW_ID, BUBBLE_EDGE, FULL_WIDTH_CHAT, LABEL_EDGE, NONE }
+
 data class ScreenNodeSnapshot(
     val text: String,
     val role: ScreenRole,
@@ -26,6 +29,9 @@ data class ScreenNodeSnapshot(
     val bottom: Int,
     val capturedAt: Long,
     val order: Int,
+    /** 相手/自分判定の確からしさ 0..1（不明は 0）。表記同調など強い用途は高いものだけ使う。 */
+    val sideConfidence: Double = 0.0,
+    val sideReason: SideReason = SideReason.NONE,
 ) {
     val centerX: Int get() = if (left >= 0 && right > left) (left + right) / 2 else -1
     val width: Int get() = if (right > left) right - left else -1
@@ -34,69 +40,193 @@ data class ScreenNodeSnapshot(
 object StructuredScreenContext {
     const val MAX_CHARS = 6000
 
+    /** 構造化の結果と品質（落としたUI数を含む。診断はこれを使う）。 */
+    data class Result(val snapshots: List<ScreenNodeSnapshot>, val quality: ScreenQuality)
+
+    private class Cand(
+        val node: ScreenNodeFilter.Node,
+        val text: String,
+        val role: ScreenRole,
+        val order: Int,
+    )
+
     /**
-     * ノード列を構造化する。[screenWidth] が分かる場合は、メッセージらしいノードの
-     * 中心位置から相手（左寄り）/自分（右寄り）を推定する。中央・全幅・位置不明は UNKNOWN。
-     * 入力欄（editable）は本文を文脈に混ぜず EDITOR として分ける（呼び出し側で本文を渡さない運用も可）。
+     * ノード列を構造化する（2026-12-28 見直し）。
+     *
+     * 実機診断で partner_rate=0.000 だった原因は、全幅の相手本文（AIチャット等）が
+     * 「全幅＝左右で決められない」で全部 UNKNOWN になっていたことと、同じ文言の
+     * 親（全幅）・子（吹き出し幅）重複で先に来た全幅側だけ残っていたこと。
+     * 判定は2パス: まず画面全体の証拠（右寄り吹き出しの有無・入力欄の有無・
+     * viewId の手がかり）を見てチャット画面らしいかを決め、それから各ノードを
+     * 辺の寄り（左端/右端）・吹き出し容器の位置・viewId で判定する。
+     * 全幅の左寄り本文は、チャット証拠があるときだけ相手（弱い確信）にする。
+     * 記事・文書（入力欄だけ・右寄りなし）では不明のままにして、表記同調で
+     * 自分の文章に寄せる事故を避ける。
      */
-    fun fromNodes(
+    fun analyze(
         nodes: List<ScreenNodeFilter.Node>,
         screenWidth: Int = -1,
+        screenLeft: Int = 0,
+        screenTop: Int = 0,
+        screenHeight: Int = -1,
+        editorPresent: Boolean = false,
         now: Long = System.currentTimeMillis(),
         maxChars: Int = MAX_CHARS,
-    ): List<ScreenNodeSnapshot> {
-        val out = ArrayList<ScreenNodeSnapshot>()
-        val seen = HashSet<String>()
-        var chars = 0
+    ): Result {
+        var droppedUi = 0
+        val cands = ArrayList<Cand>()
         for ((index, n) in nodes.withIndex()) {
             val name = ScreenNodeFilter.nameOfDescription(n.text)
             val text = (name ?: n.text).trim()
             if (text.isEmpty()) continue
             val kind = if (name != null) ScreenNodeFilter.Kind.LABEL else ScreenNodeFilter.kindOf(n)
-            if (kind == ScreenNodeFilter.Kind.UI && !n.editable) continue
-            val role = when {
-                n.editable -> ScreenRole.EDITOR
-                n.heading || kind == ScreenNodeFilter.Kind.BODY && n.className.contains("TextView") && text.length <= 40 && n.top in 0..200 -> ScreenRole.HEADING
-                kind == ScreenNodeFilter.Kind.BODY -> ScreenRole.MESSAGE
-                kind == ScreenNodeFilter.Kind.LABEL -> ScreenRole.LABEL
-                else -> ScreenRole.UNKNOWN
-            }
-            // 同じ文言の繰り返し（UIの残り・重複ノード）は1つにする。入力欄は除く。
-            if (role != ScreenRole.EDITOR && !seen.add(text)) continue
-            if (chars + text.length > maxChars && role != ScreenRole.EDITOR) continue
-            chars += text.length
+            if (kind == ScreenNodeFilter.Kind.UI && !n.editable) { droppedUi++; continue }
+            val role = roleOf(n, kind, text, screenTop, screenHeight)
+            cands += Cand(n, text, role, index)
+        }
+        // 同じ文言の重複は、位置情報が一番よいもの（狭い＝吹き出し寄りが分かる）を残す。
+        // 親コンテナ（全幅）と子テキスト（吹き出し幅）の両方に同じ文がある形が典型。
+        val deduped = cands.groupBy { if (it.role == ScreenRole.EDITOR) "\u0000editor${it.order}" else it.text }
+            .values.map { group -> group.maxByOrNull { geometryScore(it.node, screenWidth, screenLeft) }!! }
+            .sortedBy { it.order }
+        // 画面全体の証拠（チャットらしいか）
+        val selfBubbles = deduped.count {
+            (it.role == ScreenRole.MESSAGE || it.role == ScreenRole.LABEL) &&
+                edgeSide(it.node, screenWidth, screenLeft)?.first == ScreenSide.SELF
+        }
+        val viewIdSides = deduped.count { viewIdSide(it.node) != null }
+        val messageCount = deduped.count { it.role == ScreenRole.MESSAGE }
+        val chatEvidence = selfBubbles > 0 || viewIdSides > 0 ||
+            (editorPresent && messageCount >= 3)
+        val out = ArrayList<ScreenNodeSnapshot>()
+        var chars = 0
+        for (c in deduped) {
+            if (chars + c.text.length > maxChars && c.role != ScreenRole.EDITOR) continue
+            chars += c.text.length
+            val (side, conf, reason) = inferSide(c.node, c.role, screenWidth, screenLeft, chatEvidence)
             out += ScreenNodeSnapshot(
-                text = text,
-                role = role,
-                side = inferSide(n, role, screenWidth),
-                clickable = n.clickable,
-                editable = n.editable,
-                focused = n.focused,
-                left = n.left, top = n.top, right = n.right, bottom = n.bottom,
-                capturedAt = now,
-                order = index,
+                text = c.text, role = c.role, side = side,
+                clickable = c.node.clickable, editable = c.node.editable, focused = c.node.focused,
+                left = c.node.left, top = c.node.top, right = c.node.right, bottom = c.node.bottom,
+                capturedAt = now, order = c.order,
+                sideConfidence = conf, sideReason = reason,
             )
         }
-        return out
+        return Result(out, quality(out, droppedUi, rawNodes = nodes.size,
+            editorPresent = editorPresent, chatEvidence = chatEvidence, screenWidth = screenWidth, screenLeft = screenLeft))
     }
 
-    fun inferSide(n: ScreenNodeFilter.Node, role: ScreenRole, screenWidth: Int): ScreenSide {
-        if (role != ScreenRole.MESSAGE && role != ScreenRole.LABEL) return ScreenSide.UNKNOWN
-        if (screenWidth <= 0 || n.left < 0 || n.right <= n.left) return ScreenSide.UNKNOWN
-        val width = n.right - n.left
-        if (width >= screenWidth * 0.92) return ScreenSide.UNKNOWN // 全幅の本文は左右で決められない
-        val center = (n.left + n.right) / 2.0 / screenWidth
+    fun fromNodes(
+        nodes: List<ScreenNodeFilter.Node>,
+        screenWidth: Int = -1,
+        now: Long = System.currentTimeMillis(),
+        maxChars: Int = MAX_CHARS,
+    ): List<ScreenNodeSnapshot> = analyze(nodes, screenWidth = screenWidth, now = now, maxChars = maxChars).snapshots
+
+    private fun roleOf(
+        n: ScreenNodeFilter.Node, kind: ScreenNodeFilter.Kind, text: String,
+        screenTop: Int, screenHeight: Int,
+    ): ScreenRole = when {
+        n.editable -> ScreenRole.EDITOR
+        // 見出しは明示フラグか、画面上部（高さの12%以内）の短いラベルだけ。
+        // 従来は top<=200px 固定で、画面上部の相手メッセージまで見出しになり相手判定から外れていた。
+        n.heading -> ScreenRole.HEADING
+        kind == ScreenNodeFilter.Kind.BODY -> ScreenRole.MESSAGE
+        kind == ScreenNodeFilter.Kind.LABEL &&
+            screenHeight > 0 && n.top >= screenTop && n.top - screenTop <= screenHeight * 0.12 &&
+            text.length <= 40 -> ScreenRole.HEADING
+        kind == ScreenNodeFilter.Kind.LABEL -> ScreenRole.LABEL
+        else -> ScreenRole.UNKNOWN
+    }
+
+    /** 位置の良さ（重複時に残す方を選ぶ）。狭くて辺に寄っているほど高い。 */
+    private fun geometryScore(n: ScreenNodeFilter.Node, screenWidth: Int, screenLeft: Int): Double {
+        val g = geometry(n, screenWidth, screenLeft) ?: return 0.0
+        return (1.0 - g.widthRatio) + maxOf(0.0, 0.5 - kotlin.math.abs(g.centerRatio - 0.5))
+    }
+
+    private data class Geometry(val leftRatio: Double, val rightRatio: Double) {
+        val widthRatio: Double get() = rightRatio - leftRatio
+        val centerRatio: Double get() = (leftRatio + rightRatio) / 2
+    }
+
+    /** 文字ノードと吹き出し容器のうち、寄りが分かる方（狭い方）の位置。 */
+    private fun geometry(n: ScreenNodeFilter.Node, screenWidth: Int, screenLeft: Int): Geometry? {
+        if (screenWidth <= 0) return null
+        fun of(l: Int, r: Int): Geometry? =
+            if (r > l) Geometry((l - screenLeft).toDouble() / screenWidth, (r - screenLeft).toDouble() / screenWidth) else null
+        val own = of(n.left, n.right)
+        val container = of(n.containerLeft, n.containerRight)
         return when {
-            center < 0.42 -> ScreenSide.PARTNER
-            center > 0.58 -> ScreenSide.SELF
-            else -> ScreenSide.UNKNOWN
+            own == null -> container
+            container == null -> own
+            container.widthRatio < own.widthRatio - 0.05 -> container
+            else -> own
         }
+    }
+
+    /** 辺の寄りだけで決まる相手/自分（吹き出し型）。決まらなければ null。 */
+    private fun edgeSide(n: ScreenNodeFilter.Node, screenWidth: Int, screenLeft: Int): Pair<ScreenSide, Double>? {
+        val g = geometry(n, screenWidth, screenLeft) ?: return null
+        if (g.widthRatio >= 0.92) return null // 全幅は辺では決めない（チャット証拠側で扱う）
+        return when {
+            // 左端に張り付き、右側に余白がある＝相手の吹き出し
+            g.leftRatio <= 0.20 && g.rightRatio <= 0.85 && g.centerRatio < 0.50 ->
+                ScreenSide.PARTNER to (0.95 - g.leftRatio).coerceIn(0.65, 0.95)
+            // 右端に張り付き、左側に余白がある＝自分の吹き出し
+            g.rightRatio >= 0.80 && g.leftRatio >= 0.15 && g.centerRatio > 0.50 ->
+                ScreenSide.SELF to (0.95 - (1.0 - g.rightRatio)).coerceIn(0.65, 0.95)
+            g.centerRatio < 0.40 -> ScreenSide.PARTNER to 0.60
+            g.centerRatio > 0.60 -> ScreenSide.SELF to 0.60
+            else -> null
+        }
+    }
+
+    private val SELF_ID_TOKENS = setOf("self", "me", "mine", "outgoing", "sent", "own", "user", "sender")
+    private val PARTNER_ID_TOKENS = setOf(
+        "partner", "other", "incoming", "received", "assistant", "bot", "opponent", "receiver", "ai",
+    )
+
+    /** resource-id の語からの相手/自分（message_user / assistant_bubble 等）。無ければ null。 */
+    fun viewIdSide(n: ScreenNodeFilter.Node): ScreenSide? {
+        for (id in listOf(n.viewId, n.containerViewId)) {
+            if (id.isEmpty()) continue
+            val tokens = id.substringAfterLast('/').split(Regex("[^A-Za-z]+"))
+                .flatMap { it.split(Regex("(?<=[a-z])(?=[A-Z])")) }
+                .map { it.lowercase() }.toSet()
+            val self = tokens.any { it in SELF_ID_TOKENS }
+            val partner = tokens.any { it in PARTNER_ID_TOKENS }
+            if (self xor partner) return if (self) ScreenSide.SELF else ScreenSide.PARTNER
+        }
+        return null
+    }
+
+    fun inferSide(
+        n: ScreenNodeFilter.Node, role: ScreenRole, screenWidth: Int,
+        screenLeft: Int = 0, chatEvidence: Boolean = false,
+    ): Triple<ScreenSide, Double, SideReason> {
+        if (role != ScreenRole.MESSAGE && role != ScreenRole.LABEL && role != ScreenRole.HEADING) {
+            return Triple(ScreenSide.UNKNOWN, 0.0, SideReason.NONE)
+        }
+        viewIdSide(n)?.let { return Triple(it, 0.90, SideReason.VIEW_ID) }
+        edgeSide(n, screenWidth, screenLeft)?.let { (side, conf) ->
+            return Triple(side, conf, if (role == ScreenRole.LABEL) SideReason.LABEL_EDGE else SideReason.BUBBLE_EDGE)
+        }
+        // 全幅の左寄り本文: チャット画面の証拠があるときだけ相手（弱い確信）。
+        // AIチャットの相手本文はこの形が典型で、従来は全部ここで落ちていた。
+        val g = geometry(n, screenWidth, screenLeft)
+        if (chatEvidence && role == ScreenRole.MESSAGE && g != null &&
+            g.leftRatio <= 0.12 && g.widthRatio >= 0.80
+        ) {
+            return Triple(ScreenSide.PARTNER, 0.55, SideReason.FULL_WIDTH_CHAT)
+        }
+        return Triple(ScreenSide.UNKNOWN, 0.0, SideReason.NONE)
     }
 
     /**
-     * 画面品質（敵対的画面の切り分け、2026-12-27）。
-     * 相手/自分が推定できた割合、UIノイズ率、文らしい本文の割合を出す。
-     * 判別器・表現バンクの重み付けと、実画面での監視に使う。保存はしない。
+     * 画面品質（2026-12-27、2026-12-28 拡張）。
+     * 相手/自分が推定できた割合、UIノイズ率、文らしい本文の割合に加え、
+     * 判定根拠の内訳と全幅率・位置不明率を出す。数字だけ保存する診断用。
      */
     data class ScreenQuality(
         val partnerNodes: Int,
@@ -107,21 +237,47 @@ object StructuredScreenContext {
         val uiNoiseRatio: Double,
         /** 本文ノードのうち文らしい（かな比率が高い）割合（0..1）。 */
         val sentenceLikeRatio: Double,
+        val partnerStrongNodes: Int = 0,
+        val partnerWeakNodes: Int = 0,
+        val messageNodes: Int = 0,
+        val droppedUiNodes: Int = 0,
+        val rawNodes: Int = 0,
+        val editorPresent: Boolean = false,
+        val chatEvidence: Boolean = false,
+        /** 本文のうち全幅（幅92%以上）の割合。相手判定が落ちる主因の監視用。 */
+        val fullWidthRatio: Double = 0.0,
+        /** 本文・ラベルのうち位置が取れた割合。 */
+        val boundsKnownRatio: Double = 0.0,
     ) {
         /** 相手の発話が取れているか（表記同調・文脈委任の前提）。 */
         val hasPartner: Boolean get() = partnerNodes > 0
+        val hasPartnerStrong: Boolean get() = partnerStrongNodes > 0
     }
 
     fun quality(
         snapshots: List<ScreenNodeSnapshot>,
         droppedUiNodes: Int = 0,
+        rawNodes: Int = 0,
+        editorPresent: Boolean = false,
+        chatEvidence: Boolean = false,
+        screenWidth: Int = -1,
+        screenLeft: Int = 0,
     ): ScreenQuality {
         val messages = snapshots.filter { it.role == ScreenRole.MESSAGE }
         val sentenceLike = messages.count { snap ->
             val kana = snap.text.count { it in 'ぁ'..'ゖ' || it in 'ァ'..'ヺ' }
             snap.text.isNotEmpty() && kana.toDouble() / snap.text.length >= 0.3
         }
-        val total = snapshots.size + droppedUiNodes
+        val total = if (rawNodes > 0) rawNodes else snapshots.size + droppedUiNodes
+        val sideTargets = snapshots.filter {
+            it.role == ScreenRole.MESSAGE || it.role == ScreenRole.LABEL || it.role == ScreenRole.HEADING
+        }
+        val boundsKnown = sideTargets.count { it.right > it.left }
+        val fullWidth = if (screenWidth > 0) {
+            messages.count { it.right > it.left && (it.right - it.left) >= screenWidth * 0.92 }
+        } else {
+            0
+        }
         return ScreenQuality(
             partnerNodes = snapshots.count { it.side == ScreenSide.PARTNER },
             selfNodes = snapshots.count { it.side == ScreenSide.SELF },
@@ -133,6 +289,15 @@ object StructuredScreenContext {
             } else {
                 0.0
             },
+            partnerStrongNodes = snapshots.count { it.side == ScreenSide.PARTNER && it.sideConfidence >= 0.65 },
+            partnerWeakNodes = snapshots.count { it.side == ScreenSide.PARTNER && it.sideConfidence < 0.65 },
+            messageNodes = messages.size,
+            droppedUiNodes = droppedUiNodes,
+            rawNodes = total,
+            editorPresent = editorPresent,
+            chatEvidence = chatEvidence,
+            fullWidthRatio = if (messages.isNotEmpty()) fullWidth.toDouble() / messages.size else 0.0,
+            boundsKnownRatio = if (sideTargets.isNotEmpty()) boundsKnown.toDouble() / sideTargets.size else 0.0,
         )
     }
 
@@ -224,7 +389,9 @@ class ExpressionBank(
             for (s in snapshots) {
                 if (s.role == ScreenRole.UI) continue
                 val source = StructuredScreenContext.sourceOf(s)
-                addText(map, s.text, source, s.side, s.capturedAt, s.order)
+                // 相手/自分の確信が弱いもの（全幅チャット推定）は重みを落とす
+                val scale = if (s.side == ScreenSide.UNKNOWN) 1.0 else 0.5 + 0.5 * s.sideConfidence
+                addText(map, s.text, source, s.side, s.capturedAt, s.order, scale)
             }
             return ExpressionBank(now, map)
         }
@@ -254,10 +421,11 @@ class ExpressionBank(
             side: ScreenSide,
             at: Long,
             order: Int,
+            weightScale: Double = 1.0,
         ) {
             for (surface in extractExpressions(text)) {
                 if (map.size >= MAX_ENTRIES && surface !in map) continue
-                val w = baseWeight(source)
+                val w = baseWeight(source) * weightScale
                 val old = map[surface]
                 if (old == null || w > old.baseWeight) {
                     map[surface] = Entry(surface, source, side, at, order, w)

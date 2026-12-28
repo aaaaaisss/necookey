@@ -128,47 +128,83 @@ class ScreenContextAccessibilityService : AccessibilityService() {
         val nodeList = ArrayList<ScreenNodeFilter.Node>()
         var rawChars = 0
         var nodes = 0
-        val stack = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
-        stack.addLast(root to 0)
+        var editorPresent = false
+        // 祖先情報つきで辿る（2026-12-28）: 吹き出し容器（クリック可能な祖先）の位置と
+        // resource-id を文字ノードへ渡す。文字ノード自体が全幅でも容器の寄りで相手/自分が分かる。
+        // 不可視の親で子まで捨てない（本文は不可視ノードからは取らない）。
+        // 入力欄・パスワードの配下は本文を取らない（editorPresent の有無だけ数える）。
+        class Frame(
+            val node: AccessibilityNodeInfo,
+            val depth: Int,
+            val sensitive: Boolean,
+            val container: android.graphics.Rect?,
+            val containerViewId: String,
+        )
+        val stack = ArrayDeque<Frame>()
+        stack.addLast(Frame(root, 0, false, null, ""))
         while (stack.isNotEmpty()) {
-            val (node, depth) = stack.removeLast()
+            val frame = stack.removeLast()
+            val node = frame.node
             nodes++
-            if (nodes > MAX_NODES || rawChars >= MAX_RAW_CHARS) continue
-            // 入力欄（自分が打っている欄）・パスワード欄は読まない
-            if (node.isPassword || node.isEditable) continue
-            if (!node.isVisibleToUser) continue
+            if (nodes > MAX_NODES) break
             val cls = node.className?.toString().orEmpty()
-            val heading = android.os.Build.VERSION.SDK_INT >= 28 && node.isHeading
             val bounds = android.graphics.Rect()
             node.getBoundsInScreen(bounds)
-            val text = node.text?.toString()
-            text?.takeIf { it.isNotBlank() }?.let {
-                nodeList.add(ScreenNodeFilter.Node(it, node.isClickable, heading, cls,
-                    editable = node.isEditable, focused = node.isFocused,
-                    left = bounds.left, top = bounds.top, right = bounds.right, bottom = bounds.bottom))
-                rawChars += it.length
+            val viewId = runCatching { node.viewIdResourceName }.getOrNull().orEmpty()
+            val sensitive = frame.sensitive || node.isPassword || node.isEditable
+            if (node.isEditable && !node.isPassword && node.isVisibleToUser) editorPresent = true
+            val isContainer = node.isClickable || node.isLongClickable
+            val childContainer = if (isContainer && bounds.width() > 0) bounds else frame.container
+            val childContainerId = if (isContainer && viewId.isNotEmpty()) viewId else frame.containerViewId
+            if (!sensitive && node.isVisibleToUser && rawChars < MAX_RAW_CHARS) {
+                val heading = android.os.Build.VERSION.SDK_INT >= 28 && node.isHeading
+                fun addNode(text: String, fromDescription: Boolean) {
+                    nodeList.add(ScreenNodeFilter.Node(
+                        text, node.isClickable, heading, cls,
+                        fromDescription = fromDescription,
+                        editable = false, focused = node.isFocused,
+                        left = bounds.left, top = bounds.top, right = bounds.right, bottom = bounds.bottom,
+                        viewId = viewId, depth = frame.depth, longClickable = node.isLongClickable,
+                        containerLeft = frame.container?.left ?: -1,
+                        containerTop = frame.container?.top ?: -1,
+                        containerRight = frame.container?.right ?: -1,
+                        containerBottom = frame.container?.bottom ?: -1,
+                        containerViewId = frame.containerViewId,
+                    ))
+                    rawChars += text.length
+                }
+                val text = node.text?.toString()
+                text?.takeIf { it.isNotBlank() }?.let { addNode(it, false) }
+                // Flutter・React Native・一部の WebView は表示の文字を text ではなく contentDescription に出す
+                node.contentDescription?.toString()?.takeIf { it.isNotBlank() && it != text }?.let {
+                    addNode(it, text.isNullOrBlank())
+                }
             }
-            // Flutter・React Native・一部の WebView は表示の文字を text ではなく contentDescription に出す
-            // （2026-11-15: チャットアプリの画面に 中野 が見えていても画面の語が 0 だった）
-            node.contentDescription?.toString()?.takeIf { it.isNotBlank() && it != text }?.let {
-                nodeList.add(ScreenNodeFilter.Node(it, node.isClickable, heading, cls, fromDescription = text.isNullOrBlank(),
-                    editable = node.isEditable, focused = node.isFocused,
-                    left = bounds.left, top = bounds.top, right = bounds.right, bottom = bounds.bottom))
-                rawChars += it.length
-            }
-            if (depth < MAX_DEPTH) {
-                for (i in node.childCount - 1 downTo 0) node.getChild(i)?.let { stack.addLast(it to depth + 1) }
+            if (frame.depth < MAX_DEPTH) {
+                for (i in node.childCount - 1 downTo 0) {
+                    node.getChild(i)?.let {
+                        stack.addLast(Frame(it, frame.depth + 1, sensitive, childContainer, childContainerId))
+                    }
+                }
             }
         }
         val texts = ScreenNodeFilter.select(nodeList, MAX_CHARS)
-        // 構造化スナップショット（役割・相手/自分・位置）と表現バンク（最終案 §4、影評価）。
+        // 構造化スナップショット（役割・相手/自分・位置）と表現バンク。
+        // 品質（落としたUI数込み）も一緒に保存し、診断集計が実数で見えるようにする。
         val rootBounds = android.graphics.Rect()
         root.getBoundsInScreen(rootBounds)
-        val snapshots = StructuredScreenContext.fromNodes(
-            nodeList, screenWidth = rootBounds.width(), now = System.currentTimeMillis(), maxChars = MAX_CHARS,
+        val result = StructuredScreenContext.analyze(
+            nodeList,
+            screenWidth = rootBounds.width(),
+            screenLeft = rootBounds.left,
+            screenTop = rootBounds.top,
+            screenHeight = rootBounds.height(),
+            editorPresent = editorPresent,
+            now = System.currentTimeMillis(),
+            maxChars = MAX_CHARS,
         )
         nodeList.clear()
-        ScreenContextStore.recordStructuredScreen(pkg, snapshots, System.currentTimeMillis())
+        ScreenContextStore.recordStructuredScreen(pkg, result.snapshots, result.quality, System.currentTimeMillis())
         // 語だけを残し、元の文字列はここで捨てる（recordScreen が語を取り出す）
         ScreenContextStore.recordScreen(pkg, texts, System.currentTimeMillis())
     }

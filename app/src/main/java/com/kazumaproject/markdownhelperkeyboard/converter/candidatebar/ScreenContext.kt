@@ -42,6 +42,7 @@ object ScreenContextStore {
     // 構造化画面文脈（最終案 §4.1）: ノード単位の役割・相手/自分つきスナップショットと表現バンク。
     // メモリのみ、画面の期限と同じ。既存の語集合（lexicon）とは別に持ち、挙動は変えない（影評価）。
     private val structured = LinkedHashMap<String, Pair<Long, List<ScreenNodeSnapshot>>>()
+    private val structuredQuality = LinkedHashMap<String, Pair<Long, StructuredScreenContext.ScreenQuality>>()
     private val expressionBanks = LinkedHashMap<String, ExpressionBank>()
 
     /**
@@ -112,16 +113,33 @@ object ScreenContextStore {
      * ユーザー補助サービスから: 構造化した画面ノード（[StructuredScreenContext.fromNodes]）。
      * 表現バンクもここで作る。保存しない・期限は画面と同じ・キーボードが出ている間だけ。
      */
-    fun recordStructuredScreen(pkg: String, snapshots: List<ScreenNodeSnapshot>, now: Long) {
+    fun recordStructuredScreen(pkg: String, snapshots: List<ScreenNodeSnapshot>, now: Long) =
+        recordStructuredScreen(pkg, snapshots, StructuredScreenContext.quality(snapshots), now)
+
+    fun recordStructuredScreen(
+        pkg: String,
+        snapshots: List<ScreenNodeSnapshot>,
+        quality: StructuredScreenContext.ScreenQuality,
+        now: Long,
+    ) {
         if (!keyboardVisible) return
         synchronized(lock) {
             structured.remove(pkg)
             structured[pkg] = now to snapshots
+            structuredQuality.remove(pkg)
+            structuredQuality[pkg] = now to quality
             expressionBanks.remove(pkg)
             expressionBanks[pkg] = ExpressionBank.fromSnapshots(snapshots, now)
             while (structured.size > MAX_APPS) structured.remove(structured.keys.first())
+            while (structuredQuality.size > MAX_APPS) structuredQuality.remove(structuredQuality.keys.first())
             while (expressionBanks.size > MAX_APPS) expressionBanks.remove(expressionBanks.keys.first())
         }
+    }
+
+    /** [pkg] の直近の画面品質（落としたUI数込み、期限内のみ）。診断集計用、数字だけ。 */
+    fun structuredQuality(pkg: String, now: Long): StructuredScreenContext.ScreenQuality? = synchronized(lock) {
+        val e = structuredQuality[pkg] ?: return@synchronized null
+        if (now - e.first > SCREEN_TTL_MS) null else e.second
     }
 
     /** [pkg] の構造化画面スナップショット（期限内のみ）。 */
@@ -333,7 +351,7 @@ object ScreenContextStore {
     /** 端末を閉じた・設定を切ったときなど。 */
     fun clear() = synchronized(lock) {
         editor = null; editorPkg = ""; editorClean = false; commits.clear(); screens.clear()
-        structured.clear(); expressionBanks.clear()
+        structured.clear(); structuredQuality.clear(); expressionBanks.clear()
         recent.clear(); recentApplied = 0; appliedByInput.clear()
         revision++; lexiconCache = null
     }
@@ -341,7 +359,7 @@ object ScreenContextStore {
     fun clearScreen() = synchronized(lock) {
         if (screens.isNotEmpty()) revision++
         screens.clear()
-        structured.clear(); expressionBanks.clear()
+        structured.clear(); structuredQuality.clear(); expressionBanks.clear()
     }
 
     // ---- ラティスの文脈ノード加点・画面のカタカナ語（ContextLexicon、2026-11-15） ----

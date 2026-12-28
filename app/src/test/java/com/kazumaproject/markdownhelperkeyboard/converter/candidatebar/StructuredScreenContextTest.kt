@@ -17,7 +17,9 @@ class StructuredScreenContextTest {
         assertEquals(3, snaps.size)
         assertEquals(ScreenSide.PARTNER, snaps[0].side)
         assertEquals(ScreenSide.SELF, snaps[1].side)
-        assertEquals(ScreenSide.UNKNOWN, snaps[2].side)
+        // 右寄り吹き出しがあるチャット画面では全幅の左寄り本文は相手（弱い推定、2026-12-28）
+        assertEquals(ScreenSide.PARTNER, snaps[2].side)
+        assertTrue(snaps[2].sideConfidence < 0.65)
         assertEquals(ScreenRole.MESSAGE, snaps[0].role)
     }
 
@@ -175,5 +177,94 @@ class NotationBundleTest {
         assertTrue(!NotationLayer.shadowEnabled)
         assertEquals(SumireLmGate.POOL_SIZE, SumireLmGate.pausePoolSize)
         assertEquals(SumireLmGate.poolSize, SumireLmGate.poolSizeFor(paused = false))
+    }
+}
+
+class StructuredScreenContextV2Test {
+    @Test
+    fun fullWidthPartnerInChatWithSelfBubble() {
+        // AIチャット型: 相手本文は全幅、自分の発話は右寄り吹き出し
+        val nodes = listOf(
+            ScreenNodeFilter.Node("相手の長い本文です。これは全幅に広がっています。", left = 16, top = 100, right = 984, bottom = 300),
+            ScreenNodeFilter.Node("わかった", left = 700, top = 340, right = 960, bottom = 400),
+        )
+        val r = StructuredScreenContext.analyze(nodes, screenWidth = 1000, screenHeight = 2000, editorPresent = true, now = 0L)
+        assertEquals(ScreenSide.PARTNER, r.snapshots[0].side)
+        assertTrue(r.snapshots[0].sideConfidence < 0.65) // 弱い推定
+        assertEquals(SideReason.FULL_WIDTH_CHAT, r.snapshots[0].sideReason)
+        assertEquals(ScreenSide.SELF, r.snapshots[1].side)
+        assertTrue(r.quality.hasPartner)
+        assertEquals(1, r.quality.partnerWeakNodes)
+        assertTrue(r.quality.chatEvidence)
+    }
+
+    @Test
+    fun fullWidthProseWithoutChatEvidenceStaysUnknown() {
+        // 記事・文書: 入力欄も右寄りも無ければ全幅本文を相手にしない
+        val nodes = listOf(
+            ScreenNodeFilter.Node("記事の本文です。これは全幅に広がっています。", left = 16, top = 100, right = 984, bottom = 300),
+        )
+        val r = StructuredScreenContext.analyze(nodes, screenWidth = 1000, screenHeight = 2000, now = 0L)
+        assertEquals(ScreenSide.UNKNOWN, r.snapshots[0].side)
+        assertTrue(!r.quality.hasPartner)
+    }
+
+    @Test
+    fun duplicateTextKeepsBubbleGeometry() {
+        // 親（全幅）と子（吹き出し幅）に同じ文がある形では子の位置で判定する
+        val nodes = listOf(
+            ScreenNodeFilter.Node("川の向こうへ行きたい。", left = 0, top = 100, right = 1000, bottom = 200),
+            ScreenNodeFilter.Node("川の向こうへ行きたい。", left = 20, top = 110, right = 420, bottom = 190),
+        )
+        val r = StructuredScreenContext.analyze(nodes, screenWidth = 1000, screenHeight = 2000, now = 0L)
+        assertEquals(1, r.snapshots.size)
+        assertEquals(ScreenSide.PARTNER, r.snapshots[0].side)
+        assertTrue(r.snapshots[0].sideConfidence >= 0.65)
+    }
+
+    @Test
+    fun containerBoundsAndViewIdHints() {
+        val nodes = listOf(
+            ScreenNodeFilter.Node(
+                "全幅の文字ノードです。でも容器は左寄りです。", left = 0, top = 100, right = 1000, bottom = 200,
+                containerLeft = 20, containerRight = 500,
+            ),
+            ScreenNodeFilter.Node(
+                "自分の発話です。", left = 0, top = 240, right = 1000, bottom = 320,
+                viewId = "com.example:id/message_user_bubble",
+            ),
+        )
+        val r = StructuredScreenContext.analyze(nodes, screenWidth = 1000, screenHeight = 2000, now = 0L)
+        assertEquals(ScreenSide.PARTNER, r.snapshots[0].side)
+        assertEquals(ScreenSide.SELF, r.snapshots[1].side)
+        assertEquals(SideReason.VIEW_ID, r.snapshots[1].sideReason)
+    }
+
+    @Test
+    fun uiNoiseCountedInQuality() {
+        val nodes = listOf(
+            ScreenNodeFilter.Node("コピー", clickable = true, left = 0, top = 0, right = 200, bottom = 60),
+            ScreenNodeFilter.Node("送信", clickable = true, left = 800, top = 0, right = 1000, bottom = 60),
+            ScreenNodeFilter.Node("川の向こうへ行きたい。", left = 20, top = 100, right = 420, bottom = 180),
+        )
+        val r = StructuredScreenContext.analyze(nodes, screenWidth = 1000, screenHeight = 2000, now = 0L)
+        assertEquals(2, r.quality.droppedUiNodes)
+        assertTrue(r.quality.uiNoiseRatio > 0.0)
+    }
+}
+
+class PredictionRankerTest {
+    @Test
+    fun dedupesAndBoostsScreenExpression() {
+        val bank = ExpressionBank.fromTexts(listOf("アーキテクチャ"), ExpressionSource.PARTNER, now = 0L)
+        val r = PredictionRanker.rank(
+            predictions = listOf("アーキテクチャー", "アーキテクチャ", "アーキテクチャ"),
+            textOf = { it },
+            nextWords = emptyList(),
+            toCandidate = { it.output },
+            expressionBank = bank,
+            now = 0L,
+        )
+        assertEquals(listOf("アーキテクチャ", "アーキテクチャー"), r.candidates)
     }
 }

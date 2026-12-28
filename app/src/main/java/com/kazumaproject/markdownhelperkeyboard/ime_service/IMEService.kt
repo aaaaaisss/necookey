@@ -207,6 +207,7 @@ import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.AiMarks
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.S9Discriminator
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.NotationLayer
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.Phase1Diagnostics
+import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.PredictionRanker
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.StructuredScreenContext
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.ScreenRole
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.ScreenSide
@@ -14313,11 +14314,17 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
 
         if (!shouldApplyCandidateResult(insertString, token)) return
         // 後続語は先頭に積まず、予測の並べ替えに「左文脈で前に使った」加点として混ぜる。
-        val merged = NextWordPolicy.mergeIntoPredictions(
+        // 予測の順位付け土台（PredictionRanker）: 後続語＋画面表現＋重複除去を一つのキーで。
+        val merged = PredictionRanker.rank(
             predictions = predictions,
             textOf = { it.string },
             nextWords = nextWords,
             toCandidate = ::nextWordCandidate,
+            expressionBank = if (screenContextAllowed()) {
+                ScreenContextStore.expressionBank(screenContextPackage(), System.currentTimeMillis())
+            } else {
+                null
+            },
             now = System.currentTimeMillis(),
         )
         necookeyShownNextWords = merged.backedBy
@@ -15206,7 +15213,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             screenContextPackage(), System.currentTimeMillis(),
         )
         val partnerTexts = snapshots
-            .filter { it.side == ScreenSide.PARTNER || it.role == ScreenRole.EDITOR }
+            .filter { (it.side == ScreenSide.PARTNER && it.sideConfidence >= 0.65) || it.role == ScreenRole.EDITOR }
             .map { it.text }
         if (partnerTexts.isEmpty()) return
         val classical = words.joinToString("") { it.output }
@@ -15332,12 +15339,11 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             pausePoolShadow(input, left, path.output)
             notationShadow(input, path.words)
             if (Phase1Diagnostics.enabled && screenContextAllowed()) {
-                val snaps = ScreenContextStore.structuredScreen(
+                // 品質は取得時に保存した実数（落としたUI数込み）を使う。
+                // スナップショットから作り直すと ui_noise が常に 0 になっていた（2026-12-28）。
+                ScreenContextStore.structuredQuality(
                     screenContextPackage(), System.currentTimeMillis(),
-                )
-                if (snaps.isNotEmpty()) {
-                    Phase1Diagnostics.recordScreen(StructuredScreenContext.quality(snaps))
-                }
+                )?.let { Phase1Diagnostics.recordScreen(it) }
             }
             writePhase1DiagnosticsFile()
             if (!s9On) return@launch
