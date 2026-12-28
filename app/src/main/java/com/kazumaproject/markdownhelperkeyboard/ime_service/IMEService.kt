@@ -9850,7 +9850,9 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             return
         }
         val spannable = createSpannableWithTail(string)
-        if (!(shouldStartLiveConversion(string) && isFlickOnlyMode == true)) {
+        // ちらつき対策: ライブ変換が最終形を書く入力では、生かなを先に書かない
+        // （生かな→変換の2回書きが入力欄のチカチカになる。最終形だけを1回書く）。
+        if (!shouldStartLiveConversion(string)) {
             setComposingTextPreEdit(
                 inputString = string,
                 spannableString = spannable,
@@ -9942,7 +9944,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
     ) {
         if (!candidateRefreshCoordinator.isCurrent(request)) return
         if (request.input.isEmpty() || inputString.value != request.input) return
-        if (!shouldStartLiveConversion(request.input) || isFlickOnlyMode != true) return
+        if (!shouldStartLiveConversion(request.input)) return
 
         applyRawComposingFallback(request.input)
     }
@@ -14574,10 +14576,14 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         val binding = mainLayoutBinding ?: return
         val row = binding.necookeyPredictionRow
         val adapter = necookeyPredictionAdapter ?: return
+        // ちらつき対策: 次の読みの変換中（rowInput != 現在の入力）でも行を消さず、
+        // 前の候補を出したまま最終結果で差し替える（消す→出すの繰り返しがチカチカになる）。
         val show = candidatesShown &&
             necookeyPredictionRowInput.isNotEmpty() &&
-            necookeyPredictionRowInput == inputString.value &&
+            inputString.value.isNotEmpty() &&
             shouldUseNecookeyTwoRowBar()
+        // 変換中の古い候補は表示だけ残し、タップは止める。
+        row.isEnabled = necookeyPredictionRowInput == inputString.value
         syncNecookeyChipStrip(binding, show)
         syncNecookeyKanaButton(binding, show)
         if (!show) {
@@ -15946,7 +15952,10 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
     private fun syncNecookeyChipStrip(binding: MainLayoutBinding, rowShown: Boolean) {
         val strip = binding.necookeyChipStrip
         val state = chipBarState
-        val show = rowShown && isChipBarMode() && state != null && state.reading == inputString.value
+        // ちらつき対策: 変換中は前のチップ列を出したままにし、タップだけ止める。
+        val stale = state != null && state.reading != inputString.value
+        val show = rowShown && isChipBarMode() && state != null && inputString.value.isNotEmpty()
+        strip.isEnabled = !stale
         if (!show) {
             if (strip.visibility != View.GONE) strip.visibility = View.GONE
             if (binding.suggestionRecyclerView.alpha != 1f) binding.suggestionRecyclerView.alpha = 1f
