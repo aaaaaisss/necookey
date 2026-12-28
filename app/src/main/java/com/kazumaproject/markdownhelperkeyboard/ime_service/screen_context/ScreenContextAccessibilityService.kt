@@ -9,6 +9,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import androidx.preference.PreferenceManager
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.ScreenContextStore
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.ScreenNodeFilter
+import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.StructuredScreenContext
 
 /**
  * 画面の文脈（設定「画面の文脈」は既定オン（2026-11-15）。ただしユーザー補助はユーザーが端末の設定で有効にしたときだけ動く）。読む範囲は最小限（2026-11-05 絞り込み）:
@@ -138,15 +139,21 @@ class ScreenContextAccessibilityService : AccessibilityService() {
             if (!node.isVisibleToUser) continue
             val cls = node.className?.toString().orEmpty()
             val heading = android.os.Build.VERSION.SDK_INT >= 28 && node.isHeading
+            val bounds = android.graphics.Rect()
+            node.getBoundsInScreen(bounds)
             val text = node.text?.toString()
             text?.takeIf { it.isNotBlank() }?.let {
-                nodeList.add(ScreenNodeFilter.Node(it, node.isClickable, heading, cls))
+                nodeList.add(ScreenNodeFilter.Node(it, node.isClickable, heading, cls,
+                    editable = node.isEditable, focused = node.isFocused,
+                    left = bounds.left, top = bounds.top, right = bounds.right, bottom = bounds.bottom))
                 rawChars += it.length
             }
             // Flutter・React Native・一部の WebView は表示の文字を text ではなく contentDescription に出す
             // （2026-11-15: チャットアプリの画面に 中野 が見えていても画面の語が 0 だった）
             node.contentDescription?.toString()?.takeIf { it.isNotBlank() && it != text }?.let {
-                nodeList.add(ScreenNodeFilter.Node(it, node.isClickable, heading, cls, fromDescription = text.isNullOrBlank()))
+                nodeList.add(ScreenNodeFilter.Node(it, node.isClickable, heading, cls, fromDescription = text.isNullOrBlank(),
+                    editable = node.isEditable, focused = node.isFocused,
+                    left = bounds.left, top = bounds.top, right = bounds.right, bottom = bounds.bottom))
                 rawChars += it.length
             }
             if (depth < MAX_DEPTH) {
@@ -154,7 +161,14 @@ class ScreenContextAccessibilityService : AccessibilityService() {
             }
         }
         val texts = ScreenNodeFilter.select(nodeList, MAX_CHARS)
+        // 構造化スナップショット（役割・相手/自分・位置）と表現バンク（最終案 §4、影評価）。
+        val rootBounds = android.graphics.Rect()
+        root.getBoundsInScreen(rootBounds)
+        val snapshots = StructuredScreenContext.fromNodes(
+            nodeList, screenWidth = rootBounds.width(), now = System.currentTimeMillis(), maxChars = MAX_CHARS,
+        )
         nodeList.clear()
+        ScreenContextStore.recordStructuredScreen(pkg, snapshots, System.currentTimeMillis())
         // 語だけを残し、元の文字列はここで捨てる（recordScreen が語を取り出す）
         ScreenContextStore.recordScreen(pkg, texts, System.currentTimeMillis())
     }

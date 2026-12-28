@@ -166,6 +166,8 @@
     <string name="st_section_s9_marks">AI の印（S9）</string>
     <string name="st_s9_marks">AI の印を出す</string>
     <string name="st_s9_marks_summary">打つ手が止まったとき、AI（S9）が別の変換をはっきり勧めるチップに小さな点を付けます。点のチップをタップで AI の変換に。入力中の文字は変わりません</string>
+    <string name="st_phase1_diagnostics">第1期の実機確認ログ（開発用）</string>
+    <string name="st_phase1_diagnostics_summary">既定オフ。オンの間だけ、AI検証・停止時候補拡大・表記同調を影で計算し、件数と遅延だけをメモリに集計します。表示や確定は変わらず、画面の文章は保存しません</string>
     <string name="st_s9_model_import">AI のモデルを読み込む</string>
     <string name="st_s9_model_not_loaded">未読み込み: shuntelligence-v9 の kkc_lex_v6.bin と kkc_model_s9v5.bin（計 約 105MB）を選んでください（1 つずつでも可）</string>
     <string name="st_s9_model_loaded">読み込み済み（%1$s）</string>

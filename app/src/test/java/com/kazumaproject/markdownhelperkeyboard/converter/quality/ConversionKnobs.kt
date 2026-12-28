@@ -61,6 +61,23 @@ internal object ConversionKnobs {
         SystemDictionaryErrata.oddPenalty = 0
         SystemDictionaryErrata.oddKana = 0
         SystemDictionaryErrata.oddPenaltyB = 0
+        com.kazumaproject.markdownhelperkeyboard.converter.graph.GraphBuilder.dedupKeyV2 = true
+        com.kazumaproject.markdownhelperkeyboard.converter.graph.GraphBuilder.kanaSpanNodes = false
+        com.kazumaproject.markdownhelperkeyboard.converter.graph.GraphBuilder.kanaSpanBase = 20000
+        com.kazumaproject.markdownhelperkeyboard.converter.graph.GraphBuilder.kanaSpanPerChar = 2000
+        com.kazumaproject.markdownhelperkeyboard.converter.graph.GraphBuilder.kanaSpanKataExtra = 500
+        com.kazumaproject.markdownhelperkeyboard.converter.graph.GraphBuilder.kanaSpanParticlePenalty = 3000
+        com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.SumireLmGate.poolDiversity = false
+        com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.SumireLmGate.poolSize = com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.SumireLmGate.POOL_SIZE
+        com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.SumireLmGate.expressionBankWeight = 0.0
+        com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.FindPath.connScalePermille = 1000
+        com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.FindPath.wordScalePermille = 1000
+        com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.FindPath.unknownOffset = 0
+        com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.FindPath.systemOffset = 0
+        com.kazumaproject.markdownhelperkeyboard.converter.graph.GraphBuilder.kanaSpanExprOnly = false
+        com.kazumaproject.markdownhelperkeyboard.converter.graph.GraphBuilder.kanaSpanExprBase = 9000
+        com.kazumaproject.markdownhelperkeyboard.converter.graph.GraphBuilder.kanaSpanExprPerChar = 800
+        com.kazumaproject.markdownhelperkeyboard.converter.graph.ContextLexicon.kanaAfterKanjiCompoundEnabled = false
     }
 
     fun set(key: String, value: String) {
@@ -150,6 +167,25 @@ internal object ConversionKnobs {
             "lctx" -> lctx = value == "1"
             "ng" -> com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.SumireLmGate.numberGuard = value == "1"
             "pg" -> com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.SumireLmGate.properNounGuard = value == "1"
+            "pgm" -> com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.SumireLmGate.properNounGuardMargin = value.toDouble()
+            "enumcap" -> com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.FindPath.enumCap = value.toInt()
+            "dedup2" -> com.kazumaproject.markdownhelperkeyboard.converter.graph.GraphBuilder.dedupKeyV2 = value == "1"
+            "kana" -> com.kazumaproject.markdownhelperkeyboard.converter.graph.GraphBuilder.kanaSpanNodes = value == "1"
+            "kanabase" -> com.kazumaproject.markdownhelperkeyboard.converter.graph.GraphBuilder.kanaSpanBase = value.toInt()
+            "kanaper" -> com.kazumaproject.markdownhelperkeyboard.converter.graph.GraphBuilder.kanaSpanPerChar = value.toInt()
+            "kanakata" -> com.kazumaproject.markdownhelperkeyboard.converter.graph.GraphBuilder.kanaSpanKataExtra = value.toInt()
+            "kanapen" -> com.kazumaproject.markdownhelperkeyboard.converter.graph.GraphBuilder.kanaSpanParticlePenalty = value.toInt()
+            "poolsize" -> com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.SumireLmGate.poolSize = value.toInt()
+            "div" -> com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.SumireLmGate.poolDiversity = value == "1"
+            "expr" -> com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.SumireLmGate.expressionBankWeight = value.toDouble()
+            "conn" -> com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.FindPath.connScalePermille = value.toInt()
+            "word" -> com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.FindPath.wordScalePermille = value.toInt()
+            "unko" -> com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.FindPath.unknownOffset = value.toInt()
+            "syso" -> com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.FindPath.systemOffset = value.toInt()
+            "kexpr" -> com.kazumaproject.markdownhelperkeyboard.converter.graph.GraphBuilder.kanaSpanExprOnly = value == "1"
+            "kexprbase" -> com.kazumaproject.markdownhelperkeyboard.converter.graph.GraphBuilder.kanaSpanExprBase = value.toInt()
+            "kexprper" -> com.kazumaproject.markdownhelperkeyboard.converter.graph.GraphBuilder.kanaSpanExprPerChar = value.toInt()
+            "hexpr" -> com.kazumaproject.markdownhelperkeyboard.converter.graph.ContextLexicon.kanaAfterKanjiCompoundEnabled = value == "1"
             else -> error("unknown knob $key")
         }
     }

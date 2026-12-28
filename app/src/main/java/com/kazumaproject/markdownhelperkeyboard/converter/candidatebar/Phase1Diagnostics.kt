@@ -1,0 +1,141 @@
+package com.kazumaproject.markdownhelperkeyboard.converter.candidatebar
+
+/**
+ * 第1期「既定オンへの最短路」の実機確認用集計（2026-12-28）。
+ *
+ * 画面文・読み・表記そのものは一切保持しない。件数・割合・遅延だけを
+ * メモリ内に集計し、[summary] で確認項目ごとの数字を返す。
+ * 既定オフ（設定 `necookey_phase1_diagnostics`）。オフの間は記録もしない。
+ * 自動採用そのものはここでは行わない（実機確認後に設定既定オフで出す）。
+ */
+object Phase1Diagnostics {
+    const val PREF_KEY = "necookey_phase1_diagnostics"
+
+    @Volatile var enabled: Boolean = false
+
+    /** 受け入れ記録の由来（provenance）。長期学習への投入可否は由来で分ける。 */
+    enum class Provenance { USER, S9_AUTO, S9_MARK, S9_REJECT, PARTNER, NOTATION }
+
+    private const val MAX_SAMPLES = 512
+    private val lock = Any()
+
+    private var screenSamples = 0
+    private var screenWithPartner = 0
+    private var uiNoiseSum = 0.0
+    private var sentenceLikeSum = 0.0
+    private var sideKnownSum = 0.0
+
+    private var decisions = 0
+    private var autoAdopt = 0
+    private var mark = 0
+    private var keepClassical = 0
+    private var protectedDecisions = 0
+    private var classicalKnown = 0
+    private var s9Known = 0
+
+    private var pauseRuns = 0
+    private var pauseChanged = 0
+    private val s9Ms = ArrayList<Long>()
+    private val pauseMs = ArrayList<Long>()
+    private val acceptance = HashMap<Provenance, IntArray>() // [accepted, rejected]
+
+    fun reset() = synchronized(lock) {
+        screenSamples = 0; screenWithPartner = 0
+        uiNoiseSum = 0.0; sentenceLikeSum = 0.0; sideKnownSum = 0.0
+        decisions = 0; autoAdopt = 0; mark = 0; keepClassical = 0
+        protectedDecisions = 0; classicalKnown = 0; s9Known = 0
+        pauseRuns = 0; pauseChanged = 0
+        s9Ms.clear(); pauseMs.clear(); acceptance.clear()
+    }
+
+    fun recordScreen(q: StructuredScreenContext.ScreenQuality) {
+        if (!enabled) return
+        synchronized(lock) {
+            screenSamples++
+            if (q.hasPartner) screenWithPartner++
+            uiNoiseSum += q.uiNoiseRatio
+            sentenceLikeSum += q.sentenceLikeRatio
+            val sides = q.partnerNodes + q.selfNodes + q.unknownSideNodes
+            if (sides > 0) sideKnownSum += (q.partnerNodes + q.selfNodes).toDouble() / sides
+        }
+    }
+
+    fun recordDecisions(list: List<S9Discriminator.ShadowDecision>) {
+        if (!enabled || list.isEmpty()) return
+        synchronized(lock) {
+            for (d in list) {
+                decisions++
+                when (d.decision) {
+                    ProtectedSegments.Decision.AUTO_ADOPT -> autoAdopt++
+                    ProtectedSegments.Decision.MARK -> mark++
+                    ProtectedSegments.Decision.KEEP_CLASSICAL -> keepClassical++
+                }
+                if (d.protected) protectedDecisions++
+                if (d.classicalRecordKnown) classicalKnown++
+                if (d.s9RecordKnown) s9Known++
+            }
+        }
+    }
+
+    fun recordS9Ms(ms: Long) {
+        if (!enabled || ms < 0) return
+        synchronized(lock) { if (s9Ms.size < MAX_SAMPLES) s9Ms += ms }
+    }
+
+    fun recordPause(ms: Long, topChanged: Boolean) {
+        if (!enabled) return
+        synchronized(lock) {
+            pauseRuns++
+            if (topChanged) pauseChanged++
+            if (ms >= 0 && pauseMs.size < MAX_SAMPLES) pauseMs += ms
+        }
+    }
+
+    /** 自動採用・印選択などの受け入れ/却下を由来つきで数える（本文は残さない）。 */
+    fun recordAcceptance(provenance: Provenance, accepted: Boolean) {
+        if (!enabled) return
+        synchronized(lock) {
+            val a = acceptance.getOrPut(provenance) { IntArray(2) }
+            a[if (accepted) 0 else 1]++
+        }
+    }
+
+    private fun percentile(samples: List<Long>, p: Double): Long {
+        if (samples.isEmpty()) return -1
+        val sorted = samples.sorted()
+        val idx = ((sorted.size - 1) * p).toInt().coerceIn(0, sorted.size - 1)
+        return sorted[idx]
+    }
+
+    private fun ratio(num: Int, den: Int): String =
+        if (den == 0) "n/a" else "%.3f".format(num.toDouble() / den)
+
+    /** 実機確認の数字を1行ずつ返す。画面文・読み・表記は含まない。 */
+    fun summary(): String = synchronized(lock) {
+        val sb = StringBuilder()
+        sb.appendLine("phase1 diagnostics (memory only, no screen text stored)")
+        sb.appendLine(
+            "screen: samples=$screenSamples partner_rate=${ratio(screenWithPartner, screenSamples)} " +
+                "ui_noise_avg=${if (screenSamples == 0) "n/a" else "%.3f".format(uiNoiseSum / screenSamples)} " +
+                "sentence_like_avg=${if (screenSamples == 0) "n/a" else "%.3f".format(sentenceLikeSum / screenSamples)} " +
+                "side_known_avg=${if (screenSamples == 0) "n/a" else "%.3f".format(sideKnownSum / screenSamples)}"
+        )
+        sb.appendLine(
+            "decisions: n=$decisions auto=$autoAdopt mark=$mark keep=$keepClassical " +
+                "protected=$protectedDecisions protected_rate=${ratio(protectedDecisions, decisions)} " +
+                "classical_known_rate=${ratio(classicalKnown, decisions)} s9_known_rate=${ratio(s9Known, decisions)}"
+        )
+        sb.appendLine(
+            "latency_ms: s9 n=${s9Ms.size} p50=${percentile(s9Ms, 0.50)} p95=${percentile(s9Ms, 0.95)} " +
+                "pause_pool n=${pauseMs.size} p50=${percentile(pauseMs, 0.50)} p95=${percentile(pauseMs, 0.95)}"
+        )
+        sb.appendLine(
+            "pause_pool: runs=$pauseRuns top_changed=$pauseChanged changed_rate=${ratio(pauseChanged, pauseRuns)}"
+        )
+        for (p in Provenance.values()) {
+            val a = acceptance[p] ?: continue
+            sb.appendLine("acceptance[$p]: accepted=${a[0]} rejected=${a[1]} rate=${ratio(a[0], a[0] + a[1])}")
+        }
+        sb.toString().trimEnd()
+    }
+}

@@ -155,13 +155,61 @@ class ContextLexicon private constructor(
         private fun isHiraganaOrBar(c: Char): Boolean = c in 'ぁ'..'ゖ' || c == 'ー'
 
         /**
+         * 漢字2字以上の直後のひらがな並びも語の始まりとして拾うか（影評価、既定オフ）。
+         * 「学校いった」の「いった」「昨日ねむい」の「ねむい」のように、漢字複合語（多くは名詞）の
+         * 直後に助詞なしで続くかな表記の語が対象。漢字1字の直後は送り仮名（見ている・溜める・
+         * 美味しい の し等）が大半なので対象にしない。評価ノブ hexpr で切り替える。
+         */
+        @Volatile
+        @JvmStatic
+        var kanaAfterKanjiCompoundEnabled: Boolean = false
+
+        /** 漢字複合語の直後でも語として拾わない送り仮名・助動詞・接尾辞型の始まり。 */
+        private val OKURIGANA_LIKE_PREFIXES = listOf(
+            // 形容詞の送り仮名（美味しかった・美味しく・美味しさ・美味しげ・美味しそう）
+            "しかった", "しく", "しさ", "しげ", "しそう", "しい",
+            // 過去・推量・様態の接尾（残念だった は だっ で止まる。漢字2字+かった型）
+            "かった", "らしい", "みたい", "っぽい", "すぎ", "がち",
+            // 丁寧・付属語（勉強しました・学校かも/かな・先生ばかり/ほど/くらい）
+            "まし", "かも", "かな", "かね", "ばかり", "ほど", "くらい", "ぐらい", "なんて",
+        )
+
+        /** 人名の敬称接尾辞（田中さんが の さんが を語として拾わない）。 */
+        private val HONORIFIC_SUFFIXES = listOf("さん", "くん", "ちゃん", "さま", "たち", "ども")
+
+        /** [w] が送り仮名・助動詞・接尾辞の断片らしいか（表現バンクの抽出でも共用）。 */
+        fun isOkuriganaLikeKana(w: String): Boolean {
+            // ありがとう・ありがたい は あり（機能語）で始まるが独立した語
+            if (w.startsWith("ありがと") || w.startsWith("ありがた")) return false
+            if (OKURIGANA_LIKE_PREFIXES.any { w.startsWith(it) }) return true
+            if (HIRAGANA_STOP_PREFIXES.any { w.startsWith(it) }) return true
+            // 敬称＋助詞の断片（さんが・さんの・さんから・くんのお）。
+            // さんぽ のような独立した語は後ろが助詞でないので拾う。
+            for (suf in HONORIFIC_SUFFIXES) {
+                if (w == suf) return true
+                if (w.startsWith(suf) && w.length > suf.length &&
+                    (w[suf.length] in LEAD_PARTICLES || w.startsWith("から", suf.length) ||
+                        w.startsWith("けど", suf.length))
+                ) {
+                    return true
+                }
+            }
+            return false
+        }
+
+        /**
          * 文 [text] の中のひらがなだけの語（[MIN_HIRAGANA]..[MAX_HIRAGANA] 字）。形態素解析は無いので、誤って当たらないよう狭く取る:
          *  - 始まり: ひらがなの並びの先頭（前が漢字・カタカナなら先頭の助詞 1 字の後だけ。漢字の後の並びは送り仮名・助動詞が多い）、
          *    または並びの中の区切り（[INNER_BREAKS]）の後。
+         *    [includeAfterKanjiCompound] のときだけ、漢字2字以上の直後の並び先頭も始まりにする
+         *    （学校いった・昨日ねむい。送り仮名型は [OKURIGANA_LIKE_PREFIXES] で除く）。
          *  - 終わり: 並びの終わり、または文末の助詞・つなぎ（[STRONG_ENDS]）の前。並びの先頭からの語は助詞（[PARTICLE_ENDS]）の前でもよい。
          *  - 機能語・ごく一般的な語で始まるもの（[HIRAGANA_STOP_PREFIXES]）・っ ー で終わるものは入れない。
          */
-        fun hiraganaWordsOf(text: String): Set<String> {
+        fun hiraganaWordsOf(
+            text: String,
+            includeAfterKanjiCompound: Boolean = kanaAfterKanjiCompoundEnabled,
+        ): Set<String> {
             val out = LinkedHashSet<String>()
             var i = 0
             while (i < text.length) {
@@ -171,19 +219,38 @@ class ContextLexicon private constructor(
                 val run = text.substring(i, j)
                 val afterWord = i > 0 && (isKanji(text[i - 1]) || isKatakana(text[i - 1]))
                 val afterKanji = i > 0 && isKanji(text[i - 1])
+                // 直前の漢字の並びの長さ（学校=2、見=1）。2字以上は名詞複合語が多く、
+                // 直後のかなは送り仮名より独立した語（いった・ねむい）である割合が高い。
+                var prevKanjiRun = 0
+                if (afterKanji) {
+                    var p = i - 1
+                    while (p >= 0 && isKanji(text[p])) { prevKanjiRun++; p-- }
+                }
                 val heads = LinkedHashMap<Int, Boolean>() // 始まり → 助詞の前で終わってよいか
+                val guardedHeads = HashSet<Int>() // 漢字複合語直後から拾う始まり（送り仮名型を除く）
                 if (!afterWord) heads[0] = true
                 else if (run[0] in LEAD_PARTICLES) heads[1] = true
                 else if (!afterKanji) heads[0] = true
+                else if (includeAfterKanjiCompound && prevKanjiRun >= 2) {
+                    heads[0] = true
+                    guardedHeads += 0
+                }
                 // 区切りは位置の順に見る。1 字の助詞は、その前に直前の始まりから 2 字以上の語があるときだけ（いつ|も|やさしい は区切るが、
                 // おもしろい の も・はしって の は では区切らない: 白い・知って に当てない）
-                val breaks = ArrayList<Pair<Int, Int>>()
+                val breaks = ArrayList<Triple<Int, Int, Boolean>>() // 位置, 長さ, 送り仮名型除去つきか
                 for (b in INNER_BREAKS) {
                     var p = run.indexOf(b)
-                    while (p >= 0) { breaks.add(p to b.length); p = run.indexOf(b, p + 1) }
+                    while (p >= 0) { breaks.add(Triple(p, b.length, false)); p = run.indexOf(b, p + 1) }
+                }
+                if (includeAfterKanjiCompound) {
+                    // それかわいいね の かわいい（指示詞の直後）。既定抽出は変えないため影側だけ。
+                    for (b in listOf("それ", "これ", "あれ")) {
+                        var p = run.indexOf(b)
+                        while (p >= 0) { breaks.add(Triple(p, b.length, true)); p = run.indexOf(b, p + 1) }
+                    }
                 }
                 breaks.sortWith(compareBy({ it.first }, { -it.second }))
-                for ((p, len) in breaks) {
+                for ((p, len, guarded) in breaks) {
                     val h = p + len
                     if (h >= run.length) continue
                     // 漢字の直後の並びでは、先頭が送り仮名なので 2 字以下の区切りは先頭の助詞以降だけ（見|ても の でも を区切りにしない。旅行|ほんとに は区切る）
@@ -194,6 +261,7 @@ class ContextLexicon private constructor(
                         if (prevLen < 2) continue
                     }
                     heads.putIfAbsent(h, false)
+                    if (guarded) guardedHeads += h
                 }
                 for ((h, particleEnd) in heads) {
                     for (e in h + MIN_HIRAGANA..minOf(run.length, h + MAX_HIRAGANA)) {
@@ -201,7 +269,14 @@ class ContextLexicon private constructor(
                         if (!ok) continue
                         val w = run.substring(h, e)
                         if (w.last() == 'っ' || w.last() == 'ー' || w.first() == 'ー' || w.first() in "ぁぃぅぇぉっゃゅょゎんを") continue
-                        if (HIRAGANA_STOP_PREFIXES.any { w.startsWith(it) }) continue
+                        // 影側の始まりでは文末助詞つきの全体（かわいいね）も入れない（かわいい だけでよい）
+                        if (h in guardedHeads && e == run.length && w.length >= 4 &&
+                            w.last() in "ねよなわさぞ"
+                        ) continue
+                        val arigato = includeAfterKanjiCompound &&
+                            (w.startsWith("ありがと") || w.startsWith("ありがた"))
+                        if (!arigato && HIRAGANA_STOP_PREFIXES.any { w.startsWith(it) }) continue
+                        if (h in guardedHeads && isOkuriganaLikeKana(w)) continue
                         out.add(w)
                     }
                 }

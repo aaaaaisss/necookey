@@ -1015,6 +1015,62 @@ class FindPath(
         @JvmStatic
         var digitCounterLicense: Boolean = true
 
+        /**
+         * 内部列挙の上限（根幹第3段階の計測用ノブ、既定64=現行）。
+         * system ngram が効く文では n=50 でも n=200 でも内部列挙はこの値で頭打ちになる。
+         * enum_cut の救済上限を測るためだけに上げる。既定は変えない。
+         */
+        @Volatile
+        @JvmStatic
+        var enumCap: Int = 64
+
+        /** コスト校正の小実験用（既定は現行と同一）。倍率は permille。 */
+        @Volatile @JvmStatic var connScalePermille: Int = 1000
+        @Volatile @JvmStatic var wordScalePermille: Int = 1000
+        @Volatile @JvmStatic var unknownOffset: Int = 0
+        @Volatile @JvmStatic var systemOffset: Int = 0
+
+        /**
+         * 品詞・口語形校正の本番接続口（既定オフ）: 出自ビット（NodeProvenance）ごとの
+         * 語コストオフセット。空の間は挙動不変。教師つき校正（pos_calib.py）の
+         * オフセットを入れる場合は、big/最小対の最終1位で直し/壊し（壊し2倍）・
+         * 高い誤り・全部かな化を測ってから既定化する。複数ビットが立つノードは
+         * 合流した出自のうち最小のオフセットだけを効かせる（二重計上を避ける）。
+         */
+        @Volatile @JvmStatic var provenanceOffsets: Map<Int, Int> = emptyMap()
+
+        @JvmStatic
+        fun provenanceOffset(node: Node): Int {
+            val table = provenanceOffsets
+            if (table.isEmpty() || node.provenance == 0) return 0
+            var best: Int? = null
+            var mask = node.provenance
+            while (mask != 0) {
+                val bit = mask and -mask
+                table[bit]?.let { if (best == null || it < best!!) best = it }
+                mask = mask xor bit
+            }
+            return best ?: 0
+        }
+
+        @JvmStatic
+        fun calibratedWordCost(node: Node): Int {
+            val prov = provenanceOffset(node)
+            if (wordScalePermille == 1000 && unknownOffset == 0 && systemOffset == 0) {
+                return node.adjustedScore + prov
+            }
+            val off = when (node.candidateSource) {
+                CandidateSource.UNKNOWN -> unknownOffset
+                CandidateSource.SYSTEM -> systemOffset
+                else -> 0
+            }
+            return (node.adjustedScore.toLong() * wordScalePermille / 1000).toInt() + off + prov
+        }
+
+        @JvmStatic
+        fun calibratedConnCost(raw: Int): Int =
+            if (connScalePermille == 1000) raw else (raw.toLong() * connScalePermille / 1000).toInt()
+
         /** 診断用（既定 null、評価テストだけが使う）: 前向き DP の直前（刈る前）のラティスの写しと連接表を渡す。 */
         @Volatile
         @JvmStatic
@@ -1024,7 +1080,7 @@ class FindPath(
         @JvmStatic
         fun probeEdgeCost(prev: Node, node: Node, connectionMatrix: ConnectionMatrix.CostTable): Int =
             if (LearnedCost.table != null) LearnedCost.edgeCost(prev, node, connectionMatrix) else
-            ParticleDropConnection.cost(prev, node, connectionMatrix, connectionMatrix.cost(prev.r.toInt(), node.l.toInt())) +
+            ParticleDropConnection.cost(prev, node, connectionMatrix, calibratedConnCost(connectionMatrix.cost(prev.r.toInt(), node.l.toInt()))) +
                 PosPairPenalty.cost(prev, node) + ContextRules.cost(prev, node) + LatticeLmCost.correction(prev, node) + LatticeRules.cost(prev, node)
 
         @JvmStatic
@@ -1182,7 +1238,7 @@ class FindPath(
                         prev = prevNode,
                         node = currentNode,
                         connectionMatrix = connectionMatrix,
-                    ) + currentNode.adjustedScore + ngramRuleScorer.score(
+                    ) + calibratedWordCost(currentNode) + ngramRuleScorer.score(
                         prevNode = prevNode,
                         currentNode = currentNode,
                         nextNode1 = element.next?.node,
@@ -1210,7 +1266,7 @@ class FindPath(
             val nodes = graph[i] ?: continue
 
             for (node in nodes) {
-                val nodeScore = node.adjustedScore
+                val nodeScore = calibratedWordCost(node)
                 var score = Int.MAX_VALUE
                 var bestPrev: Node? = null
                 val prevNodes = getPrevNodes(graph, node, i)
@@ -1264,7 +1320,7 @@ class FindPath(
             val nodes = graph[i] ?: continue
 
             for (node in nodes) {
-                val nodeScore = node.adjustedScore
+                val nodeScore = calibratedWordCost(node)
                 var score = Int.MAX_VALUE
                 var bestPrev: Node? = null
                 val prevNodes = getPrevNodes(graph, node, i)
@@ -1392,7 +1448,7 @@ class FindPath(
                 prev = previousNode,
                 node = currentNode,
                 connectionMatrix = connectionMatrix,
-            ) + currentNode.adjustedScore + ngramRuleScorer.score(
+            ) + calibratedWordCost(currentNode) + ngramRuleScorer.score(
                 prevNode = previousNode,
                 currentNode = currentNode,
                 nextNode1 = element.next?.node,
@@ -1488,7 +1544,7 @@ class FindPath(
         connectionMatrix: ConnectionMatrix.CostTable,
     ): Int {
         if (LearnedCost.table != null) return LearnedCost.edgeCost(prev, node, connectionMatrix)
-        return ParticleDropConnection.cost(prev, node, connectionMatrix, connectionMatrix.cost(prev.r.toInt(), node.l.toInt())) +
+        return ParticleDropConnection.cost(prev, node, connectionMatrix, calibratedConnCost(connectionMatrix.cost(prev.r.toInt(), node.l.toInt()))) +
             PosPairPenalty.cost(prev, node) +
             ContextRules.cost(prev, node) +
             LatticeLmCost.correction(prev, node) + // 案2（表が null なら 0）
@@ -1719,7 +1775,7 @@ class FindPath(
         val systemNgramSafetyCandidateCount = if (systemNgramDictionary.ruleCount == 0) {
             n
         } else {
-            maxOf(n * 4, 32).coerceAtMost(64)
+            maxOf(n * 4, 32).coerceAtMost(enumCap)
         }
         val internalCandidateCount = if (!systemNgramMayAffectCandidates) {
             n
@@ -1883,7 +1939,7 @@ class FindPath(
                         prev = prevNode,
                         node = currentNode,
                         connectionMatrix = connectionMatrix,
-                    ) + currentNode.adjustedScore + ngramRuleScorer.score(
+                    ) + calibratedWordCost(currentNode) + ngramRuleScorer.score(
                         prevNode = prevNode,
                         currentNode = currentNode,
                         nextNode1 = element.next?.node,

@@ -39,6 +39,10 @@ object ScreenContextStore {
     private var editorClean = false
     private val commits = LinkedHashMap<String, ArrayDeque<Entry>>()
     private val screens = LinkedHashMap<String, Entry>()
+    // 構造化画面文脈（最終案 §4.1）: ノード単位の役割・相手/自分つきスナップショットと表現バンク。
+    // メモリのみ、画面の期限と同じ。既存の語集合（lexicon）とは別に持ち、挙動は変えない（影評価）。
+    private val structured = LinkedHashMap<String, Pair<Long, List<ScreenNodeSnapshot>>>()
+    private val expressionBanks = LinkedHashMap<String, ExpressionBank>()
 
     /**
      * 入力欄の前後（パスワード欄・学習しない欄では呼ばない）。[clean] = 変換中の文字列が無いときに読んだ（前後が正確）。
@@ -102,6 +106,37 @@ object ScreenContextStore {
             if (words.isNotEmpty()) screens[pkg] = Entry(joined, now)
             while (screens.size > MAX_APPS) screens.remove(screens.keys.first())
         }
+    }
+
+    /**
+     * ユーザー補助サービスから: 構造化した画面ノード（[StructuredScreenContext.fromNodes]）。
+     * 表現バンクもここで作る。保存しない・期限は画面と同じ・キーボードが出ている間だけ。
+     */
+    fun recordStructuredScreen(pkg: String, snapshots: List<ScreenNodeSnapshot>, now: Long) {
+        if (!keyboardVisible) return
+        synchronized(lock) {
+            structured.remove(pkg)
+            structured[pkg] = now to snapshots
+            expressionBanks.remove(pkg)
+            expressionBanks[pkg] = ExpressionBank.fromSnapshots(snapshots, now)
+            while (structured.size > MAX_APPS) structured.remove(structured.keys.first())
+            while (expressionBanks.size > MAX_APPS) expressionBanks.remove(expressionBanks.keys.first())
+        }
+    }
+
+    /** [pkg] の構造化画面スナップショット（期限内のみ）。 */
+    fun structuredScreen(pkg: String, now: Long): List<ScreenNodeSnapshot> = synchronized(lock) {
+        val e = structured[pkg] ?: return@synchronized emptyList()
+        if (now - e.first > SCREEN_TTL_MS) emptyList() else e.second
+    }
+
+    /** [pkg] の表現バンク（期限内のみ）。構造化記録が無ければ、画面の語集合から作る（オフライン評価用）。 */
+    fun expressionBank(pkg: String, now: Long): ExpressionBank? = synchronized(lock) {
+        val bank = expressionBanks[pkg]
+        if (bank != null && now - bank.capturedAt <= SCREEN_TTL_MS) return@synchronized bank
+        val sc = screens[pkg]?.takeIf { now - it.time <= SCREEN_TTL_MS } ?: return@synchronized null
+        val texts = sc.text.split('\n').filter { isPlainWordLine(it) }
+        if (texts.isEmpty()) null else ExpressionBank.fromTexts(texts, now = sc.time)
     }
 
     /** 直近に読んだ画面の文の末尾（アプリ名 \u0000 文、メモリだけ）。変換ミスの記録の scr= 列用（2026-12-10）。 */
@@ -298,6 +333,7 @@ object ScreenContextStore {
     /** 端末を閉じた・設定を切ったときなど。 */
     fun clear() = synchronized(lock) {
         editor = null; editorPkg = ""; editorClean = false; commits.clear(); screens.clear()
+        structured.clear(); expressionBanks.clear()
         recent.clear(); recentApplied = 0; appliedByInput.clear()
         revision++; lexiconCache = null
     }
@@ -305,6 +341,7 @@ object ScreenContextStore {
     fun clearScreen() = synchronized(lock) {
         if (screens.isNotEmpty()) revision++
         screens.clear()
+        structured.clear(); expressionBanks.clear()
     }
 
     // ---- ラティスの文脈ノード加点・画面のカタカナ語（ContextLexicon、2026-11-15） ----

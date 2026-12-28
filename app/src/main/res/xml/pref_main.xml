@@ -154,6 +154,11 @@
                 android:key="necookey_s9_marks"
                 android:summary="@string/st_s9_marks_summary"
                 android:title="@string/st_s9_marks" />
+            <SwitchPreferenceCompat
+                android:defaultValue="false"
+                android:key="necookey_phase1_diagnostics"
+                android:summary="@string/st_phase1_diagnostics_summary"
+                android:title="@string/st_phase1_diagnostics" />
             <Preference
                 android:key="s9_model_import_preference"
                 android:title="@string/st_s9_model_import" />

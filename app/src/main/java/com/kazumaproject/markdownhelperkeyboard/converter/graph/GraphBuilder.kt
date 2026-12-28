@@ -9,6 +9,7 @@ import com.kazumaproject.graph.CandidateSource
 import com.kazumaproject.graph.MozcNodeAttributes
 import com.kazumaproject.graph.MozcNodeType
 import com.kazumaproject.graph.Node
+import com.kazumaproject.graph.NodeProvenance
 import com.kazumaproject.hiraToKata
 import com.kazumaproject.markdownhelperkeyboard.converter.Other.BOS
 import com.kazumaproject.markdownhelperkeyboard.converter.bitset.SuccinctBitVector
@@ -126,6 +127,7 @@ class GraphBuilder {
     ) {
         val reusedThroughEndIndex = (graph as? IncrementalGraph)?.reusedThroughEndIndex ?: -1
         if (endIndex <= reusedThroughEndIndex) return
+        newNode.provenance = newNode.provenance or NodeProvenance.fromSource(source)
         applyContextBonus(newNode, source)
         val nodes = graph.computeIfAbsent(endIndex) { mutableListOf() }
         preferContextOverLearned(nodes, newNode, source)
@@ -136,19 +138,36 @@ class GraphBuilder {
                 trace?.add(newNode.toTrace(input, endIndex, source, "ADDED"))
             }
             GraphNodeDedupMode.EXISTING_BY_TANGO_L_R -> {
-                // tango, l, r の3つがすべて一致するノードを探す
+                // tango, l, r の3つがすべて一致するノードを探す。
+                // dedupKeyV2（根幹第2段階）: 開始位置と読み長もキーに入れ（同じ表記・品詞で
+                // 読みの長さが違うノードが互いを消すのを防ぐ）、ユーザー辞書・学習の出典は
+                // 安いシステムノードに置き換わって保護属性を失わないようにする。
                 val existingNodeIndex = nodes.indexOfFirst {
-                    it.tango == newNode.tango && it.l == newNode.l && it.r == newNode.r
+                    it.tango == newNode.tango && it.l == newNode.l && it.r == newNode.r &&
+                        (!dedupKeyV2 || (it.sPos == newNode.sPos && it.len == newNode.len))
                 }
 
                 if (existingNodeIndex != -1) {
                     // 完全に一致する既存ノードが見つかった場合
                     val existingNode = nodes[existingNodeIndex]
-                    if (newNode.score < existingNode.score) {
+                    val replace = if (!dedupKeyV2) {
+                        newNode.score < existingNode.score
+                    } else {
+                        val newRank = sourceRank(newNode.candidateSource)
+                        val oldRank = sourceRank(existingNode.candidateSource)
+                        when {
+                            newRank > oldRank -> true
+                            newRank < oldRank -> false
+                            else -> newNode.adjustedScore < existingNode.adjustedScore
+                        }
+                    }
+                    if (replace) {
                         // 新しいノードの方がスコアが良い（低い）ので置き換える
+                        newNode.provenance = newNode.provenance or existingNode.provenance
                         nodes[existingNodeIndex] = newNode
                         trace?.add(newNode.toTrace(input, endIndex, source, "REPLACED"))
                     } else {
+                        existingNode.provenance = existingNode.provenance or newNode.provenance
                         trace?.add(newNode.toTrace(input, endIndex, source, "SKIPPED"))
                     }
                 } else {
@@ -662,7 +681,7 @@ class GraphBuilder {
                         yomiUsed = e.yomi, len = e.yomi.length.toShort(), sPos = i,
                         mozcAttributes = mozcAttributesFor(e.l) or (if (e.arabic) MozcNodeAttributes.ARABIC_NUMERAL else MozcNodeAttributes.NONE),
                     ),
-                    graphNodeDedupMode, graphNodeTrace, str, "SYSTEM",
+                    graphNodeDedupMode, graphNodeTrace, str, "SUPPLEMENT",
                 )
             }
 
@@ -1261,6 +1280,45 @@ class GraphBuilder {
                 }
             }
 
+            // 8.5 未知語・かな区間ノード（根幹第2段階、kanaSpanNodes のときだけ）:
+            // 読み2〜8字のひらがな/カタカナ表記を名詞一般（1851）で常時並行追加する。
+            // 辞書に無い語・相手の表記（学校いった）・タイプミス混じりが候補になれる経路。
+            // 同一区間・同一表記のノードが既にあれば重複させない。助詞で始まる/終わる区間は
+            // 文節境界をまたぎやすいので加算して抑える。
+            if ((kanaSpanNodes || kanaSpanExprOnly) && str[i] in 'ぁ'..'ゖ') {
+                val maxLen = minOf(8, str.length - i)
+                for (len in 2..maxLen) {
+                    val yomi = str.substring(i, i + len)
+                    if (yomi.any { it !in 'ぁ'..'ゖ' && it != 'ー' }) break
+                    val endIndex = i + len
+                    if (endIndex <= reusablePrefixLength) continue
+                    var cost = if (kanaSpanExprOnly) kanaSpanExprBase + kanaSpanExprPerChar * len
+                        else kanaSpanBase + kanaSpanPerChar * len
+                    if (yomi.first() in "はがをへ" || yomi.last() in "はがをへにとものや") {
+                        cost += kanaSpanParticlePenalty
+                    }
+                    for ((surface, extra) in listOf(yomi to 0, yomi.hiraToKata() to kanaSpanKataExtra)) {
+                        // 表現バンク限定: 画面・確定にある表記そのものだけ（相手表記・未知語の救済、枠を食わない）
+                        if (kanaSpanExprOnly && (lexicon == null || lexicon.wordBonus(surface) <= 0)) continue
+                        val exists = graph[endIndex]?.any { it.sPos == i && it.tango == surface } == true
+                        if (exists) continue
+                        val c = cost + extra
+                        addOrUpdateNode(
+                            graph, endIndex,
+                            Node(
+                                l = KANA_SPAN_POS_ID, r = KANA_SPAN_POS_ID,
+                                score = c, f = c, g = c,
+                                tango = surface, yomiUsed = yomi,
+                                len = len.toShort(), sPos = i,
+                                mozcAttributes = mozcAttributesFor(KANA_SPAN_POS_ID),
+                                candidateSource = CandidateSource.UNKNOWN,
+                            ),
+                            graphNodeDedupMode, graphNodeTrace, str, "KANA",
+                        )
+                    }
+                }
+            }
+
             // 9. Mozc-style alphabet group node / unknown fallback
             if (i < str.length) {
                 val isAsciiAlphabet = str[i].isAsciiAlphabet()
@@ -1299,6 +1357,7 @@ class GraphBuilder {
                     mozcAttributes = mozcAttributesFor(posId),
                     candidateSource = CandidateSource.UNKNOWN,
                 )
+                unknownNode.provenance = unknownNode.provenance or NodeProvenance.UNKNOWN
                 // 未知語は重複を考慮せずそのまま追加する
                 graph.computeIfAbsent(endIndex) { mutableListOf() }.add(unknownNode)
                 graphNodeTrace?.add(unknownNode.toTrace(str, endIndex, "UNKNOWN", "ADDED"))
@@ -1455,6 +1514,20 @@ class GraphBuilder {
         )
         result = 31 * result + beamWidth
         result = 31 * result + graphNodeDedupMode.hashCode()
+        // 根幹第2段階の切り替え（評価で同じプロセス内に条件を変えてもキャッシュを混ぜない）
+        result = 31 * result + dedupKeyV2.hashCode()
+        result = 31 * result + kanaSpanNodes.hashCode()
+        if (kanaSpanNodes) {
+            result = 31 * result + kanaSpanBase
+            result = 31 * result + kanaSpanPerChar
+            result = 31 * result + kanaSpanKataExtra
+            result = 31 * result + kanaSpanParticlePenalty
+        }
+        result = 31 * result + kanaSpanExprOnly.hashCode()
+        if (kanaSpanExprOnly) {
+            result = 31 * result + kanaSpanExprBase
+            result = 31 * result + kanaSpanExprPerChar
+        }
         result = 31 * result + System.identityHashCode(mozcNodeAttributeTable)
         if (signatureIncludesLatticeTables) {
             // 遅れて読まれる表（ラティス LM・odd・entry_drop）が変わったら、前の打鍵のグラフ・前向き DP を使い回さない（h1213 N3）
@@ -1465,6 +1538,47 @@ class GraphBuilder {
     }
 
     companion object {
+        /**
+         * 根幹第2段階: 重複ノード統合キーに開始位置・読み長・出典保護を入れる。
+         * false で従来の（表記, l, r）キー（評価の比較用）。
+         */
+        @JvmStatic
+        @Volatile
+        var dedupKeyV2: Boolean = true
+
+        /**
+         * 根幹第2段階: 未知語・かな区間ノード（読み2〜8字のひらがな/カタカナ表記、名詞一般）を
+         * 全位置に常時追加する。辞書に無い語・相手の表記が候補になれる経路を作る。
+         * コスト = kanaSpanBase + kanaSpanPerChar × 読み長（カタカナは +kanaSpanKataExtra）。
+         */
+        @JvmStatic
+        @Volatile
+        var kanaSpanNodes: Boolean = false
+        @JvmStatic
+        @Volatile
+        var kanaSpanBase: Int = 20000
+        @JvmStatic
+        @Volatile
+        var kanaSpanPerChar: Int = 2000
+        @JvmStatic
+        @Volatile
+        var kanaSpanKataExtra: Int = 500
+        /** 助詞で始まる/終わるかな区間への加算（文節境界をまたぐ区間を抑える）。 */
+        @JvmStatic
+        @Volatile
+        var kanaSpanParticlePenalty: Int = 3000
+        /** 表現バンク限定かな区間: 画面・確定の表現そのものと一致する区間だけ安く入れる（既定オフ）。 */
+        @JvmStatic @Volatile var kanaSpanExprOnly: Boolean = false
+        @JvmStatic @Volatile var kanaSpanExprBase: Int = 9000
+        @JvmStatic @Volatile var kanaSpanExprPerChar: Int = 800
+
+        /** 出典の保護順位。ユーザー辞書・学習は安いシステムノードに置き換わらない。 */
+        internal fun sourceRank(source: CandidateSource): Int = when (source) {
+            CandidateSource.USER_DICTIONARY, CandidateSource.LEARNED_DICTIONARY -> 2
+            CandidateSource.SYSTEM -> 1
+            CandidateSource.UNKNOWN -> 0
+        }
+
         /** 同じ入力のグラフ再利用（lean-1211）。false で従来どおり毎回全区間を構築する（評価の比較用）。 */
         @JvmStatic
         @Volatile
@@ -1485,6 +1599,8 @@ class GraphBuilder {
         private var lastProperNounRecord: Pair<String, Any>? = null
         // app/src/main/assets/id.def: 名詞,サ変接続,*,*,*,*,*
         const val MOZC_UNKNOWN_POS_ID: Short = 1841
+        // app/src/main/assets/id.def: 名詞,一般,*,*,*,*,*（文脈カタカナ語・学習既定と同じ）
+        const val KANA_SPAN_POS_ID: Short = 1851
         const val MOZC_MAX_WORD_COST = 32767
         const val CONTEXT_SOURCE = "CONTEXT"
         /** 文脈の語を同じ区間の文脈にない学習の語よりどれだけ安くするか（[preferContextOverLearned]）。 */

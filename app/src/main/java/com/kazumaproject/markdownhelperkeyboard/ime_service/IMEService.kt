@@ -203,6 +203,12 @@ import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.ChipBarMo
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.ChipBarPresenter
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.ChipBarState
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.AiMarks
+import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.S9Discriminator
+import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.NotationLayer
+import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.Phase1Diagnostics
+import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.StructuredScreenContext
+import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.ScreenRole
+import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.ScreenSide
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.ChipWord
 import com.kazumaproject.markdownhelperkeyboard.s9.S9Engine
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.ChipSegmentation
@@ -8824,7 +8830,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             var skippedRerank = false
             val decision = withContext(Dispatchers.Default) {
                 val pool = try {
-                    session.queryRerankPool(request, SumireLmGate.POOL_SIZE)
+                    session.queryRerankPool(request, if (SumireLmGate.poolDiversity) SumireLmGate.POOL_CANDIDATES else SumireLmGate.poolSize)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -9009,7 +9015,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         val request = lastKanaKanjiQueryRequest?.copy(input = insertString) ?: return null
         val pool = withContext(Dispatchers.Default) {
             try {
-                session.queryRerankPool(request, SumireLmGate.POOL_SIZE)
+                session.queryRerankPool(request, if (SumireLmGate.poolDiversity) SumireLmGate.POOL_CANDIDATES else SumireLmGate.poolSize)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -15101,6 +15107,82 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
     }
 
     /**
+     * 停止時pool拡大の再変換（影、2026-12-27、既定オフ）。
+     * 打鍵中は pool50、止まったら [SumireLmGate.pausePoolSize] まで広げて
+     * 再変換し、1位が替わるかを記録するだけ。表示・確定・チップは変えない
+     * （ちらつき評価と実機遅延確認の後で表示への反映を判断する）。
+     * チップに触った後・学習/ユーザー辞書が先頭のときは回さない。
+     */
+    private suspend fun pausePoolShadow(input: String, left: String, classicalTop: String) {
+        if (!SumireLmGate.pauseShadowEnabled) return
+        if (SumireLmGate.pausePoolSize <= SumireLmGate.poolSize) return
+        if (isChipBarTouched(input)) return
+        val session = kanaKanjiConversionSession ?: return
+        val request = lastKanaKanjiQueryRequest?.copy(input = input) ?: return
+        val reranker = sumireLmRerankerOrNull() ?: return
+        val pauseT0 = System.nanoTime()
+        val decision = withContext(Dispatchers.Default) {
+            val pool = try {
+                session.queryRerankPool(request, SumireLmGate.pausePoolSize)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.w(e, "pause-pool: rerank pool failed")
+                null
+            } ?: return@withContext null
+            SumireLmGate.rerank(
+                reranker = reranker,
+                input = input,
+                leftContext = left.takeLast(necookeyCandidateBarConfig.maxLeftContextChars),
+                candidates = pool.candidates,
+                segmentsOf = { c ->
+                    c.conversionSegments.ifEmpty { pool.candidateSegmentsByString[c.string].orEmpty() }
+                },
+                isContextWord = contextWordPredicate(),
+                poolLimit = SumireLmGate.pausePoolSize,
+            )
+        } ?: return
+        if (inputString.value != input) return
+        Phase1Diagnostics.recordPause(
+            (System.nanoTime() - pauseT0) / 1_000_000,
+            topChanged = decision.top.string != classicalTop,
+        )
+        SumireLmGate.pauseShadowSink?.invoke(input, classicalTop, decision.top.string)
+        Timber.d(
+            "pause-pool shadow: input=[%s] pool50=[%s] pool%d=[%s]",
+            input, classicalTop, SumireLmGate.pausePoolSize, decision.top.string,
+        )
+    }
+
+    /**
+     * 表記同調の影評価（2026-12-27、既定オフ）。
+     * 構造化画面の相手/入力欄テキストにある表記ゆれへ、古典区間列を
+     * 意味束ね規則（[NotationLayer.alignToPartner]）で寄せた結果を記録するだけ。
+     * 表示・確定は変えない。相手/自分が推定できない画面では材料が無く無変更。
+     */
+    private fun notationShadow(input: String, words: List<ChipWord>) {
+        if (!NotationLayer.shadowEnabled || !screenContextAllowed()) return
+        val snapshots = ScreenContextStore.structuredScreen(
+            screenContextPackage(), System.currentTimeMillis(),
+        )
+        val partnerTexts = snapshots
+            .filter { it.side == ScreenSide.PARTNER || it.role == ScreenRole.EDITOR }
+            .map { it.text }
+        if (partnerTexts.isEmpty()) return
+        val classical = words.joinToString("") { it.output }
+        val aligned = NotationLayer.alignToPartner(
+            reading = input,
+            words = words,
+            records = SumireLmGate.segmentRecordsFor(input),
+            partnerTexts = partnerTexts,
+        )
+        if (aligned != classical) {
+            NotationLayer.shadowSink?.invoke(input, classical, aligned)
+            Timber.d("notation shadow: input=[%s] classical=[%s] aligned=[%s]", input, classical, aligned)
+        }
+    }
+
+    /**
      * Main. 打つ手が [S9_MARK_PAUSE_MS] 止まったら裏で S9 の 1 位を出し、古典の 1 位と違う範囲に印を付ける（表記・確定は変えない）。
      * 次の打鍵（読みが変わる）で取り消す。かな [AiMarks.MIN_READING_KANA] 字未満・かな以外の混じる読み・パスワード欄・設定オフ・
      * 学習やユーザー辞書が 1 位の文は走らせない。同じ読み・文脈は 1 回だけ S9 を走らせる（キャッシュ）。
@@ -15108,7 +15190,22 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
     private fun scheduleS9Marks(input: String, primary: Candidate?) {
         cancelS9Marks()
         if (!isChipBarMode() || currentInputType in passwordTypes) return
-        if (!S9Engine.marksEnabled(applicationContext)) return
+        val s9On = S9Engine.marksEnabled(applicationContext)
+        // 第1期実機確認（既定オフ）: オンにしたときだけ影計算と集計を有効化する。
+        // 表示・確定・印は変えない。画面文・読み・表記は集計に残さない。
+        val phase1 = runCatching {
+            PreferenceManager.getDefaultSharedPreferences(applicationContext)
+                .getBoolean(Phase1Diagnostics.PREF_KEY, false)
+        }.getOrDefault(false)
+        Phase1Diagnostics.enabled = phase1
+        if (phase1) {
+            S9Discriminator.shadowEnabled = true
+            SumireLmGate.pauseShadowEnabled = true
+            if (SumireLmGate.pausePoolSize <= SumireLmGate.poolSize) SumireLmGate.pausePoolSize = 200
+            NotationLayer.shadowEnabled = true
+        }
+        // 停止時pool拡大・表記同調の影評価も同じ「止まった」タイミングで回す（既定オフ）。
+        if (!s9On && !SumireLmGate.pauseShadowEnabled && !NotationLayer.shadowEnabled) return
         if (S9Engine.kanaCount(input) < AiMarks.MIN_READING_KANA || !S9Engine.acceptsReading(input)) return
         if (primary != null && (primary.type == CANDIDATE_TYPE_LEARNED_DICTIONARY || primary.type == CANDIDATE_TYPE_USER_DICTIONARY)) return
         val state = chipBarState?.takeIf { it.reading == input } ?: return
@@ -15117,9 +15214,48 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         s9MarkJob = scope.launch {
             delay(S9_MARK_PAUSE_MS)
             if (inputString.value != input) return@launch
+            // 停止時pool200再変換（影、既定オフ）: 表示は変えず記録だけ。
+            // 区間候補記録が広いプールのものに更新され、判別器の影判定が使う。
+            pausePoolShadow(input, left, path.output)
+            notationShadow(input, path.words)
+            if (Phase1Diagnostics.enabled && screenContextAllowed()) {
+                val snaps = ScreenContextStore.structuredScreen(
+                    screenContextPackage(), System.currentTimeMillis(),
+                )
+                if (snaps.isNotEmpty()) {
+                    Phase1Diagnostics.recordScreen(StructuredScreenContext.quality(snaps))
+                }
+            }
+            if (!s9On) return@launch
+            val s9T0 = System.nanoTime()
             val top = S9Engine.mark(applicationContext, left, input) ?: return@launch
+            Phase1Diagnostics.recordS9Ms((System.nanoTime() - s9T0) / 1_000_000)
             val protectedSpans = s9ProtectedSpans(input, path.words)
             val marks = AiMarks.compute(input, path.words, top) { w -> (w.start to w.end) in protectedSpans }
+            // S9判別器の影統合（2026-12-27、既定オフ）: 保護範囲は実データ
+            // （学習辞書・ユーザー辞書・UserHistory確定表記）由来の protectedSpans を渡す。
+            // 区間候補記録（rank/score差/古典マージン）も直近 rerank の実データを渡し、
+            // オフライン学習と素性分布を合わせる。判定は記録だけで、表記・確定・印は変えない。
+            if (S9Discriminator.shadowEnabled) {
+                val shadowDecisions = S9Discriminator.shadowEvaluate(
+                    reading = input,
+                    classicalWords = path.words,
+                    marks = marks,
+                    ai = top,
+                    protectedSpans = protectedSpans,
+                    segmentRecords = SumireLmGate.segmentRecordsFor(input),
+                    hasContext = left.isNotEmpty(),
+                    screenText = if (screenContextAllowed()) {
+                        ScreenContextStore.screenTextTail(screenContextPackage(), System.currentTimeMillis())
+                    } else {
+                        ""
+                    },
+                )
+                Phase1Diagnostics.recordDecisions(shadowDecisions)
+                if (Phase1Diagnostics.enabled) {
+                    Timber.d("phase1 diagnostics:\n%s", Phase1Diagnostics.summary())
+                }
+            }
             if (marks.isEmpty()) return@launch
             chipBarOpMutex.withLock {
                 val cur = chipBarState ?: return@withLock

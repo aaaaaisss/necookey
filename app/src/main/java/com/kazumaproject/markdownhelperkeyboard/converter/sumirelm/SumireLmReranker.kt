@@ -79,17 +79,34 @@ class SumireLmReranker private constructor(
 
     private fun run(context: String, cands: List<Input>, sink: ((Int, HashMap<String, Double>) -> Unit)?): DoubleArray {
         if (cands.isEmpty()) return DoubleArray(0)
+        // pool拡大時の速度対策（2026-12-27）: 候補間で同じトークン・n-gram・PMI対が
+        // 大量に重複するため、1回の採点内だけ表引きをキャッシュする。
+        // 返す値は表引きそのものなので点数はビット単位で不変（精度を落とさない）。
+        val findCache = HashMap<Pair<Table, Long>, Int>()
+        fun find(t: Table, h: Long): Int = findCache.getOrPut(t to h) { t.find(h) }
+        val idCache = HashMap<String, Int?>()
+        fun idOf(t: String): Int? =
+            if (idCache.containsKey(t)) idCache[t] else vocab.id(t).also { idCache[t] = it }
+        fun widC(t: String): Long = idOf(t)?.toLong() ?: 0xFFFFFFFFL
+        val ucCache = HashMap<Long, Double>()
+        fun ucountC(id: Long): Double = ucCache.getOrPut(id) {
+            val i = find(wt[0], id)
+            if (i >= 0) exp(wCnt[wt[0].cnt(i)]) else 0.0
+        }
+        val nfkcCache = HashMap<String, String>()
+        fun nfkcC(x: String): String = nfkcCache.getOrPut(x) { nfkc(x) }
+        val tokCache = HashMap<String, List<String>>()
         val bos = context.length < 20
         val nctx = nfkc(context)
         val ctxT = if (nctx.isEmpty()) emptyList() else viterbi(nctx)
-        val a = ctxT.filter { content(it) }.mapNotNull { vocab.id(it) }.toSortedSet().map { it.toLong() }
-        val uA = a.map { ucount(it) }
-        val toks = cands.map { tokensOf(it) }
+        val a = ctxT.filter { content(it) }.mapNotNull { idOf(it) }.toSortedSet().map { it.toLong() }
+        val uA = a.map { ucountC(it) }
+        val toks = cands.map { c -> tokCache.getOrPut(c.surface + '\u0001' + c.tokens.joinToString("\u0001")) { tokensOf(c) } }
         val csets = toks.map { t -> t.filter { content(it) }.toSet() }
         val common = csets.reduce { x, y -> x intersect y }
         val ctxIds = ArrayList<Long>()
         if (bos) ctxIds.add(0L)
-        for (t in ctxT) ctxIds.add(wid(t))
+        for (t in ctxT) ctxIds.add(widC(t))
         val cctxSize = (if (bos) 1 else 0) + nctx.codePointCount(0, nctx.length)
         val c0 = cands[0].cost
         val f = HashMap<String, Double>(64)
@@ -99,9 +116,9 @@ class SumireLmReranker private constructor(
             val ct0 = toks[ri]
             val wx = LongArray(ctxIds.size + ct0.size)
             for (i in ctxIds.indices) wx[i] = ctxIds[i]
-            for ((i, t) in ct0.withIndex()) wx[ctxIds.size + i] = wid(t)
-            lm(wx, ctxIds.size, wt, 4, wLp, wBw, unkW, wcaps, "w", f)
-            val chars = nfkc(context + cd.surface)
+            for ((i, t) in ct0.withIndex()) wx[ctxIds.size + i] = widC(t)
+            lm(wx, ctxIds.size, wt, 4, wLp, wBw, unkW, wcaps, "w", f, findCache)
+            val chars = nfkcC(context + cd.surface)
             val cx = ArrayList<Long>(chars.length + 1)
             if (bos) cx.add(0L)
             run {
@@ -110,17 +127,17 @@ class SumireLmReranker private constructor(
                     val cp = chars.codePointAt(i); cx.add(cp.toLong()); i += Character.charCount(cp)
                 }
             }
-            lm(cx.toLongArray(), cctxSize, ct, kc, cLp, cBw, unkC, ccaps, "c", f)
+            lm(cx.toLongArray(), cctxSize, ct, kc, cLp, cBw, unkC, ccaps, "c", f, findCache)
             var psum = 0.0
             var pmax = Double.NEGATIVE_INFINITY
             var pn = 0
             var ls = 0.0
             if (a.isNotEmpty()) for (wd in (csets[ri] - common).sorted()) {
-                val b = vocab.id(wd)?.toLong() ?: continue
+                val b = idOf(wd)?.toLong() ?: continue
                 var best = -1e9
-                val ub = ucount(b)
+                val ub = ucountC(b)
                 for ((ai, av) in a.withIndex()) {
-                    val id = pt.find(av * P + b)
+                    val id = find(pt, av * P + b)
                     val cq = if (id >= 0) exp(pCnt[pt.cnt(id)]) - 1 else 0.0
                     val pmi = ln((cq + 0.1) * nw / (max(uA[ai], 1.0) * max(ub, 1.0) * 30))
                     best = max(best, pmi); ls += ln1p(cq)
@@ -131,22 +148,22 @@ class SumireLmReranker private constructor(
             if (useSpmi) {
                 // 自己 PMI: 候補内で他候補と異なる内容語 b と、同じ候補内の他の内容語 a との最大 PMI（左文脈が無くても効く）
                 // 頻度表に無い語（vr の仮 id）は数えない（学習側と同じ）
-                val ids = csets[ri].mapNotNull { vocab.id(it)?.toLong() }.filter { it < RARE }.toSortedSet()
+                val ids = csets[ri].mapNotNull { idOf(it)?.toLong() }.filter { it < RARE }.toSortedSet()
                 var ss = 0.0
                 var sm = Double.NEGATIVE_INFINITY
                 var sn = 0
                 for (wd in (csets[ri] - common).sorted()) {
-                    val b = vocab.id(wd)?.toLong() ?: continue
+                    val b = idOf(wd)?.toLong() ?: continue
                     if (b >= RARE) continue
-                    val ub = ucount(b)
+                    val ub = ucountC(b)
                     var best = -1e9
                     var any = false
                     for (av in ids) {
                         if (av == b) continue
                         any = true
-                        val id = pt.find(av * P + b)
+                        val id = find(pt, av * P + b)
                         val cq = if (id >= 0) exp(pCnt[pt.cnt(id)]) - 1 else 0.0
-                        best = max(best, ln((cq + 0.1) * nw / (max(ucount(av), 1.0) * max(ub, 1.0) * 30)))
+                        best = max(best, ln((cq + 0.1) * nw / (max(ucountC(av), 1.0) * max(ub, 1.0) * 30)))
                     }
                     if (!any) continue
                     ss += max(best, 0.0); sm = max(sm, best); sn++
@@ -198,6 +215,7 @@ class SumireLmReranker private constructor(
     private fun lm(
         x: LongArray, from: Int, tabs: List<Table>, k0: Int, lpc: List<DoubleArray>, bwc: List<DoubleArray>,
         unk: Double, caps: IntArray, pre: String, f: HashMap<String, Double>,
+        findCache: HashMap<Pair<Table, Long>, Int>,
     ) {
         val n = x.size
         val lo = max(0, from - 1)
@@ -206,7 +224,7 @@ class SumireLmReranker private constructor(
             for (k in 1..min(k0, j + 1)) {
                 var h = x[j - k + 1]
                 for (t in 1 until k) h = h * P + x[j - k + 1 + t]
-                found[k - 1][j] = tabs[k - 1].find(h)
+                found[k - 1][j] = findCache.getOrPut(tabs[k - 1] to h) { tabs[k - 1].find(h) }
             }
         }
         val acc = DoubleArray(caps.size)

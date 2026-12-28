@@ -2,6 +2,7 @@ package com.kazumaproject.markdownhelperkeyboard.converter.graph
 
 import com.kazumaproject.graph.CandidateSource
 import com.kazumaproject.graph.Node
+import com.kazumaproject.graph.NodeProvenance
 
 /**
  * カタカナ語幹の形容詞（キモい・ウザい・ダルい・エグい・キモかっ …）を、同じ読み・同じ品詞のひらがなの語（きもい …）より
@@ -65,6 +66,7 @@ internal object KatakanaStemAdjective {
                 n.f += d
                 n.g += d
                 n.adjustedScore = n.score
+                n.provenance = n.provenance or NodeProvenance.KATAKANA_STEM_ADJ
             }
         }
     }

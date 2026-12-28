@@ -1,0 +1,61 @@
+# 文脈最小対 種30対(調整用,2026-12-27)。列: id split context reading expected screen pair_id kind subtype rivals cue_pos cue_text source note
+mp-scr-001a	tune		はしがほしい	橋がほしい|橋が欲しい	川の向こうへ行きたい	mp-scr-001	screen	homophone	箸がほしい	screen:left	川	seed	
+mp-scr-001b	tune		はしがほしい	箸がほしい|箸が欲しい	ご飯を食べる道具がない	mp-scr-001	screen	homophone	橋がほしい	screen:left	ご飯	seed	
+mp-scr-002a	tune		こうえんにいく	公園に行く	子供を連れて遊びに行こう	mp-scr-002	screen	homophone	講演に行く	screen:left	子供	seed	
+mp-scr-002b	tune		こうえんにいく	講演に行く	大学で話を聞いてくる	mp-scr-002	screen	homophone	公園に行く	screen:left	大学	seed	
+mp-scr-003a	tune		きかいをいかす	機会を生かす|機会を活かす	チャンスは今しかない	mp-scr-003	screen	homophone	機械を生かす	screen:left	チャンス	seed	
+mp-scr-003b	tune		きかいをいかす	機械を生かす|機械を活かす	工場の設備を更新した	mp-scr-003	screen	homophone	機会を生かす	screen:left	工場	seed	
+mp-scr-004a	tune		かがくのじっけん	科学の実験	物理の授業で習った	mp-scr-004	screen	homophone	化学の実験	screen:left	物理	seed	
+mp-scr-004b	tune		かがくのじっけん	化学の実験	薬品を混ぜるな	mp-scr-004	screen	homophone	科学の実験	screen:left	薬品	seed	
+mp-scr-005a	tune		しりょうをかった	資料を買った	会議は3時から	mp-scr-005	screen	homophone	飼料を買った	screen:left	会議	seed	
+mp-scr-005b	tune		しりょうをかった	飼料を買った	牧場で牛にやる	mp-scr-005	screen	homophone	資料を買った	screen:left	牧場	seed	
+mp-scr-006a	tune		たいしょうをくらべる	対象を比べる	実験の結果を見よう	mp-scr-006	screen	homophone	対照を比べる	screen:left	実験	seed	
+mp-scr-006b	tune		たいしょうをくらべる	対照を比べる	明暗の差がはっきりした	mp-scr-006	screen	homophone	対象を比べる	screen:left	明暗	seed	
+mp-scr-007a	tune		ほしょうがない	保証がない	修理は有料になります	mp-scr-007	screen	homophone	保障がない|補償がない	screen:left	修理	seed	
+mp-scr-007b	tune		ほしょうがない	保障がない	老後の生活が心配	mp-scr-007	screen	homophone	保証がない|補償がない	screen:left	老後	seed	
+mp-scr-008a	tune		いしをしんじる	意志を信じる	諦めない性格だよね	mp-scr-008	screen	homophone	医師を信じる	screen:left	諦めない	seed	
+mp-scr-008b	tune		いしをしんじる	医師を信じる	病院の先生は頼りになる	mp-scr-008	screen	homophone	意志を信じる	screen:left	病院	seed	
+mp-scr-009a	tune		きかんをのばす	期間を延ばす	工事は来月まで	mp-scr-009	screen	homophone	機関を伸ばす	screen:left	工事	seed	
+mp-scr-009b	tune		きかんをのばす	機関を伸ばす	研究所を大きくする	mp-scr-009	screen	homophone	期間を延ばす	screen:left	研究所	seed	
+mp-scr-010a	tune		めんたーむぬった	メンターム塗った	唇が荒れて痛い	mp-scr-010	screen	proper	メンター塗った	screen:left	唇	seed	元の誤り型
+mp-scr-010b	tune		めんたーむぬった	メンターム塗った		mp-scr-010	screen	proper	メンター塗った			seed	対照対:画面なしはB(決められない)。両側正解率から除外し別枠
+mp-left-001a	tune	川の向こうへ行きたい。	はしがほしい	橋がほしい|橋が欲しい		mp-left-001	left	homophone	箸がほしい	context	川	seed	
+mp-left-001b	tune	ご飯をよそった。	はしがほしい	箸がほしい|箸が欲しい		mp-left-001	left	homophone	橋がほしい	context	ご飯	seed	
+mp-left-002a	tune	子供が遊びたがってる。	こうえんにいく	公園に行く		mp-left-002	left	homophone	講演に行く	context	子供	seed	
+mp-left-002b	tune	教授の話を聞きたい。	こうえんにいく	講演に行く		mp-left-002	left	homophone	公園に行く	context	教授	seed	
+mp-left-003a	tune	国語の宿題で、	かんじをかいた	漢字を書いた		mp-left-003	left	homophone	感じを描いた	context	国語	seed	
+mp-left-003b	tune	絵の具を使って、	かんじをかいた	感じを描いた		mp-left-003	left	homophone	漢字を書いた	context	絵の具	seed	
+mp-left-004a	tune	今がチャンスだ。	きかいをいかす	機会を生かす|機会を活かす		mp-left-004	left	homophone	機械を生かす	context	チャンス	seed	
+mp-left-004b	tune	古い設備だけど、	きかいをいかす	機械を生かす|機械を活かす		mp-left-004	left	homophone	機会を生かす	context	設備	seed	
+mp-left-005a	tune	実験群と統制群で、	たいしょうをくらべる	対象を比べる		mp-left-005	left	homophone	対照を比べる	context	実験群	seed	
+mp-left-005b	tune	明と暗で、	たいしょうをくらべる	対照を比べる		mp-left-005	left	homophone	対象を比べる	context	明と暗	seed	
+mp-left-006a	tune	買って1年過ぎたから、	ほしょうがない	保証がない		mp-left-006	left	homophone	保障がない	context	買って1年	seed	
+mp-left-006b	tune	年金だけでは、	ほしょうがない	保障がない		mp-left-006	left	homophone	保証がない	context	年金	seed	
+mp-left-007a	tune	物理の時間に、	かがくのじっけん	科学の実験		mp-left-007	left	homophone	化学の実験	context	物理	seed	
+mp-left-007b	tune	薬品庫から出して、	かがくのじっけん	化学の実験		mp-left-007	left	homophone	科学の実験	context	薬品庫	seed	
+mp-left-008a	tune	兄弟でも、	せいかくにこだわる	性格にこだわる		mp-left-008	left	homophone	正確にこだわる	context	兄弟	seed	
+mp-left-008b	tune	計算結果の、	せいかくにこだわる	正確にこだわる		mp-left-008	left	homophone	性格にこだわる	context	計算結果	seed	
+mp-left-009a	tune	工事の、	きかんをのばす	期間を延ばす		mp-left-009	left	homophone	機関を伸ばす	context	工事	seed	
+mp-left-009b	tune	この研究所は、	きかんをのばす	機関を伸ばす		mp-left-009	left	homophone	期間を延ばす	context	研究所	seed	
+mp-not-001a	tune		がっこういった	学校いった	学校いった？	mp-not-001	screen	notation	学校行った	screen:left	学校いった	seed	表記同調。誤りでなく同調成否で別枠
+mp-not-001b	tune		がっこういった	学校行った	学校行った？	mp-not-001	screen	notation	学校いった	screen:left	学校行った	seed	表記同調。別枠
+mp-intra-001a	tune		きみはせっけいじゃなくてじっそうやくだよ	君は設計じゃなくて実装役だよ		mp-intra-001	intra	homophone	君は設計じゃなくて実相役だよ	intra:both	設計/実装役	seed	元の誤り型。近読み対
+mp-intra-001b	tune		ぶっきょうでいうじっそうのいみ	仏教で言う実相の意味		mp-intra-001	intra	homophone	仏教で言う実装の意味	intra:left	仏教	seed	近読み対(種から調整)
+mp-intra-002a	tune		ちがうならいって	違うなら言って		mp-intra-002	intra	homophone	違うなら行って	intra:left	違うなら	seed	元の誤り型。近読み対
+mp-intra-002b	tune		さきにいってて	先に行ってて		mp-intra-002	intra	homophone	先に言ってて	intra:left	先に	seed	近読み対
+mp-intra-003a	tune		おゆがさめる	お湯が冷める		mp-intra-003	intra	homophone	お湯が覚める	intra:left	お湯	seed	元の誤り型。近読み対
+mp-intra-003b	tune		ゆめからさめる	夢から覚める		mp-intra-003	intra	homophone	夢から冷める	intra:left	夢	seed	近読み対
+mp-intra-004a	tune		すぐれてたの	優れてたの		mp-intra-004	intra	segmentation	優れて他の	intra:left	優れてた	seed	元の誤り型。区切り
+mp-intra-004b	tune		すぐれてたのもの	優れて他のもの		mp-intra-004	intra	segmentation	優れてたのもの	intra:right	もの	seed	区切り。B側やや不自然
+mp-intra-005a	tune		おんなじごのいみ	おんなじ語の意味|同じ語の意味		mp-intra-005	intra	segmentation	おんなじ後の意味	intra:right	意味	seed	元の誤り型。区切り+同音
+mp-intra-005b	tune		おんなじごのよてい	おんなじ後の予定|同じ後の予定		mp-intra-005	intra	segmentation	おんなじ語の予定	intra:right	予定	seed	B側やや不自然
+mp-intra-006a	tune		かんじをかくのがへた	漢字を書くのが下手		mp-intra-006	intra	homophone	感じを描くのが下手	intra:right	下手	seed	同読み型
+mp-intra-006b	tune		えのかんじをかくのがすき	絵の感じを描くのが好き		mp-intra-006	intra	homophone	絵の漢字を書くのが好き	intra:left	絵	seed	近読み対(種から調整)
+mp-intra-007a	tune		はしをわたってむこうにいく	橋を渡って向こうに行く		mp-intra-007	intra	homophone	箸を渡って向こうに行く	intra:right	向こうに行く	seed	近読み対
+mp-intra-007b	tune		はしをわたしてごはんをたべる	箸を渡してご飯を食べる		mp-intra-007	intra	homophone	橋を渡してご飯を食べる	intra:right	ご飯を食べる	seed	近読み対
+mp-intra-008a	tune		きかいをなおしてつかう	機械を直して使う		mp-intra-008	intra	homophone	機会を直して使う	intra:right	直して	seed	近読み対
+mp-intra-008b	tune		きかいをいかしてすすむ	機会を生かして進む|機会を活かして進む		mp-intra-008	intra	homophone	機械を生かして進む	intra:right	生かして進む	seed	近読み対
+mp-intra-009a	tune		こうえんでこどもとあそぶ	公園で子供と遊ぶ		mp-intra-009	intra	homophone	講演で子供と遊ぶ	intra:right	子供と遊ぶ	seed	近読み対
+mp-intra-009b	tune		こうえんではなしをきく	講演で話を聞く		mp-intra-009	intra	homophone	公園で話を聞く	intra:right	話を聞く	seed	近読み対
+mp-intra-010a	tune		いしをつらぬいてゆずらない	意志を貫いて譲らない		mp-intra-010	intra	homophone	医師を貫いて譲らない	intra:right	譲らない	seed	近読み対
+mp-intra-010b	tune		いしにそうだんしてきめる	医師に相談して決める		mp-intra-010	intra	homophone	意志に相談して決める	intra:right	相談して	seed	近読み対

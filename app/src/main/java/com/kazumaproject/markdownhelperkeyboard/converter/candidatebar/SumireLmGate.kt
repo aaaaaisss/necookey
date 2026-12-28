@@ -55,6 +55,51 @@ object SumireLmGate {
     var debugSink: ((List<Candidate>, List<SumireLmReranker.Input>, List<Map<String, Double>>?, DoubleArray, List<Int>) -> Unit)? = null
 
     /**
+     * 評価用（7.1 段ごとの 1 位交代の計測）: 段名とその段の後の 1 位表記の列を受け取る。端末では null。
+     * 段: lattice（プール先頭）/ sumirelm / depcue / topic / guards（歯止め全部）/ disc / nkscore。
+     * 記録だけで順位には影響しない。
+     */
+    @Volatile
+    var stageSink: ((List<Pair<String, String>>) -> Unit)? = null
+
+    /**
+     * 評価用（プール内順位付けの分析）: ボーナス・歯止め前の生の h57 点と候補の区間
+     * （表記列・読み列）を受け取る。端末では null。記録だけで順位には影響しない。
+     */
+    @Volatile
+    var scoreSink: ((List<String>, DoubleArray, List<List<String>>, List<List<String>>) -> Unit)? = null
+
+    /**
+     * 表現バンク素性の重み（最終案 段階1の影評価、2026-12-27）。既定 0 = 挙動不変。
+     * 候補の語が表現バンク（画面・相手・確定の表現そのもの）と一致したら、
+     * 段階化・キャップ付き素性にこの重みを掛けて加点する。候補化はまだしない。
+     */
+    @Volatile
+    @JvmStatic
+    var expressionBankWeight: Double = 0.0
+
+    /** 評価用（段階2 区間候補記録）: 集約済み区間候補を受け取る。端末では null、挙動不変。 */
+    @Volatile
+    var segmentSink: ((List<SegmentCandidateRecord>) -> Unit)? = null
+
+    /**
+     * 直近の rerank の区間候補記録（S9判別器の影経路用、2026-12-27 本番接続）。
+     * [segmentSink] が無い端末でも [S9Discriminator.shadowEnabled] のときだけ集約して保持し、
+     * 影判定が rank / score差 / 古典区間マージンを実データで受け取れるようにする。
+     * 影が既定オフの間は集約自体をしないので挙動・速度とも不変。
+     * 記録点はオフライン segments.tsv と同じ（h57＋depcue＋topic＋表現バンク後、歯止め前）。
+     */
+    @Volatile
+    private var lastSegmentInput: String? = null
+
+    @Volatile
+    private var lastSegmentRecords: List<SegmentCandidateRecord> = emptyList()
+
+    /** [input] に対する直近の区間候補記録。読みが違えば空（古い記録で素性を汚さない）。 */
+    fun segmentRecordsFor(input: String): List<SegmentCandidateRecord> =
+        if (input == lastSegmentInput) lastSegmentRecords else emptyList()
+
+    /**
      * 数字の歯止め（2026-12-09）: ラティス 1 位にある数字（5時・41分）を、並べ替えが数字の無い表記（誤字・よんじゅう…）に
      * 替えるのを止める（h56 の ndig は数字入りの候補を罰するので、時刻・数量の読みで数字を消していた: ごじななー→誤字なな）。
      */
@@ -65,6 +110,137 @@ object SumireLmGate {
     @Volatile
     var dependencyCue: Boolean = true
 
+    /**
+     * 根幹第2段階: プール多様性枠（予約枠制）。候補リスト（最大 [POOL_CANDIDATES] 件を
+     * 呼び出し側が用意する）から、コスト枠30＋区切り枠8＋区間置換枠6＋表記枠3＋出典枠3で
+     * [POOL_SIZE] 件を選ぶ。組合せで埋まる N-best の外にある「区切りを変える正解」
+     * 「2箇所同時に直す正解」をプールに確保する。1位（pool[0]）は変えない。
+     * rank 特徴は元の順位を渡し、現行モデルの分布を壊さない。
+     */
+    @Volatile
+    @JvmStatic
+    var poolDiversity: Boolean = false
+
+    /**
+     * enum上限・プール取り込み再試行用（2026-12-27、既定は従来の50）。
+     * 多様性枠で50に絞る代わりに、リランカーへ渡すプール自体を広げて
+     * enum_cut救済分を取り込む形を測るための切り替え。既定挙動は不変。
+     */
+    @Volatile
+    @JvmStatic
+    var poolSize: Int = POOL_SIZE
+
+    /**
+     * 打つ手が止まったときだけ広げるプール（2026-12-27 速度測定）。
+     * pool200 の重さの主因はリランカー採点（JFRサンプルの約15%）ではなく
+     * 候補列挙 FindPath（約60%）なので、打鍵ごとに200を列挙する形は実機に乗りにくい。
+     * 打鍵中は [poolSize]（50）、停止時（S9印と同じタイミング）にだけ
+     * ここまで広げて区間記録・判別器へ渡す形を想定する。既定は50＝挙動不変。
+     * 停止時の再変換配線は未実装（実機遅延確認とセット）。
+     */
+    @Volatile
+    @JvmStatic
+    var pausePoolSize: Int = POOL_SIZE
+
+    fun poolSizeFor(paused: Boolean): Int = if (paused) pausePoolSize else poolSize
+
+    /**
+     * 停止時pool拡大の再変換（影、2026-12-27）。既定オフ。
+     * true のとき、打つ手が止まったタイミング（S9印と同じ）で
+     * [pausePoolSize] まで広げて再変換し、結果を [pauseShadowSink] へ記録するだけ。
+     * 表示・確定は変えない（ちらつき評価と実機遅延確認が済むまで影に留める）。
+     * 区間候補記録は pool拡大後のものに更新されるため、判別器の影判定は
+     * 広いプールの rank/score差を受け取る。
+     */
+    @Volatile
+    @JvmStatic
+    var pauseShadowEnabled: Boolean = false
+
+    /** 停止時再変換の影記録（読み, 打鍵中1位, 停止時1位）。端末では null。 */
+    @Volatile
+    var pauseShadowSink: ((String, String, String) -> Unit)? = null
+
+    /** 多様性枠が見る候補の上限（呼び出し側がこの件数まで用意する）。 */
+    const val POOL_CANDIDATES = 200
+
+    /**
+     * プール選択。戻り値は（候補, 元の順位）の列で、元の順位順（先頭がラティス1位）。
+     * [poolDiversity] が false なら従来どおり先頭 [POOL_SIZE] 件。
+     */
+    fun selectPool(
+        input: String,
+        candidates: List<Candidate>,
+        segmentsOf: (Candidate) -> List<CandidateConversionSegment>,
+        isExcluded: (Candidate) -> Boolean = { false },
+        poolLimit: Int = poolSize,
+    ): List<Pair<Candidate, Int>> {
+        val seen = HashSet<String>()
+        val all = candidates.asSequence()
+            .filter { it.length.toInt() == input.length && isRerankable(it) && !isExcluded(it) && seen.add(it.string) }
+            .take(if (poolDiversity) POOL_CANDIDATES else poolLimit)
+            .toList()
+        if (!poolDiversity || all.size <= POOL_SIZE) {
+            return all.take(if (poolDiversity) POOL_SIZE else poolLimit).mapIndexed { i, c -> c to i }
+        }
+        val picked = BooleanArray(all.size)
+        var pickedCount = 0
+        fun pick(i: Int) {
+            if (!picked[i] && pickedCount < POOL_SIZE) { picked[i] = true; pickedCount++ }
+        }
+        // コスト枠30
+        for (i in 0 until minOf(30, all.size)) pick(i)
+        val segs = all.map { segmentsOf(it) }
+        fun boundaries(i: Int): Set<Int> = segs[i].map { it.inputStart }.toSet()
+        // 区切り枠8: 既に選んだ候補に無い文節境界パターンの最良候補
+        val seenBoundaries = HashSet<Set<Int>>()
+        for (i in all.indices) if (picked[i]) seenBoundaries.add(boundaries(i))
+        var frame = 0
+        for (i in all.indices) {
+            if (frame >= 8 || pickedCount >= POOL_SIZE) break
+            if (picked[i] || i < POOL_SIZE || segs[i].isEmpty()) continue
+            val b = boundaries(i)
+            if (b !in seenBoundaries) { pick(i); seenBoundaries.add(b); frame++ }
+        }
+        // 区間置換枠6: 1位と同じ区切りで、ちょうど1区間だけ表記が違う候補（同音異義の対抗馬）
+        frame = 0
+        val topSegs = segs[0]
+        if (topSegs.isNotEmpty()) {
+            for (i in all.indices) {
+                if (frame >= 6 || pickedCount >= POOL_SIZE) break
+                if (picked[i] || i < POOL_SIZE || segs[i].size != topSegs.size) continue
+                var diff = 0
+                var sameSpans = true
+                for (k in topSegs.indices) {
+                    if (segs[i][k].inputStart != topSegs[k].inputStart || segs[i][k].inputEnd != topSegs[k].inputEnd) {
+                        sameSpans = false; break
+                    }
+                    if (segs[i][k].output != topSegs[k].output) diff++
+                }
+                if (sameSpans && diff == 1) { pick(i); frame++ }
+            }
+        }
+        // 表記枠3: 漢字を含まない表記（かな/カタカナ）の候補
+        frame = 0
+        for (i in all.indices) {
+            if (frame >= 3 || pickedCount >= POOL_SIZE) break
+            if (picked[i] || i < POOL_SIZE) continue
+            if (all[i].string.none { it in '一'..'鿿' }) { pick(i); frame++ }
+        }
+        // 出典枠3: 通常経路（type 1）以外の候補（ユーザー辞書・学習・数字経路）
+        frame = 0
+        for (i in all.indices) {
+            if (frame >= 3 || pickedCount >= POOL_SIZE) break
+            if (picked[i] || i < POOL_SIZE) continue
+            if (all[i].type.toInt() != 1) { pick(i); frame++ }
+        }
+        // 残りは元の順で埋める
+        for (i in all.indices) {
+            if (pickedCount >= POOL_SIZE) break
+            pick(i)
+        }
+        return all.indices.filter { picked[it] }.map { all[it] to it }
+    }
+
     fun rerank(
         reranker: CandidateReranker,
         input: String,
@@ -74,19 +250,18 @@ object SumireLmGate {
         isExcluded: (Candidate) -> Boolean = { false },
         contextBonus: ScreenContextBonus? = null,
         isContextWord: ((String) -> Boolean)? = null,
+        poolLimit: Int = poolSize,
     ): Decision? {
-        val seen = HashSet<String>()
-        val pool = candidates.asSequence()
-            .filter { it.length.toInt() == input.length && isRerankable(it) && !isExcluded(it) && seen.add(it.string) }
-            .take(POOL_SIZE)
-            .toList()
+        val poolWithRank = selectPool(input, candidates, segmentsOf, isExcluded, poolLimit)
+        val pool = poolWithRank.map { it.first }
         // ユーザー辞書・学習辞書の語を含む経路が先頭なら守る（学習はラティスの中で効くので、学習した文は Sumire 自身の
         // 1 位になる。ここで差し替えると、直した変換が次も LM の好みに戻されて学習が効かない）。
         if (pool.isEmpty() || pool[0].type == CANDIDATE_TYPE_USER_DICTIONARY || pool[0].type == CANDIDATE_TYPE_LEARNED_DICTIONARY) return null
         // 入力そのもの（はい 等、ExactInputCandidatePromotionPolicy の対象）が先頭なら並べ替えない。本家 #1442 は左文脈で
         // はい→肺 に替わるのを、並べ替えの後に先頭へ戻して防いだ。ここでは並べ替え自体をしない。
         if (pool[0].string == input && ExactInputCandidatePromotionPolicy.isPromotedInput(input)) return null
-        val inputs = pool.mapIndexed { rank, c ->
+        val inputs = pool.mapIndexed { idx, c ->
+            val rank = poolWithRank[idx].second
             val segs = segmentsOf(c)
             SumireLmReranker.Input(
                 surface = c.string,
@@ -103,6 +278,11 @@ object SumireLmGate {
         val scores = if (typed != null && debugSink != null) {
             val (sc, fs) = typed.scoreWithFeatures(leftContext, inputs); feats = fs; sc
         } else { feats = null; reranker.score(leftContext, inputs) }
+        scoreSink?.invoke(pool.map { it.string }, scores.copyOf(), inputs.map { it.tokens }, inputs.map { it.readings })
+        // 7.1 計測: 段ごとの 1 位（stageSink が無ければ何もしない）
+        val stageTops = if (stageSink != null) ArrayList<Pair<String, String>>() else null
+        fun topByScore(): String = pool[pool.indices.maxWithOrNull(compareBy<Int> { scores[it] }.thenByDescending { it }) ?: 0].string
+        stageTops?.add("lattice" to pool[0].string)
         // 画面文脈（入力欄の前後・最近の確定・任意のユーザー補助）にある語への小さな加点。上位・僅差の候補だけ（ScreenContextBonus）。
         var bonusApplied = false
         var topWithoutBonus = -1
@@ -112,30 +292,72 @@ object SumireLmGate {
             for (k in scores.indices) scores[k] += add[k]
             bonusApplied = add.any { it > 0.0 }
         }
+        stageTops?.add("sumirelm" to topByScore())
         // 係り受けの決め手（2026-12-10）: 同じ読みで漢字だけ違う候補どうしだけ、名詞＋格助詞→用言 の PPMI で加点（表が無ければ何もしない）。
         if (dependencyCue) DependencyCue.promote(inputs.map { it.tokens }, inputs.map { it.readings }, scores)
+        stageTops?.add("depcue" to topByScore())
         // 雰囲気（話題）ベクトル（2026-12-11、[TopicCue]）: 左文脈・最近の確定・画面の語の話題と、漢字だけ違う候補の語の近さで加点（表が無ければ何もしない）。
         TopicCue.promote(inputs.map { it.tokens }, inputs.map { it.readings }, scores, leftContext,
             com.kazumaproject.markdownhelperkeyboard.converter.graph.ContextLexicon.current()) { k ->
             pool[k].type == CANDIDATE_TYPE_USER_DICTIONARY || pool[k].type == CANDIDATE_TYPE_LEARNED_DICTIONARY
         }
+        stageTops?.add("topic" to topByScore())
+        // 表現バンク素性（段階1影評価、既定オフ）: 画面・相手・確定の表現そのものとの一致。
+        // 既存の文脈加点（ラティス・話題）と二重計上になるため、重みは測定で決めるまで 0。
+        val wantSegments = segmentSink != null || S9Discriminator.shadowEnabled || pauseShadowEnabled
+        val exprBank = if (expressionBankWeight != 0.0 || wantSegments) {
+            ScreenContextStore.expressionBank(ScreenContextStore.inputPackage.ifEmpty { "eval" }, System.currentTimeMillis())
+        } else null
+        if (expressionBankWeight != 0.0 && exprBank != null) {
+            val now = System.currentTimeMillis()
+            for (k in scores.indices) {
+                scores[k] += expressionBankWeight * exprBank.candidateFeature(inputs[k].tokens, now)
+            }
+        }
+        stageTops?.add("exprbank" to topByScore())
+        if (wantSegments) {
+            val records = SegmentCandidates.aggregate(
+                input = input,
+                pool = pool.map { it.string },
+                segments = pool.map { segmentsOf(it) },
+                scores = scores.copyOf(),
+                latticeCosts = pool.map { it.score },
+                candidateTypes = pool.map { it.type.toInt() },
+                expressionBank = exprBank,
+            )
+            lastSegmentRecords = records
+            lastSegmentInput = input
+            segmentSink?.invoke(records)
+        }
         // 同点は Sumire の順を保つ。
         var order = pool.indices.sortedWith(compareByDescending<Int> { scores[it] }.thenBy { it })
+        fun mark(name: String) { stageTops?.add(name to pool[order[0]].string) }
         if (blocksRareSingleKanji(input, pool, order[0])) {
             // 短い読み（2〜3 字）を、Sumire が 1 位にしていない 1 字漢字（おけ→岡、くさ→日 のような稀な読み）に替えない。
             order = listOf(0) + order.filter { it != 0 }
         }
+        mark("g_rare1kanji")
         val withinGuardLen = input.length <= maxGuardReadingLen
         if (katakanaSwapGuard && withinGuardLen) keepHiraganaOverKatakanaSwap(pool, order, scores)?.let { order = it }
+        mark("g_katakana")
         if (guards1107 && withinGuardLen) {
             val toks = inputs.map { it.tokens }
             keepHiraganaOverSingleKanjiSwap(toks, order, scores)?.let { order = it }
+            mark("g_singlekanji")
             avoidSentenceInitialParticle(leftContext, toks, inputs.map { it.readings }, order, scores)?.let { order = it }
+            mark("g_initialparticle")
             avoidLoneLongReadingKanji(input, pool, order, scores)?.let { order = it }
+            mark("g_lonekanji")
             avoidShortKatakanaToken(pool, toks, order, scores)?.let { order = it }
+            mark("g_shortkatakana")
             keepFinalParticleKana(pool, order, scores)?.let { order = it }
+            mark("g_finalparticle")
+        } else {
+            mark("g_singlekanji"); mark("g_initialparticle"); mark("g_lonekanji")
+            mark("g_shortkatakana"); mark("g_finalparticle")
         }
         keepTrailingElongation(input, pool, order)?.let { order = it }
+        mark("g_elongation")
         var contextKept = false
         if (isContextWord != null) {
             keepContextWordTop(inputs.map { it.tokens }, order, isContextWord)?.let {
@@ -150,8 +372,12 @@ object SumireLmGate {
         if (contextBonus != null) {
             ScreenContextStore.noteConversion(input, bonusApplied, bonusApplied && topWithoutBonus >= 0 && withBonusTop != topWithoutBonus)
         }
+        mark("g_contextword")
         if (numberGuard) keepLatticeNumber(pool, order)?.let { order = it }
+        mark("g_number")
         if (oddReadingGuard) avoidIntroducedOddReading(inputs.map { it.tokens }, inputs.map { it.readings }, order)?.let { order = it }
+        mark("g_oddreading")
+        stageTops?.add("guards" to pool[order[0]].string)
         // 識別学習の並べ替え段（2026-12-10、[DiscRerank]）: 表が無ければ何もしない。歯止めが 1 位を替えた文には使わない。
         val discTable = DiscRerank.weights
         val discOrder = DiscRerank.apply(pool.map { it.string }, inputs.map { it.tokens }, inputs.map { it.readings }, scores, order, discTable)
@@ -161,18 +387,21 @@ object SumireLmGate {
             pool.map { it.string }, inputs.map { it.tokens }, inputs.map { it.readings }, scores, order,
             if (DiscRerank.singleWeightRead) discTable else DiscRerank.weights,
         )?.let { order = it }
+        stageTops?.add("disc" to pool[order[0]].string)
         // 歯止めの学習版（2026-12-13、[GuardLearn]）: 歯止めが点の 1 位を替えた文で、学習の確率が高ければ点の 1 位に戻す（画面文脈で守った文は除く）。
         if (!contextKept && !com.kazumaproject.markdownhelperkeyboard.converter.sumirelm.GuardLearn.overProperNoun) com.kazumaproject.markdownhelperkeyboard.converter.sumirelm.GuardLearn.apply(
             pool.map { it.string }, inputs.map { it.readings }, scores, order,
         )?.let { order = it }
+        stageTops?.add("g2_guardlearn" to pool[order[0]].string)
         // 固有名詞の歯止め（2026-12-11）: 最後の 1 位が、ラティス 1 位に無い固有名詞だけの語（鳥羽・保田・宇野）を持ち込むなら、
         // 持ち込まない最上位の候補を 1 位にする。画面・最近の確定にある語（isContextWord / ContextLexicon）、ユーザー辞書・学習の語は許す。
         if (properNounGuard) {
             val ctx = isContextWord ?: com.kazumaproject.markdownhelperkeyboard.converter.graph.ContextLexicon.current()?.let { lex -> { t: String -> lex.wordBonus(t) > 0 } }
-            avoidIntroducedProperNoun(input, inputs.map { it.tokens }, inputs.map { it.readings }, order, ctx) { k ->
+            avoidIntroducedProperNoun(input, inputs.map { it.tokens }, inputs.map { it.readings }, order, ctx, scores = scores) { k ->
                 pool[k].type == CANDIDATE_TYPE_USER_DICTIONARY || pool[k].type == CANDIDATE_TYPE_LEARNED_DICTIONARY
             }?.let { order = it }
         }
+        stageTops?.add("g2_propernoun" to pool[order[0]].string)
         // 歯止めの学習版を固有名詞の歯止めの後にも効かせる（既定オフ、[GuardLearn.overProperNoun]）。
         // 条件つき（2026-12-14、[GuardLearn.pnLatticeKanjiOnly]）: 戻した 1 位が持ち込む固有名詞の区間で、ラティス 1 位が漢字を含まない
         // （かな・ひらがな: とりま→鳥羽、ほたえな→保田）なら戻さず、固有名詞の歯止めの順のまま。
@@ -187,12 +416,15 @@ object SumireLmGate {
             }
             if (!blocked) order = restored
         }
+        stageTops?.add("g2_guardlearn2" to pool[order[0]].string)
         // 同音異義語はひらがな優先（2026-12-13、既定オフ、[HomophoneHiragana]）: 1 位と同音の別漢字が僅差なら、その語をひらがなにした候補を 1 位に。
         com.kazumaproject.markdownhelperkeyboard.converter.sumirelm.HomophoneHiragana.apply(
             pool.map { it.string }, inputs.map { it.tokens }, inputs.map { it.readings }, scores, order,
         ) { k -> pool[k].type == CANDIDATE_TYPE_USER_DICTIONARY || pool[k].type == CANDIDATE_TYPE_LEARNED_DICTIONARY }?.let { order = it }
+        stageTops?.add("g2_homophone" to pool[order[0]].string)
         // 点数表（2026-12-17、[NkScoreStage]）: 歯止めまで済んだ並びの上位 12 件だけを新しい採点モデル（強制デコードの点＋古典の順位）で
         // 並べ替える。候補は増やさない。先頭がユーザー辞書・学習なら何もしない。表（files/sumire_lm/nks/）が無い・無効なら従来どおり。
+        stageTops?.add("guards2" to pool[order[0]].string)
         val preNkOrder = order
         var nkReordered = false
         if (!contextKept) {
@@ -200,6 +432,8 @@ object SumireLmGate {
                 pool[k].type == CANDIDATE_TYPE_USER_DICTIONARY || pool[k].type == CANDIDATE_TYPE_LEARNED_DICTIONARY
             }?.let { order = it; nkReordered = (it != preNkOrder) }
         }
+        stageTops?.add("nkscore" to pool[order[0]].string)
+        if (stageTops != null) stageSink?.invoke(stageTops)
         debugSink?.invoke(pool, inputs, feats, scores, order)
         val margin = if (order.size > 1) {
             if (nkReordered) {
@@ -227,6 +461,14 @@ object SumireLmGate {
     var properNounGuard: Boolean = true
 
     /**
+     * 固有名詞の歯止めのマージン免除（根幹第3段階の試行、使い捨て）:
+     * リランカーの点で 1 位が差し戻し先よりこの値以上高ければ、文脈で明らかとみなして差し戻さない。
+     * 既定0.5（第3段階: big A基準+15・全部かな化63→60、既存セット変化なし）。評価ノブ pgm。
+     */
+    @Volatile
+    var properNounGuardMargin: Double = 0.5
+
+    /**
      * 並べ替え後の 1 位が、ラティス 1 位（order 0 = pool 0）に無い「読み区間・表記」の組で、システム辞書では固有名詞だけ
      * （[com.kazumaproject.markdownhelperkeyboard.converter.graph.ProperNounSpans]）の語を含むなら、含まない最上位の候補を 1 位にする。
      * 画面文脈の語（[isContextWord]）と、ユーザー辞書・学習の候補（[protectedAt]）は許す。変えないなら null。
@@ -238,6 +480,7 @@ object SumireLmGate {
         order: List<Int>,
         isContextWord: ((String) -> Boolean)?,
         onlyKanaLatticeSpans: Boolean = false,
+        scores: DoubleArray? = null,
         protectedAt: (Int) -> Boolean = { false },
     ): List<Int>? {
         if (order.isEmpty() || order[0] == 0) return null
@@ -275,6 +518,9 @@ object SumireLmGate {
         }
         if (!introduces(order[0])) return null
         val keep = order.firstOrNull { !introduces(it) } ?: return null
+        // マージン免除: リランカーが大差で固有名詞側を選んでいるなら文脈で明らかとみなす（pgm=∞で無効）
+        if (scores != null && properNounGuardMargin.isFinite() &&
+            scores[order[0]] - scores[keep] >= properNounGuardMargin) return null
         return listOf(keep) + order.filter { it != keep }
     }
 

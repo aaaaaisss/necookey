@@ -33,6 +33,32 @@ class ContextLexiconHiraganaTest {
     }
 
     @Test
+    fun kanaAfterKanjiCompoundOnlyWhenEnabled() {
+        // 既定（無効）では学校いった の いった は拾わない（現行挙動）
+        assertFalse("いった" in ContextLexicon.hiraganaWordsOf("学校いった？"))
+        val on = { s: String -> ContextLexicon.hiraganaWordsOf(s, includeAfterKanjiCompound = true) }
+        assertTrue("いった" in on("学校いった？"))
+        assertTrue("いった" in on("学校いったから帰る"))
+        assertTrue("ねむい" in on("昨日ねむい"))
+        assertTrue("おわった" in on("宿題おわった？"))
+        assertTrue("ありがとう" in on("先生ありがとう"))
+        // 送り仮名・助動詞・接尾辞は拾わない（2次チェックの切り分け）
+        assertTrue(on("見ている人が多い").isEmpty()) // 漢字1字+ている
+        assertFalse("しかった" in on("料理美味しかった"))
+        assertFalse("しく" in on("料理美味しくできた"))
+        assertFalse("しました" in on("勉強しました"))
+        assertFalse("した" in on("勉強した"))
+        assertFalse("らしい" in on("先生らしい"))
+        assertFalse("かも" in on("学校かも"))
+        assertFalse("ばかり" in on("先生ばかり"))
+        assertFalse("ください" in on("こちらをご覧ください"))
+        // 人名＋敬称＋助詞の断片は拾わない
+        assertFalse("さんが" in on("田中さんが来た"))
+        assertFalse("さんの" in on("田中さんの本"))
+        assertFalse("さんから" in on("田中さんから聞いた"))
+    }
+
+    @Test
     fun hiraganaNodeGetsSameBonusAsKanjiWordAndKanjiUnchanged() {
         val l = lex("今日まじでねむい")
         assertEquals(ContextLexicon.B_SCREEN, l.nodeBonus("ねむい"))
