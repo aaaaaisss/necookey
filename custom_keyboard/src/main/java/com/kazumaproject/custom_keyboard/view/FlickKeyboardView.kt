@@ -2002,13 +2002,20 @@ class FlickKeyboardView @JvmOverloads constructor(
     private val evidenceStarts = mutableMapOf<Int, EvidenceStart>()
 
     private fun evidenceDown(pointerId: Int, displayX: Float, displayY: Float, target: MotionTarget?) {
-        if (!KeystrokeEvidenceRecorder.enabled || target == null) return
+        if (target == null) return
+        if (!KeystrokeEvidenceRecorder.enabled &&
+            AdaptiveKeyShape.mode == AdaptiveKeyShape.Mode.OFF &&
+            !AdaptiveKeyShape.onlineLearning
+        ) return
         evidenceStarts[pointerId] = EvidenceStart(displayX, displayY, target)
     }
 
     private fun evidenceUp(pointerId: Int, displayX: Float, displayY: Float, durationMs: Long) {
         val start = evidenceStarts.remove(pointerId) ?: return
-        if (!KeystrokeEvidenceRecorder.enabled) return
+        if (!KeystrokeEvidenceRecorder.enabled &&
+            AdaptiveKeyShape.mode == AdaptiveKeyShape.Mode.OFF &&
+            !AdaptiveKeyShape.onlineLearning
+        ) return
         val view = start.target.view
         val w = (view.width * start.target.displayScaleX).coerceAtLeast(1f)
         val h = (view.height * start.target.displayScaleY).coerceAtLeast(1f)
@@ -2022,6 +2029,20 @@ class FlickKeyboardView @JvmOverloads constructor(
             flickDxNorm = (displayX - start.x) / w,
             flickDyNorm = (displayY - start.y) / h,
             durationMs = durationMs,
+        )
+        // 適応キー形状: 方向の反実仮想記録と、日常入力からの継続学習（既定オフ）。
+        AdaptiveKeyShape.recordShadowDirection(
+            dx = ((displayX - start.x) / w).toDouble(),
+            dy = ((displayY - start.y) / h).toDouble(),
+            threshold = 0.25,
+            keyId = keyId,
+        )
+        AdaptiveKeyShape.learnFromGesture(
+            keyId = keyId,
+            dxNorm = ((start.x - centerX) / w).toDouble(),
+            dyNorm = ((start.y - centerY) / h).toDouble(),
+            flickDxNorm = ((displayX - start.x) / w).toDouble(),
+            flickDyNorm = ((displayY - start.y) / h).toDouble(),
         )
     }
     private val TAG = "FlickKeyboardViewTouch"
@@ -2097,7 +2118,52 @@ class FlickKeyboardView @JvmOverloads constructor(
         return sx to sy
     }
 
+    /**
+     * 適応キー形状（既定オフ）。SHADOW は判定を変えず反実仮想だけ記録し、
+     * STEALTH は見た目を変えず判定だけ適応させる。読みは常に1キーに決まる。
+     */
     private fun findTargetView(displayX: Float, displayY: Float): MotionTarget? {
+        val base = findTargetViewBase(displayX, displayY)
+        if (AdaptiveKeyShape.mode == AdaptiveKeyShape.Mode.OFF) return base
+        val location = IntArray(2)
+        val candidates = mutableListOf<AdaptiveKeyShape.KeyCandidate>()
+        val targets = HashMap<String, MotionTarget>()
+        for (info in keyInfos) {
+            val key = info.view
+            val keyId = info.keyData.keyId ?: continue
+            if (key.visibility != View.VISIBLE || !key.isEnabled || key.width <= 0) continue
+            key.getLocationOnScreen(location)
+            val (sx, sy) = key.displayScale()
+            candidates += AdaptiveKeyShape.KeyCandidate(
+                keyId = keyId,
+                centerX = location[0] + key.width * sx / 2.0,
+                centerY = location[1] + key.height * sy / 2.0,
+                width = key.width * sx.toDouble(),
+                height = key.height * sy.toDouble(),
+            )
+            targets[keyId] = MotionTarget(
+                key, location[0].toFloat(), location[1].toFloat(),
+                displayScaleX = sx, displayScaleY = sy,
+            )
+        }
+        if (candidates.isEmpty()) return base
+        val decision = AdaptiveKeyShape.decide(
+            displayX.toDouble(), displayY.toDouble(), candidates,
+        )
+        val baseKeyId = base?.let { t ->
+            keyInfos.firstOrNull { it.view == t.view }?.keyData?.keyId
+        }
+        AdaptiveKeyShape.recordShadow(baseKeyId, decision)
+        if (AdaptiveKeyShape.mode != AdaptiveKeyShape.Mode.STEALTH) return base
+        // 境界から遠い打鍵は適応で替えない（壊し防止のマージン条件）。
+        val winner = decision.winnerKeyId ?: return base
+        if (winner == baseKeyId) return base
+        val winnerWidth = candidates.firstOrNull { it.keyId == winner }?.width ?: return base
+        if (decision.margin < winnerWidth * 0.05) return base
+        return targets[winner] ?: base
+    }
+
+    private fun findTargetViewBase(displayX: Float, displayY: Float): MotionTarget? {
         when (keyHitTestMode) {
             KeyHitTestMode.NEAREST_KEY -> return findNearestKeyTarget(displayX, displayY)
             KeyHitTestMode.NEAREST_KEY_IN_KEY_CELLS ->

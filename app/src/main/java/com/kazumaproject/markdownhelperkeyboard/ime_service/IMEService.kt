@@ -15185,6 +15185,41 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         }
     }
 
+    private var adaptiveKeyShapeLoaded = false
+
+    /**
+     * キー判定の適応（既定オフ）の設定反映とプロファイル読み込み。
+     * SHADOW は判定を変えず集計だけ、STEALTH は見た目を変えず判定だけ適応。
+     * 学習結果はセッション境界で反映し、パラメータだけをファイルへ保存する。
+     */
+    private fun refreshAdaptiveKeyShape() {
+        runCatching {
+            val prefs = PreferenceManager.getDefaultSharedPreferences(applicationContext)
+            val stealth = prefs.getBoolean("necookey_adaptive_key_shape_stealth", false)
+            val shadow = prefs.getBoolean("necookey_adaptive_key_shape_shadow", false)
+            val aks = com.kazumaproject.custom_keyboard.view.AdaptiveKeyShape
+            aks.mode = when {
+                stealth -> aks.Mode.STEALTH
+                shadow -> aks.Mode.SHADOW
+                else -> aks.Mode.OFF
+            }
+            aks.onlineLearning =
+                prefs.getBoolean("necookey_adaptive_key_shape_learning", false)
+            if (!adaptiveKeyShapeLoaded) {
+                adaptiveKeyShapeLoaded = true
+                val file = File(filesDir, "adaptive_key_shape_profile.txt")
+                if (file.isFile) aks.deserialize(file.readText())
+            }
+            if (aks.mode != aks.Mode.OFF || aks.onlineLearning) {
+                aks.applyPending()
+                File(filesDir, "adaptive_key_shape_profile.txt")
+                    .writeText(aks.serialize() + "\n")
+                val dir = getExternalFilesDir(null) ?: filesDir
+                File(dir, "adaptive_key_shape.txt").writeText(aks.summary() + "\n")
+            }
+        }
+    }
+
     /** 表記好み学習の設定（既定オフ）を UserHistory へ反映する。 */
     private fun refreshNotationPreference() {
         UserHistoryStage.notationPreferenceEnabled = runCatching {
@@ -15237,6 +15272,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         }.getOrDefault(false)
         Phase1Diagnostics.enabled = phase1
         com.kazumaproject.custom_keyboard.view.KeystrokeEvidenceRecorder.enabled = phase1
+        refreshAdaptiveKeyShape()
         if (phase1) {
             S9Discriminator.shadowEnabled = true
             SumireLmGate.pauseShadowEnabled = true

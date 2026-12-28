@@ -18,6 +18,7 @@ import com.kazumaproject.custom_keyboard.data.FlickDirection
 import com.kazumaproject.custom_keyboard.data.FlickPopupColorTheme
 import com.kazumaproject.custom_keyboard.data.KeyAction
 import com.kazumaproject.custom_keyboard.data.KeyActionMapper
+import com.kazumaproject.custom_keyboard.view.AdaptiveKeyShape
 import com.kazumaproject.custom_keyboard.view.DirectionalKeyPopupView
 import com.kazumaproject.custom_keyboard.view.CrossFlickPopupView
 import kotlinx.coroutines.CoroutineScope
@@ -438,6 +439,21 @@ class CrossFlickInputController(
     // 初期タッチ位置からの直線距離と主軸を FlickDirection に変換する。
     // LEFT は UP_LEFT_FAR、RIGHT は UP_RIGHT_FAR で表現する（フォールバック候補は getDirectionCandidates が担う）。
     private fun calculateDirection(dx: Float, dy: Float): FlickDirection {
+        // 適応キー形状 STEALTH（既定オフ）: 個人化した方向ベクトルで判定する。
+        // SHADOW では判定を変えず、反実仮想は FlickKeyboardView 側で集計する。
+        if (AdaptiveKeyShape.mode == AdaptiveKeyShape.Mode.STEALTH) {
+            return when (
+                AdaptiveKeyShape.classifyCardinal(
+                    dx.toDouble(), dy.toDouble(), currentFlickThreshold().toDouble(),
+                )
+            ) {
+                AdaptiveKeyShape.Cardinal.TAP -> FlickDirection.TAP
+                AdaptiveKeyShape.Cardinal.LEFT -> FlickDirection.UP_LEFT_FAR
+                AdaptiveKeyShape.Cardinal.TOP -> FlickDirection.UP
+                AdaptiveKeyShape.Cardinal.RIGHT -> FlickDirection.UP_RIGHT_FAR
+                AdaptiveKeyShape.Cardinal.BOTTOM -> FlickDirection.DOWN
+            }
+        }
         return when (
             FlickGestureMath.cardinalDirection(
                 deltaX = dx,

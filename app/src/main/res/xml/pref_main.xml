@@ -168,6 +168,25 @@
                 android:key="necookey_notation_preference"
                 android:summary="@string/st_notation_preference_summary"
                 android:title="@string/st_notation_preference" />
+            <SwitchPreferenceCompat
+                android:defaultValue="false"
+                android:key="necookey_adaptive_key_shape_shadow"
+                android:summary="@string/st_adaptive_key_shape_shadow_summary"
+                android:title="@string/st_adaptive_key_shape_shadow" />
+            <SwitchPreferenceCompat
+                android:defaultValue="false"
+                android:key="necookey_adaptive_key_shape_stealth"
+                android:summary="@string/st_adaptive_key_shape_stealth_summary"
+                android:title="@string/st_adaptive_key_shape_stealth" />
+            <SwitchPreferenceCompat
+                android:defaultValue="false"
+                android:key="necookey_adaptive_key_shape_learning"
+                android:summary="@string/st_adaptive_key_shape_learning_summary"
+                android:title="@string/st_adaptive_key_shape_learning" />
+            <Preference
+                android:key="adaptive_key_shape_calibration_preference"
+                android:summary="@string/st_adaptive_key_shape_calibration_summary"
+                android:title="@string/st_adaptive_key_shape_calibration" />
             <Preference
                 android:key="s9_model_import_preference"
                 android:title="@string/st_s9_model_import" />
