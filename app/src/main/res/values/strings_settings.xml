@@ -184,7 +184,7 @@
     <string name="st_adaptive_key_shape_calibration_summary">専用画面で、光ったキーを順にタップ／フリックして、あなたの指のずれに判定範囲を合わせます。キーボードを出す必要はありません</string>
     <string name="st_adaptive_key_shape_calibration_done">セットアップ完了（%1$dキー、平均ずれ %2$s）</string>
     <string name="st_adaptive_key_shape_calibration_failed">セットアップを採用しませんでした（%1$s）。もう一度やり直してください</string>
-    <string name="st_adaptive_key_shape_calibration_intro">下のキー配列で、青く光ったキーを指示どおりにタップ／フリックしてください。いつも打つときと同じ指・同じ持ち方でどうぞ</string>
+    <string name="st_adaptive_key_shape_calibration_intro">下のキー配列で、青く光ったキーを指示どおりにタップ／フリック（2段階フリック含む）してください。いつも打つときと同じ指・同じ持ち方でどうぞ</string>
     <string name="st_adaptive_key_shape_calibration_start">開始</string>
     <string name="st_adaptive_key_shape_calibration_close">閉じる</string>
     <string name="st_adaptive_key_shape_calibration_undo">1つ戻る</string>
@@ -192,7 +192,9 @@
     <string name="st_adaptive_key_shape_calibration_progress">%1$d / %2$d</string>
     <string name="st_adaptive_key_shape_calibration_prompt_tap">「%1$s」をタップ</string>
     <string name="st_adaptive_key_shape_calibration_prompt_flick">「%1$s」を%2$sへフリック %3$s</string>
+    <string name="st_adaptive_key_shape_calibration_prompt_flick2">「%1$s」を%2$sへフリックしてから%3$sへ %4$s</string>
     <string name="st_adaptive_key_shape_calibration_retry_flick">もう一度: 「%1$s」を%2$sへ大きくフリック %3$s</string>
+    <string name="st_adaptive_key_shape_calibration_retry_flick2">もう一度: 「%1$s」を%2$sへフリックしてから、指を離さず%3$sへ大きく %4$s</string>
     <string name="st_adaptive_key_shape_calibration_retry_tap">もう一度: 「%1$s」をフリックせずタップ</string>
     <string name="st_adaptive_key_shape_calibration_next">次に「キー判定の適応を影で測る」か「キー判定だけ適応させる」をオンにすると反映されます</string>
     <string name="st_adaptive_key_shape_dir_tap">タップ</string>

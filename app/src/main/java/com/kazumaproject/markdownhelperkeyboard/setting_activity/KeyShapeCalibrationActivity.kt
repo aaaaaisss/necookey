@@ -50,6 +50,10 @@ class KeyShapeCalibrationActivity : AppCompatActivity() {
 
     private var downX = 0f
     private var downY = 0f
+    // 2段階フリックの1段目確定点（中間点）。本番 Tfbi と同じく、
+    // 閾値を超えた時点の位置から2段目の方向を判定する。
+    private var intermediateX: Float? = null
+    private var intermediateY: Float? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -190,10 +194,16 @@ class KeyShapeCalibrationActivity : AppCompatActivity() {
             return
         }
         val dirLabel = directionLabel(prompt.direction)
-        instruction.text = if (prompt.direction == AdaptiveKeyShape.Cardinal.TAP) {
-            getString(R.string.st_adaptive_key_shape_calibration_prompt_tap, prompt.label)
-        } else {
-            getString(
+        val second = prompt.secondDirection
+        instruction.text = when {
+            prompt.direction == AdaptiveKeyShape.Cardinal.TAP ->
+                getString(R.string.st_adaptive_key_shape_calibration_prompt_tap, prompt.label)
+            second != null -> getString(
+                R.string.st_adaptive_key_shape_calibration_prompt_flick2,
+                prompt.label, dirLabel, directionLabel(second),
+                directionArrow(prompt.direction) + directionArrow(second),
+            )
+            else -> getString(
                 R.string.st_adaptive_key_shape_calibration_prompt_flick,
                 prompt.label, dirLabel, directionArrow(prompt.direction),
             )
@@ -218,8 +228,12 @@ class KeyShapeCalibrationActivity : AppCompatActivity() {
                 if (target) setStroke(dp(3), Color.WHITE)
             }
             cell.typeface = if (target) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-            cell.text = if (target && prompt.direction != AdaptiveKeyShape.Cardinal.TAP) {
-                "$label\n${directionArrow(prompt.direction)}"
+            cell.text = if (target && prompt != null &&
+                prompt.direction != AdaptiveKeyShape.Cardinal.TAP
+            ) {
+                val arrows = directionArrow(prompt.direction) +
+                    (prompt.secondDirection?.let { directionArrow(it) } ?: "")
+                "$label\n$arrows"
             } else {
                 label
             }
@@ -233,11 +247,32 @@ class KeyShapeCalibrationActivity : AppCompatActivity() {
             MotionEvent.ACTION_DOWN -> {
                 downX = event.x
                 downY = event.y
+                intermediateX = null
+                intermediateY = null
             }
+            MotionEvent.ACTION_MOVE -> trackIntermediate(event.x, event.y)
             MotionEvent.ACTION_UP -> recordGesture(event.x, event.y)
-            MotionEvent.ACTION_CANCEL -> Unit
+            MotionEvent.ACTION_CANCEL -> {
+                intermediateX = null
+                intermediateY = null
+            }
         }
         return true
+    }
+
+    /** 2段階提示で1段目の閾値を超えた点を中間点として覚える。 */
+    private fun trackIntermediate(x: Float, y: Float) {
+        if (intermediateX != null) return
+        val prompt = calibration.nextPrompt() ?: return
+        if (!prompt.isTwoStep) return
+        val cell = cells[prompt.keyId] ?: return
+        if (cell.width == 0 || cell.height == 0) return
+        val dx = ((x - downX) / cell.width).toDouble()
+        val dy = ((y - downY) / cell.height).toDouble()
+        if (hypot(dx, dy) >= FLICK_THRESHOLD) {
+            intermediateX = x
+            intermediateY = y
+        }
     }
 
     private fun recordGesture(upX: Float, upY: Float) {
@@ -248,28 +283,58 @@ class KeyShapeCalibrationActivity : AppCompatActivity() {
         val centerY = cell.top + cell.height / 2f
         val dxNorm = ((downX - centerX) / cell.width).toDouble()
         val dyNorm = ((downY - centerY) / cell.height).toDouble()
-        val flickDx = ((upX - downX) / cell.width).toDouble()
-        val flickDy = ((upY - downY) / cell.height).toDouble()
+        // 1段目: 開始点→中間点（2段階で中間点が無い場合は開始点→終了点）。
+        val midX = intermediateX ?: upX
+        val midY = intermediateY ?: upY
+        val flickDx = ((midX - downX) / cell.width).toDouble()
+        val flickDy = ((midY - downY) / cell.height).toDouble()
+        // 2段目: 中間点→終了点。
+        val secondDx = ((upX - midX) / cell.width).toDouble()
+        val secondDy = ((upY - midY) / cell.height).toDouble()
+        intermediateX = null
+        intermediateY = null
 
-        if (prompt.direction != AdaptiveKeyShape.Cardinal.TAP) {
-            // フリック不足・方向違いは進めず、その場でやり直してもらう。
-            val actual = AdaptiveKeyShape.fixedCardinal(flickDx, flickDy, FLICK_THRESHOLD)
-            if (actual != prompt.direction) {
-                feedback.text = getString(
-                    R.string.st_adaptive_key_shape_calibration_retry_flick,
-                    prompt.label, directionLabel(prompt.direction),
-                    directionArrow(prompt.direction),
-                )
-                return
+        val second = prompt.secondDirection
+        when {
+            prompt.direction == AdaptiveKeyShape.Cardinal.TAP -> {
+                if (hypot(flickDx, flickDy) >= FLICK_THRESHOLD * 2) {
+                    feedback.text = getString(
+                        R.string.st_adaptive_key_shape_calibration_retry_tap, prompt.label,
+                    )
+                    return
+                }
             }
-        } else if (hypot(flickDx, flickDy) >= FLICK_THRESHOLD * 2) {
-            feedback.text = getString(
-                R.string.st_adaptive_key_shape_calibration_retry_tap, prompt.label,
-            )
-            return
+            second != null -> {
+                // 2段階: 1段目・2段目の両方向が合わないと進めない。
+                val actualFirst =
+                    AdaptiveKeyShape.fixedCardinal(flickDx, flickDy, FLICK_THRESHOLD)
+                val actualSecond =
+                    AdaptiveKeyShape.fixedCardinal(secondDx, secondDy, FLICK_THRESHOLD)
+                if (actualFirst != prompt.direction || actualSecond != second) {
+                    feedback.text = getString(
+                        R.string.st_adaptive_key_shape_calibration_retry_flick2,
+                        prompt.label, directionLabel(prompt.direction),
+                        directionLabel(second),
+                        directionArrow(prompt.direction) + directionArrow(second),
+                    )
+                    return
+                }
+            }
+            else -> {
+                // フリック不足・方向違いは進めず、その場でやり直してもらう。
+                val actual = AdaptiveKeyShape.fixedCardinal(flickDx, flickDy, FLICK_THRESHOLD)
+                if (actual != prompt.direction) {
+                    feedback.text = getString(
+                        R.string.st_adaptive_key_shape_calibration_retry_flick,
+                        prompt.label, directionLabel(prompt.direction),
+                        directionArrow(prompt.direction),
+                    )
+                    return
+                }
+            }
         }
         feedback.text = ""
-        calibration.record(dxNorm, dyNorm, flickDx, flickDy)
+        calibration.record(dxNorm, dyNorm, flickDx, flickDy, secondDx, secondDy)
         refreshPrompt()
     }
 

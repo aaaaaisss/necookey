@@ -115,4 +115,53 @@ class AdaptiveKeyShapeTest {
         }
         assertTrue(session.finish().accepted)
     }
+
+    @Test
+    fun secondStageDirectionLearnedSeparately() {
+        // 2段目の右フリックだけいつも少し下向き（+20°）の人
+        val samples = List(12) {
+            AdaptiveKeyShape.CalibrationSample(
+                "あ", 0.0, 0.0, AdaptiveKeyShape.Cardinal.TOP,
+                flickDxNorm = 0.0, flickDyNorm = -0.5,
+                secondDirection = AdaptiveKeyShape.Cardinal.RIGHT,
+                secondFlickDxNorm = 0.94, secondFlickDyNorm = 0.34,
+            )
+        }
+        assertTrue(AdaptiveKeyShape.calibrate(samples).accepted)
+        // 45°境界付近でも2段目では右、1段目では下（学習が混ざらない）
+        assertEquals(
+            AdaptiveKeyShape.Cardinal.RIGHT,
+            AdaptiveKeyShape.classifyCardinal(
+                0.70, 0.72, 0.25, keyId = "あ",
+                stage = AdaptiveKeyShape.FlickStage.SECOND,
+            ),
+        )
+        assertEquals(
+            AdaptiveKeyShape.Cardinal.BOTTOM,
+            AdaptiveKeyShape.classifyCardinal(
+                0.70, 0.72, 0.25, keyId = "あ",
+                stage = AdaptiveKeyShape.FlickStage.FIRST,
+            ),
+        )
+        // 保存・復元でも2段目の学習が保たれる
+        val text = AdaptiveKeyShape.serialize()
+        AdaptiveKeyShape.reset()
+        AdaptiveKeyShape.deserialize(text)
+        assertEquals(
+            AdaptiveKeyShape.Cardinal.RIGHT,
+            AdaptiveKeyShape.classifyCardinal(
+                0.70, 0.72, 0.25, keyId = "あ",
+                stage = AdaptiveKeyShape.FlickStage.SECOND,
+            ),
+        )
+    }
+
+    @Test
+    fun oldDirectionProfileStillLoadsAsFirstStage() {
+        AdaptiveKeyShape.deserialize("adaptive_key_shape v1 tilt=0.0\ndir あ|RIGHT 20.0")
+        assertEquals(
+            AdaptiveKeyShape.Cardinal.RIGHT,
+            AdaptiveKeyShape.classifyCardinal(0.71, 0.71, 0.25, keyId = "あ"),
+        )
+    }
 }

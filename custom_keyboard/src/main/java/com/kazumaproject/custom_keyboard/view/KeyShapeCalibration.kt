@@ -14,8 +14,13 @@ class KeyShapeCalibration(
     data class Prompt(
         val keyId: String,
         val label: String,
+        /** 1段目の方向（TAP ならタップ提示）。 */
         val direction: AdaptiveKeyShape.Cardinal = AdaptiveKeyShape.Cardinal.TAP,
-    )
+        /** 2段階フリックの2段目方向。null ならタップ／1段階フリック提示。 */
+        val secondDirection: AdaptiveKeyShape.Cardinal? = null,
+    ) {
+        val isTwoStep: Boolean get() = secondDirection != null
+    }
 
     private val samples = mutableListOf<AdaptiveKeyShape.CalibrationSample>()
     private var index = 0
@@ -26,12 +31,18 @@ class KeyShapeCalibration(
 
     fun nextPrompt(): Prompt? = prompts.getOrNull(index)
 
-    /** 提示キーに対する打鍵を記録する。座標はキー中心基準・キー寸法で正規化済み。 */
+    /**
+     * 提示キーに対する打鍵を記録する。座標はキー中心基準・キー寸法で正規化済み。
+     * 2段階提示では [flickDxNorm] が1段目（開始点→中間点）、
+     * [secondFlickDxNorm] が2段目（中間点→終了点）の移動量。
+     */
     fun record(
         dxNorm: Double,
         dyNorm: Double,
         flickDxNorm: Double = 0.0,
         flickDyNorm: Double = 0.0,
+        secondFlickDxNorm: Double = 0.0,
+        secondFlickDyNorm: Double = 0.0,
     ): Boolean {
         val prompt = nextPrompt() ?: return false
         samples += AdaptiveKeyShape.CalibrationSample(
@@ -41,6 +52,9 @@ class KeyShapeCalibration(
             direction = prompt.direction,
             flickDxNorm = flickDxNorm,
             flickDyNorm = flickDyNorm,
+            secondDirection = prompt.secondDirection,
+            secondFlickDxNorm = secondFlickDxNorm,
+            secondFlickDyNorm = secondFlickDyNorm,
         )
         index++
         return true
@@ -66,7 +80,13 @@ class KeyShapeCalibration(
 
     companion object {
         /**
-         * 既定の提示列: 12キーのタップ各2回＋代表キーの4方向フリック。
+         * 既定の提示列（計64回）:
+         * - 12キーのタップ各2回（24）
+         * - 代表4キーの1段階フリック4方向（16）
+         * - 全12キーの2段階フリック各2回（24）。各キーに2段階フリックが
+         *   ある前提で、1段目→2段目の向きの組み合わせを回して提示する。
+         *   2段目は1段目と同方向にしない（同方向は「そのまま離す」と
+         *   区別がつかず、角度の教師にならないため）。
          * keyId はレイアウト側の keyId と一致させる前提で、UI が実キーへ対応付ける。
          */
         fun defaultPrompts(): List<Prompt> {
@@ -76,14 +96,27 @@ class KeyShapeCalibration(
                 "ま" to "ま", "や" to "や", "ら" to "ら",
                 "小" to "小", "わ" to "わ", "、" to "、",
             )
+            val dirs = listOf(
+                AdaptiveKeyShape.Cardinal.LEFT, AdaptiveKeyShape.Cardinal.TOP,
+                AdaptiveKeyShape.Cardinal.RIGHT, AdaptiveKeyShape.Cardinal.BOTTOM,
+            )
             val taps = (0 until 2).flatMap { keys.map { (id, label) -> Prompt(id, label) } }
             val flicks = listOf("あ", "か", "さ", "た").flatMap { id ->
-                listOf(
-                    AdaptiveKeyShape.Cardinal.LEFT, AdaptiveKeyShape.Cardinal.TOP,
-                    AdaptiveKeyShape.Cardinal.RIGHT, AdaptiveKeyShape.Cardinal.BOTTOM,
-                ).map { dir -> Prompt(id, id, dir) }
+                dirs.map { dir -> Prompt(id, id, dir) }
             }
-            return taps + flicks
+            // 1周目は時計回りに曲がる組み合わせ、2周目は反時計回り。
+            val twoStep = (0 until 2).flatMap { round ->
+                keys.mapIndexed { index, (id, label) ->
+                    val first = dirs[(index + round) % dirs.size]
+                    val second = if (round == 0) {
+                        dirs[(index + round + 1) % dirs.size]
+                    } else {
+                        dirs[(index + round + dirs.size - 1) % dirs.size]
+                    }
+                    Prompt(id, label, first, second)
+                }
+            }
+            return taps + flicks + twoStep
         }
     }
 }
