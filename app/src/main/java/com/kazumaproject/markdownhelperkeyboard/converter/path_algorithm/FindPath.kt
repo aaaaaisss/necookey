@@ -6,6 +6,7 @@ import com.kazumaproject.graph.CandidateSource
 import com.kazumaproject.graph.MozcNodeAttributes
 import com.kazumaproject.graph.MozcNodeType
 import com.kazumaproject.graph.Node
+import com.kazumaproject.graph.NodeProvenance
 import com.kazumaproject.markdownhelperkeyboard.converter.ConnectionMatrix
 import com.kazumaproject.markdownhelperkeyboard.converter.Other.BOS
 import com.kazumaproject.markdownhelperkeyboard.converter.candidate.BunsetsuCandidateResult
@@ -40,6 +41,8 @@ class FindPath(
         val conversionSignature: Int,
         val connectionMatrixIdentity: Int,
         val beamWidth: Int,
+        /** ビーム層化・上限拡大ノブの署名（ノブを変えたら刈り済みリストを使い回さない）。 */
+        val beamKnobSignature: Int = 0,
         val nodesBeforePreviousEnd: Map<Int, MutableList<Node>>,
         /** 前向き DP を計算したグラフの構築（[IncrementalGraphMetadata.buildToken]）。もう一方の経路（文節なし）は null。 */
         val buildToken: Any? = null,
@@ -1040,6 +1043,149 @@ class FindPath(
         @JvmStatic
         var enumCap: Int = 64
 
+        /**
+         * ビーム層化・上限拡大の影ノブ（既定オフ＝現行の「終了位置ごとに f 順一括 beamWidth 本」）。
+         * beam 落ち（pool200 で 42 件、うち高い誤り 26 件）の救済上限を測るためだけのもの。
+         * 既定化する場合は big/最小対の最終 1 位で直し/壊し（壊し 2 倍）・高い誤り・速度を測ってから。
+         *
+         * - [beamCapOverride]: 0 でオフ。>0 なら上限を max(beamWidth, この値) に広げる（一律拡大）。
+         *   深掘り（beam100）を縮めないよう max を取る。
+         * - [beamStratifyMode]: 0 オフ / 1 層別最低保証の追加枠（上位 beamWidth 本はそのまま残し、
+         *   層ごとに最低 [beamStratifyQuota] 本になるまで、最大 [beamStratifyMaxExtra] 本を f 順に追加）/
+         *   2 同枠内予約（総数は上限のまま、上位 (上限-[beamStratifyReserve]) 本＋層の代表を予約枠で拾う）。
+         *   層化は既定ビーム（beamWidth<=20）のときだけ効く（深掘り beam100 の分類を混ぜないため）。
+         * - [beamStratifyKey]: 層の切り方。0=(長さ,右ID大分類,出典) / 1=(長さ) / 2=(長さ,右ID大分類) /
+         *   3=(右ID大分類,出典) / 4=(長さ,出典)。終了位置が固定なので開始位置と長さは同じ軸。
+         *   右 ID を使うのは、次ノードへの連接が prev.r で決まるため（未来の選択肢の多様性）。
+         *   出典は candidateSource＋合成ノード（NodeProvenance.SYNTHETIC_MASK）かどうか。
+         */
+        @Volatile @JvmStatic var beamCapOverride: Int = 0
+        @Volatile @JvmStatic var beamStratifyMode: Int = 0
+        @Volatile @JvmStatic var beamStratifyQuota: Int = 1
+        @Volatile @JvmStatic var beamStratifyMaxExtra: Int = 20
+        @Volatile @JvmStatic var beamStratifyReserve: Int = 8
+        @Volatile @JvmStatic var beamStratifyKey: Int = 0
+
+        @JvmStatic
+        fun beamKnobSignature(): Int {
+            var result = beamCapOverride
+            result = 31 * result + beamStratifyMode
+            result = 31 * result + beamStratifyQuota
+            result = 31 * result + beamStratifyMaxExtra
+            result = 31 * result + beamStratifyReserve
+            result = 31 * result + beamStratifyKey
+            return result
+        }
+
+        @JvmStatic
+        fun beamKnobActive(beamWidth: Int): Boolean =
+            beamCapOverride > beamWidth || (beamStratifyMode != 0 && beamWidth <= 20)
+
+        /** 右 ID の大分類（assets/id.def の品詞大分類の範囲）。 */
+        private fun posBucket(rightId: Int): Int = when (rightId) {
+            0 -> 0
+            1 -> 1
+            in 2..11 -> 2
+            in 12..28 -> 3
+            in 29..267 -> 4
+            in 268..433 -> 5
+            in 434..1840 -> 6
+            in 1841..2195 -> 7
+            in 2196..2590 -> 8
+            in 2591..2592 -> 9
+            in 2593..2595 -> 10
+            in 2596..2642 -> 11
+            in 2643..2658 -> 12
+            in 2659..2671 -> 13
+            else -> 14
+        }
+
+        private fun beamStratumKey(node: Node): Int {
+            val len = node.len.toInt().coerceIn(0, 127)
+            val pos = posBucket(node.r.toInt())
+            val source = node.candidateSource.ordinal +
+                if (node.provenance and NodeProvenance.SYNTHETIC_MASK != 0) 8 else 0
+            return when (beamStratifyKey) {
+                1 -> len
+                2 -> len * 16 + pos
+                3 -> pos * 16 + source
+                4 -> len * 16 + source
+                else -> (len * 16 + pos) * 16 + source
+            }
+        }
+
+        /**
+         * 終了位置 1 つ分のビーム選択。ノブがオフなら現行どおり cost 順の上位 [beamWidth] 本。
+         * 返り値は cost 順（現行の sortBy { f } 後の並びと揃える）。診断（RootMeasureTest の
+         * 生存判定）も同じ選択を使うため公開する。
+         */
+        @JvmStatic
+        fun selectBeamNodes(
+            nodes: List<Node>,
+            beamWidth: Int,
+            cost: (Node) -> Int = { it.f },
+        ): List<Node> {
+            val sorted = nodes.sortedBy(cost)
+            val cap = maxOf(beamWidth, beamCapOverride)
+            if (sorted.size <= cap && beamStratifyMode == 0) return sorted
+            if (beamStratifyMode == 0 || beamWidth > 20) return sorted.take(cap)
+            val quota = beamStratifyQuota.coerceAtLeast(1)
+            return when (beamStratifyMode) {
+                1 -> {
+                    // 上位 cap 本は無条件に残し、層の最低保証に足りない分だけ追加する。
+                    val kept = ArrayList<Node>(cap + beamStratifyMaxExtra.coerceAtLeast(0))
+                    val counts = HashMap<Int, Int>()
+                    for (node in sorted.take(cap)) {
+                        kept += node
+                        val key = beamStratumKey(node)
+                        counts[key] = (counts[key] ?: 0) + 1
+                    }
+                    var extra = 0
+                    val maxExtra = beamStratifyMaxExtra.coerceAtLeast(0)
+                    for (node in sorted.drop(cap)) {
+                        if (extra >= maxExtra) break
+                        val key = beamStratumKey(node)
+                        val count = counts[key] ?: 0
+                        if (count < quota) {
+                            kept += node
+                            counts[key] = count + 1
+                            extra++
+                        }
+                    }
+                    kept.sortedBy(cost)
+                }
+                2 -> {
+                    // 総数は cap のまま。核（上位）＋予約枠（未代表の層を優先）で埋める。
+                    val reserve = beamStratifyReserve.coerceIn(0, (cap - 1).coerceAtLeast(0))
+                    val kept = ArrayList<Node>(cap)
+                    val keptSet = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Node, Boolean>())
+                    val counts = HashMap<Int, Int>()
+                    fun add(node: Node) {
+                        kept += node
+                        keptSet += node
+                        val key = beamStratumKey(node)
+                        counts[key] = (counts[key] ?: 0) + 1
+                    }
+                    for (node in sorted.take(cap - reserve)) add(node)
+                    var level = 1
+                    while (kept.size < cap && level <= quota + 1) {
+                        for (node in sorted) {
+                            if (kept.size >= cap) break
+                            if (node in keptSet) continue
+                            if ((counts[beamStratumKey(node)] ?: 0) < level) add(node)
+                        }
+                        level++
+                    }
+                    for (node in sorted) {
+                        if (kept.size >= cap) break
+                        if (node !in keptSet) add(node)
+                    }
+                    kept.sortedBy(cost)
+                }
+                else -> sorted.take(cap)
+            }
+        }
+
         /** コスト校正の小実験用（既定は現行と同一）。倍率は permille。 */
         @Volatile @JvmStatic var connScalePermille: Int = 1000
         @Volatile @JvmStatic var wordScalePermille: Int = 1000
@@ -1150,7 +1296,8 @@ class FindPath(
                 incrementalMetadata.conversionSignature == cached.conversionSignature &&
                 length == cached.inputLength + 1 &&
                 cached.connectionMatrixIdentity == System.identityHashCode(connectionMatrix) &&
-                cached.beamWidth == effectiveBeamWidth
+                cached.beamWidth == effectiveBeamWidth &&
+                cached.beamKnobSignature == beamKnobSignature()
         }
         val forwardDpStartPosition = if (reusableForwardDp != null) {
             reusableForwardDp.nodesBeforePreviousEnd.forEach { (position, nodes) ->
@@ -1174,6 +1321,7 @@ class FindPath(
                 conversionSignature = it.conversionSignature,
                 connectionMatrixIdentity = System.identityHashCode(connectionMatrix),
                 beamWidth = effectiveBeamWidth,
+                beamKnobSignature = beamKnobSignature(),
                 nodesBeforePreviousEnd = (0 until length).associateWithTo(LinkedHashMap()) { position ->
                     graph[position]?.toMutableList() ?: mutableListOf()
                 },
@@ -1311,8 +1459,14 @@ class FindPath(
             val traceSink = forwardDpTraceSink
             val beforePruning = traceSink?.let { nodes.toList() }
             if (i <= length && nodes.size > beamWidth) {
-                nodes.sortBy { it.f }
-                nodes.subList(beamWidth, nodes.size).clear()
+                if (!beamKnobActive(beamWidth)) {
+                    nodes.sortBy { it.f }
+                    nodes.subList(beamWidth, nodes.size).clear()
+                } else {
+                    val kept = selectBeamNodes(nodes, beamWidth)
+                    nodes.clear()
+                    nodes.addAll(kept)
+                }
             }
             traceSink?.add(
                 ForwardDpTrace(
@@ -1321,7 +1475,15 @@ class FindPath(
                     nodeCountAfterPruning = graph[i]?.size ?: nodes.size,
                     keptNodes = (graph[i] ?: nodes).map { it.tango },
                     droppedNodes = if (beforePruning != null && i <= length && beforePruning.size > beamWidth) {
-                        beforePruning.sortedBy { it.f }.drop(beamWidth).map { it.tango }
+                        if (!beamKnobActive(beamWidth)) {
+                            beforePruning.sortedBy { it.f }.drop(beamWidth).map { it.tango }
+                        } else {
+                            val keptSet = java.util.Collections.newSetFromMap(
+                                java.util.IdentityHashMap<Node, Boolean>(),
+                            )
+                            keptSet.addAll(nodes)
+                            beforePruning.filter { it !in keptSet }.sortedBy { it.f }.map { it.tango }
+                        }
                     } else {
                         emptyList()
                     },
@@ -1364,8 +1526,12 @@ class FindPath(
 
             if (i <= length && nodes.size > beamWidth) {
                 val originalNodeCount = nodes.size
-                nodes.sortBy { it.f }
-                val prunedNodes = nodes.take(beamWidth).toMutableList()
+                val prunedNodes = if (!beamKnobActive(beamWidth)) {
+                    nodes.sortBy { it.f }
+                    nodes.take(beamWidth).toMutableList()
+                } else {
+                    selectBeamNodes(nodes, beamWidth).toMutableList()
+                }
                 graph[i] = prunedNodes
                 Timber.d("    - forwardDp 枝刈り @位置$i: $originalNodeCount -> ${prunedNodes.size} ノード")
             }
@@ -1708,7 +1874,8 @@ class FindPath(
                     )
                 ) &&
                 cached.connectionMatrixIdentity == System.identityHashCode(connectionMatrix) &&
-                cached.beamWidth == effectiveBeamWidth
+                cached.beamWidth == effectiveBeamWidth &&
+                cached.beamKnobSignature == beamKnobSignature()
         }
         val forwardDpStartPosition = if (reusableForwardDp != null) {
             reusableForwardDp.nodesBeforePreviousEnd.forEach { (position, nodes) ->
@@ -1742,6 +1909,7 @@ class FindPath(
                 conversionSignature = incrementalMetadata.conversionSignature,
                 connectionMatrixIdentity = System.identityHashCode(connectionMatrix),
                 beamWidth = effectiveBeamWidth,
+                beamKnobSignature = beamKnobSignature(),
                 nodesBeforePreviousEnd = (0 until length).associateWithTo(LinkedHashMap()) { position ->
                     graph[position]?.toMutableList() ?: mutableListOf()
                 },

@@ -78,6 +78,12 @@ internal object ConversionKnobs {
         com.kazumaproject.markdownhelperkeyboard.converter.graph.GraphBuilder.kanaSpanExprBase = 9000
         com.kazumaproject.markdownhelperkeyboard.converter.graph.GraphBuilder.kanaSpanExprPerChar = 800
         com.kazumaproject.markdownhelperkeyboard.converter.graph.ContextLexicon.kanaAfterKanjiCompoundEnabled = false
+        com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.FindPath.beamCapOverride = 0
+        com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.FindPath.beamStratifyMode = 0
+        com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.FindPath.beamStratifyQuota = 1
+        com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.FindPath.beamStratifyMaxExtra = 20
+        com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.FindPath.beamStratifyReserve = 8
+        com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.FindPath.beamStratifyKey = 0
     }
 
     fun set(key: String, value: String) {
@@ -186,6 +192,12 @@ internal object ConversionKnobs {
             "kexprbase" -> com.kazumaproject.markdownhelperkeyboard.converter.graph.GraphBuilder.kanaSpanExprBase = value.toInt()
             "kexprper" -> com.kazumaproject.markdownhelperkeyboard.converter.graph.GraphBuilder.kanaSpanExprPerChar = value.toInt()
             "hexpr" -> com.kazumaproject.markdownhelperkeyboard.converter.graph.ContextLexicon.kanaAfterKanjiCompoundEnabled = value == "1"
+            "beamcap" -> com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.FindPath.beamCapOverride = value.toInt()
+            "beamstrat" -> com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.FindPath.beamStratifyMode = value.toInt()
+            "beamquota" -> com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.FindPath.beamStratifyQuota = value.toInt()
+            "beamextra" -> com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.FindPath.beamStratifyMaxExtra = value.toInt()
+            "beamreserve" -> com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.FindPath.beamStratifyReserve = value.toInt()
+            "beamkey" -> com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.FindPath.beamStratifyKey = value.toInt()
             else -> error("unknown knob $key")
         }
     }

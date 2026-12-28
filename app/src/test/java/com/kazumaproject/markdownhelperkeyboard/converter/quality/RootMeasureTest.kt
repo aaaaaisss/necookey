@@ -189,7 +189,10 @@ class RootMeasureTest {
                             }
                             fB[node] = bb
                         }
-                        surv[e] = if (e <= L && nodes.size > 20) nodes.sortedBy { fB[it] ?: Int.MAX_VALUE }.take(20) else nodes
+                        // 生存判定は実際のビーム選択（層化・上限拡大ノブ含む、既定オフでは従来の上位20）と揃える
+                        surv[e] = if (e <= L && nodes.size > 20) {
+                            FindPath.selectBeamNodes(nodes, 20) { fB[it] ?: Int.MAX_VALUE }
+                        } else nodes
                     }
                     val survSet = IdentityHashMap<Node, Boolean>(); surv.values.forEach { l -> l.forEach { survSet[it] = true } }
                     data class St(val cost: Int, val node: Node, val j: Int, val back: St?)
