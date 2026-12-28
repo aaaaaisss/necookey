@@ -222,32 +222,34 @@ class SumireLmTyped private constructor(
         f["${out}_oov"] = oov.toDouble()
     }
 
-    override fun score(context: String, cands: List<SumireLmReranker.Input>): DoubleArray = run(context, cands, null)
+    override fun score(context: String, cands: List<SumireLmReranker.Input>): DoubleArray = run(context, cands, null, 1.0)
+    override fun score(context: String, cands: List<SumireLmReranker.Input>, casualScale: Double): DoubleArray =
+        run(context, cands, null, casualScale)
 
     /** 候補ごとの特徴量（名前 → 値、sub の特徴量は接頭辞つき）。評価・検証用。 */
     fun features(context: String, cands: List<SumireLmReranker.Input>): List<Map<String, Double>> {
         val res = ArrayList<Map<String, Double>>(cands.size)
-        run(context, cands) { _, f -> res.add(HashMap(f)) }
+        run(context, cands, { _, f -> res.add(HashMap(f)) }, 1.0)
         return res
     }
 
     /** スコアと特徴量を 1 回の採点で（並べ替えの歯止めが差の区間の手がかりを見るため）。 */
-    fun scoreWithFeatures(context: String, cands: List<SumireLmReranker.Input>): Pair<DoubleArray, List<Map<String, Double>>> {
+    fun scoreWithFeatures(context: String, cands: List<SumireLmReranker.Input>, casualScale: Double = 1.0): Pair<DoubleArray, List<Map<String, Double>>> {
         val feats = ArrayList<Map<String, Double>>(cands.size)
-        val sc = run(context, cands) { _, f ->
+        val sc = run(context, cands, { _, f ->
             feats.add(HashMap(f))
-        }
+        }, casualScale)
         // sink があると run は点を付けないので、ここで付ける
         for (ri in cands.indices) {
             var v = 0.0
             val f = feats[ri]
-            for (k in names.indices) v += wv[k] * ((f[names[k]] ?: 0.0) - mu[k]) / sd[k]
+            for (k in names.indices) v += wv[k] * (if (names[k].startsWith("vlp") || names[k].startsWith("klp")) casualScale else 1.0) * ((f[names[k]] ?: 0.0) - mu[k]) / sd[k]
             sc[ri] = v
         }
         return sc to feats
     }
 
-    private fun run(context: String, cands: List<SumireLmReranker.Input>, sink: ((Int, HashMap<String, Double>) -> Unit)?): DoubleArray {
+    private fun run(context: String, cands: List<SumireLmReranker.Input>, sink: ((Int, HashMap<String, Double>) -> Unit)?, casualScale: Double): DoubleArray {
         if (cands.isEmpty()) return DoubleArray(0)
         val cache = RunCache()
         fun nfkcC(x: String): String = cache.nfkc.getOrPut(x) { nfkc(x) }
@@ -285,7 +287,7 @@ class SumireLmTyped private constructor(
             for ((pre, fl) in subF) for ((k, v) in fl[ri]) f[pre + k] = v
             if (sink != null) { sink(ri, f); continue }
             var sc = 0.0
-            for (k in names.indices) sc += wv[k] * ((f[names[k]] ?: 0.0) - mu[k]) / sd[k]
+            for (k in names.indices) sc += wv[k] * (if (names[k].startsWith("vlp") || names[k].startsWith("klp")) casualScale else 1.0) * ((f[names[k]] ?: 0.0) - mu[k]) / sd[k]
             out[ri] = sc
         }
         return out

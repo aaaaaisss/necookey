@@ -13,6 +13,8 @@ import java.io.File
  */
 interface CandidateReranker {
     fun score(context: String, cands: List<SumireLmReranker.Input>): DoubleArray
+    /** 口語成分（vlp/klp）の重み倍率。外部文脈が無いときだけ 1.25（2026-12-28 測定）。 */
+    fun score(context: String, cands: List<SumireLmReranker.Input>, casualScale: Double): DoubleArray = score(context, cands)
 }
 
 /**

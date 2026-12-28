@@ -23,7 +23,7 @@ object SumireLmGate {
     /** 2026-11-07 の並べ替えの歯止め（1 字漢字への差し替え・文頭の助詞・長い読みの 1 字漢字）。評価用に切り替え可能。 */
     @Volatile
     @JvmStatic
-    var guards1107: Boolean = true
+    var guards1107: Boolean = false // 2026-12-28: big exact+39 直し3/壊し0 高い-1 全部かな-1、最小対無変化のため既定オフ
     /** カタカナ化差し戻しガード（A/B 検証用）。 */
     @Volatile
     @JvmStatic
@@ -326,11 +326,13 @@ object SumireLmGate {
             }
             return null
         }
+        val casualScale = if (leftContext.isBlank() && contextBonus == null && isContextWord == null &&
+            com.kazumaproject.markdownhelperkeyboard.converter.graph.ContextLexicon.current() == null) 1.25 else 1.0
         val typed = reranker as? com.kazumaproject.markdownhelperkeyboard.converter.sumirelm.SumireLmTyped
         val feats: List<Map<String, Double>>?
         val scores = if (typed != null && debugSink != null) {
-            val (sc, fs) = typed.scoreWithFeatures(leftContext, inputs); feats = fs; sc
-        } else { feats = null; reranker.score(leftContext, inputs) }
+            val (sc, fs) = typed.scoreWithFeatures(leftContext, inputs, casualScale); feats = fs; sc
+        } else { feats = null; reranker.score(leftContext, inputs, casualScale) }
         scoreSink?.invoke(pool.map { it.string }, scores.copyOf(), inputs.map { it.tokens }, inputs.map { it.readings })
         // 7.1 計測: 段ごとの 1 位（stageSink が無ければ何もしない）
         val stageTops = if (stageSink != null) ArrayList<Pair<String, String>>() else null
