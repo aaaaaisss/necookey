@@ -178,6 +178,8 @@
     <string name="st_adaptive_key_shape_shadow_summary">判定は変えず、適応したらどう変わるか測ります</string>
     <string name="st_adaptive_key_shape_stealth">キー判定だけ適応させる</string>
     <string name="st_adaptive_key_shape_stealth_summary">見た目はそのまま、判定範囲だけ合わせます</string>
+        <string name="st_adaptive_key_shape_visual">キーの形も指に合わせる</string>
+    <string name="st_adaptive_key_shape_visual_summary">学習した判定に合わせてキーとポップアップの形も変えます</string>
     <string name="st_adaptive_key_shape_learning">日常入力から判定形状を学習する</string>
     <string name="st_adaptive_key_shape_learning_summary">打鍵と打ち直しから判定範囲を少しずつ学びます</string>
     <string name="st_adaptive_key_shape_calibration">キー判定のセットアップ（キャリブレーション）</string>

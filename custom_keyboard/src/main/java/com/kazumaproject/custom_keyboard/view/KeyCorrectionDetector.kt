@@ -13,8 +13,10 @@ import kotlin.math.hypot
  * 変換候補の選び直しや確定後の打ち直し（同じ読みで表記を変える）は
  * 読み自体は意図どおりなので、キー形状の教師にはしない（変換学習の仕事）。
  *
- * 採用する型は1つだけ:
+ * 採用する型は2つ:
  *   かなキー打鍵 → すぐ Backspace 1回 → すぐ隣キー（または同キーの別方向）で打ち直し
+ *   かなキー打鍵 → 次の文字 → Backspace 2回 → 隣キーで打ち直し
+ *   （1文字目のミスに2文字目を打ってから気づく型。教師は1文字目だけ）
  *
  * 誤検出で壊さないための条件（全部満たしたときだけ教師にする）:
  * - 時間: 打鍵→削除 1.5秒以内、削除→打ち直し 2.5秒以内（考え直し・文章の推敲を除く）
@@ -69,7 +71,11 @@ class KeyCorrectionDetector {
     )
 
     private var lastKana: Gesture? = null
+    /** 1つ前の文字（2文字目を打ってから気づく型の教師候補）。 */
+    private var prevKana: Gesture? = null
     private var deletedAtMs: Long? = null
+    /** 削除が2回続いた（[prevKana] まで消えた）時刻。 */
+    private var secondDeletedAtMs: Long? = null
 
     /**
      * ジェスチャを1つ食わせる。修正と判定できたら [Teacher] を返す。
@@ -80,46 +86,85 @@ class KeyCorrectionDetector {
         val deletedAt = deletedAtMs
         when {
             gesture.isDeleteKey -> {
+                stats.fed++
                 // かな打鍵直後の短い削除タップ1回だけを候補にする。
                 val ok = pending != null && deletedAt == null &&
                     gesture.upTimeMs - pending.upTimeMs in 0..DELETE_WINDOW_MS &&
                     gesture.durationMs <= DELETE_MAX_DURATION_MS &&
                     hypot(gesture.flickDx, gesture.flickDy) < FLICK_THRESHOLD
-                deletedAtMs = if (ok) gesture.upTimeMs else null
-                if (!ok) lastKana = null
+                if (ok) {
+                    deletedAtMs = gesture.upTimeMs
+                    stats.deleteCandidates++
+                    return null
+                }
+                // 2回目の削除: 1文字目まで消えた。直前の削除から間が空いていない
+                // 短いタップだけを、2文字目で気づく型の候補にする。
+                val okSecond = pending != null && deletedAt != null &&
+                    secondDeletedAtMs == null && prevKana != null &&
+                    gesture.upTimeMs - deletedAt in 0..DELETE_WINDOW_MS &&
+                    gesture.durationMs <= DELETE_MAX_DURATION_MS &&
+                    hypot(gesture.flickDx, gesture.flickDy) < FLICK_THRESHOLD
+                if (okSecond) {
+                    secondDeletedAtMs = gesture.upTimeMs
+                    stats.deleteCandidates++
+                    return null
+                }
+                if (pending != null) stats.rejectedDeleteShape++
+                lastKana = null
+                prevKana = null
+                deletedAtMs = null
+                secondDeletedAtMs = null
                 return null
             }
             gesture.isKanaKey && gesture.keyId != null -> {
-                val teacher = if (pending != null && deletedAt != null) {
-                    evaluate(pending, deletedAt, gesture)
-                } else {
-                    null
+                stats.fed++
+                val teacher = when {
+                    pending != null && secondDeletedAtMs != null && prevKana != null ->
+                        evaluate(prevKana!!, secondDeletedAtMs!!, gesture)
+                    pending != null && deletedAt != null ->
+                        evaluate(pending, deletedAt, gesture)
+                    else -> null
                 }
+                if (teacher != null) stats.accepted++
                 // 打ち直し自体が次の修正の元にもなりうるので保持する。
+                prevKana = pending
                 lastKana = gesture
                 deletedAtMs = null
+                secondDeletedAtMs = null
                 return teacher
             }
             else -> {
                 // 確定・変換・カーソル等の操作が挟まったら修正とはみなさない。
+                if (pending != null && deletedAt != null) stats.rejectedIntervening++
                 lastKana = null
+                prevKana = null
                 deletedAtMs = null
+                secondDeletedAtMs = null
                 return null
             }
         }
     }
 
     private fun evaluate(original: Gesture, deletedAtMs: Long, retype: Gesture): Teacher? {
-        if (retype.upTimeMs - deletedAtMs !in 0..RETYPE_WINDOW_MS) return null
+        if (retype.upTimeMs - deletedAtMs !in 0..RETYPE_WINDOW_MS) {
+            stats.rejectedTiming++
+            return null
+        }
         val intendedKeyId = retype.keyId ?: return null
         val sameKey = original.keyId == intendedKeyId
-        if (sameKey && original.direction == retype.direction) return null
+        if (sameKey && original.direction == retype.direction) {
+            stats.rejectedSameKeySameDirection++
+            return null
+        }
 
         val centerDist = hypot(
             retype.centerX - original.centerX,
             retype.centerY - original.centerY,
         )
-        if (!sameKey && centerDist > NEIGHBOR_MAX_DIST) return null
+        if (!sameKey && centerDist > NEIGHBOR_MAX_DIST) {
+            stats.rejectedFarKey++
+            return null
+        }
 
         val boundaryEvidence = if (sameKey) {
             directionBoundaryEvidence(original, retype.direction)
@@ -138,7 +183,10 @@ class KeyCorrectionDetector {
                     hypot(original.touchX - retype.centerX, original.touchY - retype.centerY) < 1.0
             }
         }
-        if (!boundaryEvidence) return null
+        if (!boundaryEvidence) {
+            stats.rejectedNoBoundaryEvidence++
+            return null
+        }
 
         return Teacher(
             intendedKeyId = intendedKeyId,
@@ -179,6 +227,40 @@ class KeyCorrectionDetector {
     }
 
     companion object {
+        /**
+         * 検出の集計（数字のみ、文字列・キー順序・時刻は残さない）。
+         * 「入力ミスして直した判断ができてるか」は実機のこの数字で見る:
+         * delete_candidates に対して accepted がどれだけか、棄却理由の内訳。
+         */
+        class Stats {
+            var fed = 0
+            var deleteCandidates = 0
+            var accepted = 0
+            var rejectedDeleteShape = 0
+            var rejectedIntervening = 0
+            var rejectedTiming = 0
+            var rejectedSameKeySameDirection = 0
+            var rejectedFarKey = 0
+            var rejectedNoBoundaryEvidence = 0
+            fun reset() {
+                fed = 0; deleteCandidates = 0; accepted = 0
+                rejectedDeleteShape = 0; rejectedIntervening = 0; rejectedTiming = 0
+                rejectedSameKeySameDirection = 0; rejectedFarKey = 0
+                rejectedNoBoundaryEvidence = 0
+            }
+        }
+
+        val stats = Stats()
+
+        fun statsLine(): String = with(stats) {
+            "correction_detector fed=$fed delete_candidates=$deleteCandidates " +
+                "accepted=$accepted rejected_delete_shape=$rejectedDeleteShape " +
+                "rejected_intervening=$rejectedIntervening rejected_timing=$rejectedTiming " +
+                "rejected_same_key_same_dir=$rejectedSameKeySameDirection " +
+                "rejected_far_key=$rejectedFarKey " +
+                "rejected_no_boundary=$rejectedNoBoundaryEvidence"
+        }
+
         const val FLICK_THRESHOLD = 0.25
         const val DELETE_WINDOW_MS = 1_500L
         const val RETYPE_WINDOW_MS = 2_500L

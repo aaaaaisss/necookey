@@ -6009,6 +6009,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         flickView: FlickKeyboardView,
         mainView: MainLayoutBinding,
     ) {
+        refreshAdaptiveKeyShape()
+        flickView.refreshAdaptiveVisualMorph()
         flickView.setOnFlickTextPreviewListener(sumireFlickTextPreviewListener)
         flickView.bindRuntimeGestureSettings(runtimeGestureSettingsSource)
         val tfbiPopupPresentationMode = appPreference.flick_tfbi_popup_presentation
@@ -15187,6 +15189,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             }
             aks.onlineLearning =
                 prefs.getBoolean("necookey_adaptive_key_shape_learning", false)
+            aks.visualMorph =
+                prefs.getBoolean("necookey_adaptive_key_shape_visual", false)
             val profileFile = File(filesDir, "adaptive_key_shape_profile.txt")
             if (!adaptiveKeyShapeLoaded) {
                 adaptiveKeyShapeLoaded = true
@@ -15205,7 +15209,9 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 aks.deserialize(profileFile.readText())
                 adaptiveKeyShapeProfileStamp = profileFile.lastModified()
             }
-            if (aks.mode != com.kazumaproject.custom_keyboard.view.AdaptiveKeyShape.Mode.OFF || aks.onlineLearning) {
+            if (aks.mode != com.kazumaproject.custom_keyboard.view.AdaptiveKeyShape.Mode.OFF ||
+                aks.onlineLearning || aks.visualMorph
+            ) {
                 aks.applyPending()
                 profileFile.writeText(aks.serialize() + "\n")
                 adaptiveKeyShapeProfileStamp = profileFile.lastModified()

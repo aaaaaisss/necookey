@@ -37,7 +37,14 @@ class ChipStripLayout(
         var x = gap
         for (item in data.items) {
             val left = x
-            x += measure(item.label) + chipPadding * 2f
+            // チップの上に小さく読み仮名を出す分、読みの幅も確保する
+            // （表記と同じ読みは出さないので幅に数えない）。
+            val readingWidth = if (item.reading.isNotEmpty() && item.reading != item.label) {
+                measure(item.reading) * READING_TEXT_SCALE
+            } else {
+                0f
+            }
+            x += maxOf(measure(item.label), readingWidth) + chipPadding * 2f
             chips += Box(left, x)
             x += gap
         }
@@ -143,6 +150,9 @@ class ChipStripLayout(
 
         /** くっつける帯がチップに食い込む最大の割合（チップ幅の 1/5。小さいチップでも 3/5 は選択に残る）。 */
         const val EDGE_FRACTION = 0.2f
+
+        /** チップ上段の読み仮名の文字サイズ比（表記に対する）。 */
+        const val READING_TEXT_SCALE = 0.55f
 
         /** 読みを 1 文字（コードポイント）ずつ（presenter の letters と同じ分け方）。 */
         fun codePoints(reading: String): List<String> {

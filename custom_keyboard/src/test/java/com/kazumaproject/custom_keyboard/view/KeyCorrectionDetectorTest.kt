@@ -134,4 +134,33 @@ class KeyCorrectionDetectorTest {
         val dx = AdaptiveKeyShape.shapeOf("か").centerDx
         assertTrue(dx < -0.1 && dx >= -0.35)
     }
+
+    @Test
+    fun noticeAfterSecondCharIsTeacherForFirstChar() {
+        val d = KeyCorrectionDetector()
+        // 「あ」の右寄りを打って「さ」まで打ってから気づき、2回消して「か」で打ち直し
+        d.onGesture(kana("あ", 0.0, touchDx = 0.4, upTimeMs = 0))
+        d.onGesture(kana("さ", 2.0, upTimeMs = 300))
+        d.onGesture(delete(600))
+        d.onGesture(delete(800))
+        val teacher = d.onGesture(kana("か", 1.0, upTimeMs = 1200))
+        assertNotNull(teacher)
+        assertEquals("か", teacher!!.intendedKeyId)
+        assertEquals(-0.6, teacher.dxNorm, 1e-9)
+        assertEquals(1, KeyCorrectionDetector.stats.accepted)
+    }
+
+    @Test
+    fun statsRecordRejectionReasons() {
+        val d = KeyCorrectionDetector()
+        // 中心タッチ→削除→隣キー: 境界証拠なしで棄却され、理由が集計に残る
+        d.onGesture(kana("あ", 0.0, touchDx = 0.0, upTimeMs = 0))
+        d.onGesture(delete(500))
+        assertNull(d.onGesture(kana("か", 1.0, upTimeMs = 900)))
+        assertEquals(1, KeyCorrectionDetector.stats.deleteCandidates)
+        assertEquals(0, KeyCorrectionDetector.stats.accepted)
+        assertEquals(1, KeyCorrectionDetector.stats.rejectedNoBoundaryEvidence)
+        assertTrue(KeyCorrectionDetector.statsLine().contains("rejected_no_boundary=1"))
+    }
+
 }

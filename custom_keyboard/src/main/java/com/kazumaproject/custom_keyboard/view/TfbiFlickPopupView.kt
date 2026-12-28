@@ -151,6 +151,12 @@ class TfbiFlickPopupView(context: Context) : View(context), KeyboardFontAware {
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
+        if (AdaptiveKeyShape.visualMorph &&
+            presentationMode == PresentationMode.FLICK
+        ) {
+            drawMorphCells(canvas)
+            return
+        }
         KeyboardSkinRegistry.find(skinId)?.let { skin ->
             val characters = petalCharacters + (TfbiFlickDirection.TAP to tapCharacter)
             if (presentationMode == PresentationMode.LONG_PRESS) {
@@ -185,6 +191,92 @@ class TfbiFlickPopupView(context: Context) : View(context), KeyboardFontAware {
                 canvas.drawRoundRect(rect, cornerRadius, cornerRadius, paint)
                 canvas.drawRoundRect(rect, cornerRadius, cornerRadius, strokePaint)
                 drawTextCentered(canvas, inputTextTransform(char), rect)
+            }
+        }
+    }
+
+
+    /**
+     * 見た目の形変形（既定オフ）: 学習した方向中心へセル中心を寄せ、
+     * キーと同じ power diagram で隙間なく切り分ける。指が自然に寄る方向へ
+     * セル自体が寄るので、ポップアップの見た目とフリック判定が一致する。
+     */
+    private fun drawMorphCells(canvas: Canvas) {
+        val characters = petalCharacters + (TfbiFlickDirection.TAP to tapCharacter)
+        val present = characters.keys.mapNotNull { dir -> rects[dir]?.let { dir to it } }
+        if (present.isEmpty()) return
+        fun cardinal(dir: TfbiFlickDirection): AdaptiveKeyShape.Cardinal = when (dir) {
+            TfbiFlickDirection.TAP -> AdaptiveKeyShape.Cardinal.TAP
+            TfbiFlickDirection.LEFT -> AdaptiveKeyShape.Cardinal.LEFT
+            TfbiFlickDirection.UP -> AdaptiveKeyShape.Cardinal.TOP
+            TfbiFlickDirection.RIGHT -> AdaptiveKeyShape.Cardinal.RIGHT
+            TfbiFlickDirection.DOWN -> AdaptiveKeyShape.Cardinal.BOTTOM
+            TfbiFlickDirection.UP_LEFT -> AdaptiveKeyShape.Cardinal.TOP_LEFT
+            TfbiFlickDirection.UP_RIGHT -> AdaptiveKeyShape.Cardinal.TOP_RIGHT
+            TfbiFlickDirection.DOWN_LEFT -> AdaptiveKeyShape.Cardinal.BOTTOM_LEFT
+            TfbiFlickDirection.DOWN_RIGHT -> AdaptiveKeyShape.Cardinal.BOTTOM_RIGHT
+        }
+        val candidates = present.map { (dir, rect) ->
+            val shift = AdaptiveKeyShape.popupDirectionShift(cardinal(dir))
+            dir to AdaptiveKeyShape.KeyCandidate(
+                keyId = dir.name,
+                centerX = rect.centerX() + shift.x * rect.width(),
+                centerY = rect.centerY() + shift.y * rect.height(),
+                width = rect.width().toDouble(),
+                height = rect.height().toDouble(),
+            )
+        }
+        val all = candidates.map { it.second }
+        val bounds = doubleArrayOf(0.0, 0.0, width.toDouble(), height.toDouble())
+        val skin = KeyboardSkinRegistry.find(skinId)
+        for ((dir, self) in candidates) {
+            val polygon = AdaptiveKeyShape.visualCellPolygon(
+                self, all, bounds, applyShape = false,
+            )
+            if (polygon.size < 3) continue
+            val selected = dir == highlightedDirection
+            val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = when {
+                    skin != null && selected -> skin.palette.selection
+                    skin != null -> skin.palette.key
+                    selected -> highlightBgPaint.color
+                    else -> bgPaint.color
+                }
+            }
+            val cx = polygon.map { it.x }.average()
+            val cy = polygon.map { it.y }.average()
+            val gap = 2.0 * resources.displayMetrics.density
+            val avgR = polygon.map { kotlin.math.hypot(it.x - cx, it.y - cy) }.average()
+            val shrink = if (avgR > gap) (avgR - gap) / avgR else 0.9
+            val pts = polygon.map {
+                AdaptiveKeyShape.Pt(cx + (it.x - cx) * shrink, cy + (it.y - cy) * shrink)
+            }
+            val path = Path()
+            val n = pts.size
+            fun mid(a: AdaptiveKeyShape.Pt, b: AdaptiveKeyShape.Pt) =
+                AdaptiveKeyShape.Pt((a.x + b.x) / 2.0, (a.y + b.y) / 2.0)
+            val start = mid(pts[n - 1], pts[0])
+            path.moveTo(start.x.toFloat(), start.y.toFloat())
+            for (i in 0 until n) {
+                val vertex = pts[i]
+                val nextMid = mid(vertex, pts[(i + 1) % n])
+                path.quadTo(
+                    vertex.x.toFloat(), vertex.y.toFloat(),
+                    nextMid.x.toFloat(), nextMid.y.toFloat(),
+                )
+            }
+            path.close()
+            canvas.drawPath(path, fill)
+            canvas.drawPath(path, strokePaint)
+            textPaint.color = when {
+                skin != null && selected -> skin.palette.selectionText
+                skin != null -> skin.palette.text
+                else -> textPaint.color
+            }
+            val label = inputTextTransform(characters[dir].orEmpty())
+            if (label.isNotEmpty()) {
+                val textY = self.centerY - ((textPaint.descent() + textPaint.ascent()) / 2)
+                canvas.drawText(label, self.centerX.toFloat(), textY.toFloat(), textPaint)
             }
         }
     }

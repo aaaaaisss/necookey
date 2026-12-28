@@ -3,7 +3,10 @@ package com.kazumaproject.custom_keyboard.view
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.Configuration
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.Matrix
 import android.graphics.Rect
 import android.graphics.drawable.Drawable
@@ -339,6 +342,114 @@ class FlickKeyboardView @JvmOverloads constructor(
         setPadding(0, 0, 0, 0)
         clipToPadding = false
         clipChildren = false
+    }
+
+    // ---- 見た目のキー形変形（既定オフ、AdaptiveKeyShape.visualMorph）----
+    // Panta-Morphe のようにキー自体の形を指に合わせ、一歩強めてポップアップも変える。
+    // 形は判定と同じ実効形状から power diagram で作るので隙間・重なりが出ず、
+    // 学習が進むほど見た目と判定が一緒に寄る。子の背景は隠して親が多角形を描き、
+    // 文字・アイコンは子のまま（当たり判定・配置は変えない）。
+    private val morphSavedBackgrounds = IdentityHashMap<View, Drawable?>()
+    private var morphApplied = false
+    private var morphCacheKey: Int = 0
+    private var morphCache: List<Pair<KeyInfo, List<AdaptiveKeyShape.Pt>>> = emptyList()
+    private val morphFillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val morphStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+    }
+    private val morphPath = Path()
+
+    /** 設定・学習の反映後に呼ぶ。オフに戻すと元の背景を復元する。 */
+    fun refreshAdaptiveVisualMorph() {
+        if (AdaptiveKeyShape.visualMorph && !morphApplied) {
+            keyInfos.forEach { info ->
+                morphSavedBackgrounds[info.view] = info.view.background
+                info.view.background = null
+            }
+            morphApplied = true
+        } else if (!AdaptiveKeyShape.visualMorph && morphApplied) {
+            morphSavedBackgrounds.forEach { (view, bg) -> view.background = bg }
+            morphSavedBackgrounds.clear()
+            morphApplied = false
+        }
+        morphCacheKey = 0
+        invalidate()
+    }
+
+    override fun dispatchDraw(canvas: Canvas) {
+        if (AdaptiveKeyShape.visualMorph != morphApplied) refreshAdaptiveVisualMorph()
+        if (morphApplied) drawMorphKeys(canvas)
+        super.dispatchDraw(canvas)
+    }
+
+    private fun drawMorphKeys(canvas: Canvas) {
+        if (width <= 0 || height <= 0 || keyInfos.isEmpty()) return
+        val cacheKey = 31 * (31 * currentLayoutFingerprint.hashCode() + width) + height +
+            31 * AdaptiveKeyShape.serialize().hashCode()
+        if (cacheKey != morphCacheKey) {
+            morphCacheKey = cacheKey
+            val candidates = keyInfos
+                .filter { it.view.visibility == View.VISIBLE && it.view.width > 0 && it.view.height > 0 }
+                .map { info ->
+                    info to AdaptiveKeyShape.KeyCandidate(
+                        keyId = adaptiveScopedKeyId(info),
+                        centerX = info.view.left + info.view.width / 2.0,
+                        centerY = info.view.top + info.view.height / 2.0,
+                        width = info.view.width.toDouble(),
+                        height = info.view.height.toDouble(),
+                        normalizedCenterX = (info.view.left + info.view.width / 2.0) / width,
+                        normalizedCenterY = (info.view.top + info.view.height / 2.0) / height,
+                        normalizedWidth = info.view.width.toDouble() / width,
+                        normalizedHeight = info.view.height.toDouble() / height,
+                        keyTypeName = info.keyData.keyType.toSupportedKeyType().name,
+                        legacyKeyId = adaptiveKeyId(info.keyData),
+                    )
+                }
+            val bounds = doubleArrayOf(0.0, 0.0, width.toDouble(), height.toDouble())
+            val all = candidates.map { it.second }
+            morphCache = candidates.map { (info, self) ->
+                info to AdaptiveKeyShape.visualCellPolygon(self, all, bounds)
+            }
+        }
+        val gap = dpToPx(3).toFloat()
+        for ((info, polygon) in morphCache) {
+            if (polygon.size < 3 || info.view.visibility != View.VISIBLE) continue
+            val palette = resolveKeyVisualPalette(info.keyData)
+            morphFillPaint.color = if (info.view.isPressed || info.keyData.isHiLighted) {
+                palette.highlightColor
+            } else {
+                palette.baseColor
+            }
+            // 隙間分だけ重心へ縮め、角は中点経由の二次曲線で丸める。
+            val cx = polygon.map { it.x }.average()
+            val cy = polygon.map { it.y }.average()
+            val avgR = polygon.map { kotlin.math.hypot(it.x - cx, it.y - cy) }.average()
+            val shrink = if (avgR > gap) (avgR - gap) / avgR else 0.9
+            val pts = polygon.map {
+                AdaptiveKeyShape.Pt(cx + (it.x - cx) * shrink, cy + (it.y - cy) * shrink)
+            }
+            morphPath.reset()
+            val n = pts.size
+            fun mid(a: AdaptiveKeyShape.Pt, b: AdaptiveKeyShape.Pt) =
+                AdaptiveKeyShape.Pt((a.x + b.x) / 2.0, (a.y + b.y) / 2.0)
+            val start = mid(pts[n - 1], pts[0])
+            morphPath.moveTo(start.x.toFloat(), start.y.toFloat())
+            for (i in 0 until n) {
+                val vertex = pts[i]
+                val nextMid = mid(vertex, pts[(i + 1) % n])
+                morphPath.quadTo(
+                    vertex.x.toFloat(), vertex.y.toFloat(),
+                    nextMid.x.toFloat(), nextMid.y.toFloat(),
+                )
+            }
+            morphPath.close()
+            canvas.drawPath(morphPath, morphFillPaint)
+            if (customBorderEnable) {
+                morphStrokePaint.color = customBorderColor
+                morphStrokePaint.strokeWidth = borderWidth.toFloat().coerceAtLeast(1f)
+                canvas.drawPath(morphPath, morphStrokePaint)
+            }
+        }
     }
 
     fun setOnKeyboardActionListener(listener: OnKeyboardActionListener) {
@@ -706,6 +817,9 @@ class FlickKeyboardView @JvmOverloads constructor(
         removeAllViews()
 
         keyInfos.clear()
+        morphSavedBackgrounds.clear()
+        morphApplied = false
+        morphCacheKey = 0
         dynamicKeyMap.clear()
         canonicalGuideLabels.clear()
         currentLayout = layout
@@ -829,6 +943,12 @@ class FlickKeyboardView @JvmOverloads constructor(
         info.view = newView
         info.keyData = newKeyData
         info.controller = newController
+        if (morphApplied && newView !== oldView) {
+            morphSavedBackgrounds[newView] = newView.background
+            newView.background = null
+            morphCacheKey = 0
+            invalidate()
+        }
     }
 
     fun updateKeyIconByAction(action: KeyAction, @DrawableRes drawableResId: Int) {
@@ -2239,7 +2359,7 @@ class FlickKeyboardView @JvmOverloads constructor(
         if (target == null) return
         if (!KeystrokeEvidenceRecorder.enabled &&
             AdaptiveKeyShape.mode == AdaptiveKeyShape.Mode.OFF &&
-            !AdaptiveKeyShape.onlineLearning
+            !AdaptiveKeyShape.onlineLearning && !AdaptiveKeyShape.visualMorph
         ) return
         evidenceStarts[pointerId] = EvidenceStart(displayX, displayY, target)
     }
@@ -2248,7 +2368,7 @@ class FlickKeyboardView @JvmOverloads constructor(
         val start = evidenceStarts.remove(pointerId) ?: return
         if (!KeystrokeEvidenceRecorder.enabled &&
             AdaptiveKeyShape.mode == AdaptiveKeyShape.Mode.OFF &&
-            !AdaptiveKeyShape.onlineLearning
+            !AdaptiveKeyShape.onlineLearning && !AdaptiveKeyShape.visualMorph
         ) return
         val view = start.target.view
         val w = (view.width * start.target.displayScaleX).coerceAtLeast(1f)
@@ -2294,7 +2414,7 @@ class FlickKeyboardView @JvmOverloads constructor(
         // 修正検出: かな打鍵→すぐ削除→隣キー/別方向で打ち直し、を強い教師にする。
         // 候補の選び直しや確定後の打ち直しはここに現れない（変換学習の仕事）。
         if (AdaptiveKeyShape.mode != AdaptiveKeyShape.Mode.OFF ||
-            AdaptiveKeyShape.onlineLearning
+            AdaptiveKeyShape.onlineLearning || AdaptiveKeyShape.visualMorph
         ) {
             val teacher = keyCorrectionDetector.onGesture(
                 KeyCorrectionDetector.Gesture(

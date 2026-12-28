@@ -326,6 +326,7 @@ class CrossFlickPopupView(context: Context) : FrameLayout(context), KeyboardFont
     private fun updateCellColors() {
         val theme = colorTheme
         cells.forEach { (dir, cell) ->
+            applyMorphTransform(dir, cell)
             KeyboardSkinRegistry.find(skinId)?.let { skin ->
                 val selected = dir == highlightedDirection
                 cell.background = skin.popupDrawable(resources, com.kazumaproject.core.ui.skin.PopupDirection.CENTER, selected)
@@ -351,5 +352,35 @@ class CrossFlickPopupView(context: Context) : FrameLayout(context), KeyboardFont
                 )
             }
         }
+    }
+
+    /**
+     * 見た目の形変形（既定オフ）: 学習した方向中心へセルを寄せて少し傾ける。
+     * キー・2段階ポップアップと同じ方向オフセットを使うので、
+     * 見た目とフリック判定が一緒に寄っていく。
+     */
+    private fun applyMorphTransform(dir: FlickDirection, cell: CellView) {
+        if (!AdaptiveKeyShape.visualMorph) {
+            cell.translationX = 0f
+            cell.translationY = 0f
+            cell.rotation = 0f
+            return
+        }
+        val cardinal = when (dir) {
+            FlickDirection.TAP -> AdaptiveKeyShape.Cardinal.TAP
+            FlickDirection.UP -> AdaptiveKeyShape.Cardinal.TOP
+            FlickDirection.DOWN -> AdaptiveKeyShape.Cardinal.BOTTOM
+            FlickDirection.UP_LEFT_FAR, FlickDirection.UP_LEFT ->
+                AdaptiveKeyShape.Cardinal.LEFT
+            FlickDirection.UP_RIGHT_FAR, FlickDirection.UP_RIGHT ->
+                AdaptiveKeyShape.Cardinal.RIGHT
+            else -> AdaptiveKeyShape.Cardinal.TAP
+        }
+        val shift = AdaptiveKeyShape.popupDirectionShift(cardinal)
+        val w = (cell.layoutParams?.width ?: cell.width).toFloat()
+        val h = (cell.layoutParams?.height ?: cell.height).toFloat()
+        cell.translationX = (shift.x * w).toFloat()
+        cell.translationY = (shift.y * h).toFloat()
+        cell.rotation = (AdaptiveKeyShape.directionOffsetDeg(cardinal) * 0.6).toFloat()
     }
 }

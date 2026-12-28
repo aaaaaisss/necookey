@@ -73,6 +73,8 @@ class ChipStripView @JvmOverloads constructor(
     private fun contentRight(): Float = (width.toFloat() - confirmWidth).coerceAtLeast(0f)
     private val baseTextSize = 17f * density
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = baseTextSize }
+    /** チップの上に小さく出す読み仮名用。 */
+    private val readingPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val markPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val checkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -364,6 +366,12 @@ class ChipStripView @JvmOverloads constructor(
         val vPad = (h * 0.14f).coerceAtMost(8f * density)
         val radius = (h - vPad * 2f) / 2f
         val baseline = h / 2f - (textPaint.descent() + textPaint.ascent()) / 2f
+        // 読み仮名があるチップは、表記を少し下げて上に小さく読みを出す。
+        val hasReading = data.items.any { it.reading.isNotEmpty() && it.reading != it.label }
+        val labelBaseline = if (hasReading) baseline + h * 0.13f else baseline
+        readingPaint.textSize = textPaint.textSize * ChipStripLayout.READING_TEXT_SCALE
+        val readingBaseline = vPad + (h - vPad * 2f) * 0.30f -
+            (readingPaint.descent() + readingPaint.ascent()) / 2f
         drawConfirm(canvas, h, vPad)
         canvas.save()
         canvas.clipRect(0f, 0f, contentRight(), h)
@@ -374,7 +382,14 @@ class ChipStripView @JvmOverloads constructor(
             rect.set(box.left, vPad, box.right, h - vPad)
             canvas.drawRoundRect(rect, radius, radius, fillPaint)
             textPaint.color = if (item.selected) selectedText else chipText
-            canvas.drawText(item.label, box.left + layoutSpec.chipPadding, baseline, textPaint)
+            if (item.reading.isNotEmpty() && item.reading != item.label) {
+                // 上に小さく読み仮名（表記と揃えて左寄せ、少し薄く）。
+                readingPaint.color = ColorUtils.setAlphaComponent(textPaint.color, 0xB3)
+                canvas.drawText(
+                    item.reading, box.left + layoutSpec.chipPadding, readingBaseline, readingPaint,
+                )
+            }
+            canvas.drawText(item.label, box.left + layoutSpec.chipPadding, labelBaseline, textPaint)
             if (item.marked) {
                 // AI の印: チップの右上に小さく薄い点（タップで S9 の表記を受け入れる）
                 markPaint.color = ColorUtils.setAlphaComponent(textPaint.color, 0x99)

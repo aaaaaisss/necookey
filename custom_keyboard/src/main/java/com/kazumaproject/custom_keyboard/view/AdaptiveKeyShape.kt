@@ -41,6 +41,18 @@ object AdaptiveKeyShape {
     @JvmStatic
     var onlineLearning: Boolean = false
 
+    /**
+     * 見た目の形も学習に合わせるか（既定オフ、mode とは別スイッチ）。
+     * Panta-Morphe の「12キーの形を指に合わせる」のようにキー自体の形を変え、
+     * 一歩強めて押下時ポップアップのセル形も同じ学習（方向オフセット）で変える。
+     * 判定は mode（STEALTH）側の仕事で、このスイッチは描画だけを切り替える。
+     * 形は判定と同じ実効形状（中心ずれ・判定半径・方向オフセット）から作るので、
+     * 学習が進むほど見た目と判定が一緒に寄っていく。
+     */
+    @Volatile
+    @JvmStatic
+    var visualMorph: Boolean = false
+
     enum class Cardinal { TAP, LEFT, TOP, RIGHT, BOTTOM, TOP_LEFT, TOP_RIGHT, BOTTOM_LEFT, BOTTOM_RIGHT }
 
     /**
@@ -156,6 +168,7 @@ object AdaptiveKeyShape {
         guardRejectedUnknownDirection = 0; guardRejectedAngle = 0; guardClampedOffset = 0
         pendingDirOffsetDeg = null; pendingKeyDirOffsetDeg = null
         pendingStageDirOffsetDeg = null; pendingTypeDirOffsetDeg = null
+        KeyCorrectionDetector.stats.reset()
     }
 
     fun shapeOf(keyId: String): KeyShape = synchronized(lock) {
@@ -255,34 +268,7 @@ object AdaptiveKeyShape {
         val dirs = candidates.filter { it != Cardinal.TAP }.ifEmpty { CARDINAL_DIRECTIONS }
         val angle = Math.toDegrees(atan2(dy, dx)) // 右0、下90、左180、上-90
         return dirs.maxByOrNull { dir ->
-            val offset = synchronized(lock) {
-                fun keyOffset(id: String?, st: FlickStage): Double? = id?.let {
-                    keyDirOffsetDeg["$it|${st.name}|${dir.name}"]
-                }
-                // 個別キー（無ければ旧ID、2段目未学習なら1段目）＋種別＋段階全体。
-                val individual = keyOffset(keyId, stage)
-                    ?: keyOffset(legacyKeyId, stage)
-                    ?: if (stage == FlickStage.SECOND) {
-                        keyOffset(keyId, FlickStage.FIRST)
-                            ?: keyOffset(legacyKeyId, FlickStage.FIRST)
-                    } else null
-                val typeOffset = keyTypeName?.let {
-                    typeDirOffsetDeg["$it|${stage.name}|${dir.name}"]
-                        ?: if (stage == FlickStage.SECOND) {
-                            typeDirOffsetDeg["$it|${FlickStage.FIRST.name}|${dir.name}"]
-                        } else null
-                } ?: 0.0
-                val stageOffset = stageDirOffsetDeg["${stage.name}|${dir.name}"]
-                    ?: if (stage == FlickStage.SECOND) {
-                        stageDirOffsetDeg["${FlickStage.FIRST.name}|${dir.name}"]
-                    } else null
-                val raw = (individual ?: 0.0) + typeOffset + (stageOffset ?: 0.0) +
-                    (dirOffsetDeg[dir] ?: 0.0)
-                if (kotlin.math.abs(raw) > MAX_DIR_OFFSET_TOTAL_DEG) {
-                    guardClampedOffset++
-                }
-                raw.coerceIn(-MAX_DIR_OFFSET_TOTAL_DEG, MAX_DIR_OFFSET_TOTAL_DEG)
-            }
+            val offset = directionOffsetDeg(dir, keyId, stage, keyTypeName, legacyKeyId)
             cos(Math.toRadians(angle - (baseAngleDeg(dir) + offset)))
         } ?: Cardinal.TAP
     }
@@ -293,6 +279,136 @@ object AdaptiveKeyShape {
         Cardinal.BOTTOM_LEFT -> 125.0; Cardinal.LEFT -> 180.0
         Cardinal.TOP_LEFT -> -125.0; Cardinal.TOP -> -90.0
         Cardinal.TOP_RIGHT -> -35.0; Cardinal.TAP -> 0.0
+    }
+
+    /**
+     * 学習済みの方向中心オフセット（度、総量上限でクランプ済み）。
+     * 判定（[classifyCardinal]）とポップアップの形変形が同じ値を使う。
+     */
+    fun directionOffsetDeg(
+        dir: Cardinal,
+        keyId: String? = null,
+        stage: FlickStage = FlickStage.FIRST,
+        keyTypeName: String? = null,
+        legacyKeyId: String? = null,
+    ): Double = synchronized(lock) {
+        fun keyOffset(id: String?, st: FlickStage): Double? = id?.let {
+            keyDirOffsetDeg["$it|${st.name}|${dir.name}"]
+        }
+        // 個別キー（無ければ旧ID、2段目未学習なら1段目）＋種別＋段階全体。
+        val individual = keyOffset(keyId, stage)
+            ?: keyOffset(legacyKeyId, stage)
+            ?: if (stage == FlickStage.SECOND) {
+                keyOffset(keyId, FlickStage.FIRST)
+                    ?: keyOffset(legacyKeyId, FlickStage.FIRST)
+            } else null
+        val typeOffset = keyTypeName?.let {
+            typeDirOffsetDeg["$it|${stage.name}|${dir.name}"]
+                ?: if (stage == FlickStage.SECOND) {
+                    typeDirOffsetDeg["$it|${FlickStage.FIRST.name}|${dir.name}"]
+                } else null
+        } ?: 0.0
+        val stageOffset = stageDirOffsetDeg["${stage.name}|${dir.name}"]
+            ?: if (stage == FlickStage.SECOND) {
+                stageDirOffsetDeg["${FlickStage.FIRST.name}|${dir.name}"]
+            } else null
+        val raw = (individual ?: 0.0) + typeOffset + (stageOffset ?: 0.0) +
+            (dirOffsetDeg[dir] ?: 0.0)
+        if (kotlin.math.abs(raw) > MAX_DIR_OFFSET_TOTAL_DEG) {
+            guardClampedOffset++
+        }
+        raw.coerceIn(-MAX_DIR_OFFSET_TOTAL_DEG, MAX_DIR_OFFSET_TOTAL_DEG)
+    }
+
+    /** 描画用の点（ピクセル等の任意単位）。 */
+    data class Pt(val x: Double, val y: Double)
+
+    /**
+     * 見た目のキー形: 実効中心と判定半径から作る power diagram のセル。
+     * 隣キー同士が境界を共有するので、曲がった並びでも隙間・重なりが出ない
+     * （Panta-Morphe の「すき間なく広がる」形と同じ考え方）。
+     * [bounds] はキーボード全体の矩形 (left, top, right, bottom)。
+     * 学習が無いキーは通常の矩形セルに近い形になる。
+     */
+    fun visualCellPolygon(
+        self: KeyCandidate,
+        others: List<KeyCandidate>,
+        bounds: DoubleArray,
+        /** false なら中心・半径をそのまま使う（ポップアップ用。中心は呼び出し側でずらす）。 */
+        applyShape: Boolean = true,
+    ): List<Pt> {
+        fun centerAndRadius(c: KeyCandidate): Triple<Double, Double, Double> {
+            if (!applyShape) {
+                return Triple(c.centerX, c.centerY, minOf(c.width, c.height) / 2.0)
+            }
+            val shape = effectiveShape(c)
+            val cx = c.centerX + shape.centerDx * c.width
+            val cy = c.centerY + shape.centerDy * c.height
+            val r = shape.sizeWeight.coerceIn(MIN_SIZE_WEIGHT, MAX_SIZE_WEIGHT) *
+                minOf(c.width, c.height) / 2.0
+            return Triple(cx, cy, r)
+        }
+        val (ax, ay, ar) = centerAndRadius(self)
+        var poly = listOf(
+            Pt(bounds[0], bounds[1]), Pt(bounds[2], bounds[1]),
+            Pt(bounds[2], bounds[3]), Pt(bounds[0], bounds[3]),
+        )
+        for (other in others) {
+            if (other.keyId == self.keyId) continue
+            val (bx, by, br) = centerAndRadius(other)
+            // |p-a|^2 - ar^2 <= |p-b|^2 - br^2  ⇔  2(b-a)·p <= |b|^2-|a|^2 - br^2 + ar^2
+            val nx = 2.0 * (bx - ax)
+            val ny = 2.0 * (by - ay)
+            if (nx == 0.0 && ny == 0.0) continue
+            val c = bx * bx + by * by - br * br - (ax * ax + ay * ay - ar * ar)
+            poly = clipHalfPlane(poly, nx, ny, c)
+            if (poly.isEmpty()) break
+        }
+        return poly
+    }
+
+    /** Sutherland–Hodgman: n·p <= c の半平面で多角形を切る。 */
+    private fun clipHalfPlane(poly: List<Pt>, nx: Double, ny: Double, c: Double): List<Pt> {
+        if (poly.isEmpty()) return poly
+        val out = ArrayList<Pt>(poly.size + 1)
+        for (i in poly.indices) {
+            val cur = poly[i]
+            val prev = poly[(i + poly.size - 1) % poly.size]
+            val curD = nx * cur.x + ny * cur.y - c
+            val prevD = nx * prev.x + ny * prev.y - c
+            val curIn = curD <= 0.0
+            val prevIn = prevD <= 0.0
+            if (curIn != prevIn) {
+                val t = prevD / (prevD - curD)
+                out += Pt(prev.x + (cur.x - prev.x) * t, prev.y + (cur.y - prev.y) * t)
+            }
+            if (curIn) out += cur
+        }
+        return out
+    }
+
+    /**
+     * ポップアップのセル中心のずれ（セル寸法で正規化）。
+     * 学習した方向中心（基本角＋オフセット）の単位ベクトルと基本方向の差。
+     * 指が自然に寄る方向へセル自体が寄るので、見た目と判定が一致する。
+     */
+    fun popupDirectionShift(
+        dir: Cardinal,
+        keyId: String? = null,
+        stage: FlickStage = FlickStage.FIRST,
+        keyTypeName: String? = null,
+        legacyKeyId: String? = null,
+    ): Pt {
+        if (dir == Cardinal.TAP) return Pt(0.0, 0.0)
+        val base = Math.toRadians(baseAngleDeg(dir))
+        val learned = Math.toRadians(
+            baseAngleDeg(dir) + directionOffsetDeg(dir, keyId, stage, keyTypeName, legacyKeyId),
+        )
+        // ずれはセル半分を超えない範囲に抑える（隣セルを潰さない）。
+        return Pt(
+            (cos(learned) - cos(base)).coerceIn(-0.35, 0.35),
+            (sin(learned) - sin(base)).coerceIn(-0.35, 0.35),
+        )
     }
 
     /**
@@ -734,7 +850,7 @@ object AdaptiveKeyShape {
     fun summary(): String = synchronized(lock) {
         val sb = StringBuilder()
         sb.appendLine("adaptive key shape (aggregates only, no text/order/time)")
-        sb.appendLine("mode=$mode online_learning=$onlineLearning keys=${shapes.size}")
+        sb.appendLine("mode=$mode online_learning=$onlineLearning visual_morph=$visualMorph keys=${shapes.size}")
         sb.appendLine(
             "shadow_gestures=$shadowGestures would_change_key=$shadowWouldChangeKey " +
                 "would_change_dir=$shadowWouldChangeDir " +
@@ -771,6 +887,7 @@ object AdaptiveKeyShape {
             "learned=$learnedGestures corrections=$correctionGestures calibrations=$calibrations " +
                 "corrections_detected=$correctionsDetected corrections_learned=$correctionsLearned"
         )
+        sb.appendLine(KeyCorrectionDetector.statsLine())
         for ((id, s) in shapes.entries.sortedByDescending { it.value.samples }.take(20)) {
             sb.appendLine(
                 "key[$id]: n=${s.samples} dx=${"%.3f".format(s.centerDx)} " +

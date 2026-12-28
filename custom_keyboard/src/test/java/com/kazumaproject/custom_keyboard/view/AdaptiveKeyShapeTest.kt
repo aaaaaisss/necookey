@@ -289,4 +289,63 @@ class AdaptiveKeyShapeTest {
             AdaptiveKeyShape.classifyCardinal(0.0, 0.5, 0.25, keyId = "か"),
         )
     }
+
+    @Test
+    fun visualCellPolygonsTileWithoutGapsAndFollowLearning() {
+        val keys = twoKeys()
+        val bounds = doubleArrayOf(0.0, 0.0, 200.0, 100.0)
+        fun area(poly: List<AdaptiveKeyShape.Pt>): Double {
+            var a = 0.0
+            for (i in poly.indices) {
+                val p = poly[i]
+                val q = poly[(i + 1) % poly.size]
+                a += p.x * q.y - q.x * p.y
+            }
+            return kotlin.math.abs(a) / 2.0
+        }
+        // 学習なし: 2セルで全体を隙間なく覆う（境界は中央 x=100）。
+        val left = AdaptiveKeyShape.visualCellPolygon(keys[0], keys, bounds)
+        val right = AdaptiveKeyShape.visualCellPolygon(keys[1], keys, bounds)
+        assertEquals(20000.0, area(left) + area(right), 1.0)
+        assertEquals(100.0, left.maxOf { it.x }, 1e-6)
+
+        // 「か」の中心が左へ学習されると、境界も左へ寄る（見た目と判定が一緒に動く）。
+        AdaptiveKeyShape.deserialize(
+            "adaptive_key_shape v2 tilt=0.0\n" +
+                "region 0.0 0.0 0.0 0.0 0.0 0.0 1.0 0\n" +
+                "key か -0.2 0.0 1.0 0.0 10",
+        )
+        val left2 = AdaptiveKeyShape.visualCellPolygon(keys[0], keys, bounds)
+        val right2 = AdaptiveKeyShape.visualCellPolygon(keys[1], keys, bounds)
+        assertEquals(20000.0, area(left2) + area(right2), 1.0)
+        assertTrue(left2.maxOf { it.x } < 100.0)
+    }
+
+    @Test
+    fun popupShiftFollowsLearnedDirectionOffset() {
+        // 学習なしではずれなし。
+        val none = AdaptiveKeyShape.popupDirectionShift(AdaptiveKeyShape.Cardinal.RIGHT)
+        assertEquals(0.0, none.x, 1e-9)
+        assertEquals(0.0, none.y, 1e-9)
+        // 右フリックが下寄り（+12°上限）と学習されると、ポップアップの右セルも下へ寄る。
+        AdaptiveKeyShape.deserialize(
+            "adaptive_key_shape v2 tilt=0.0\n" +
+                "region 0.0 0.0 0.0 0.0 0.0 0.0 1.0 0\n" +
+                "stagedir FIRST|RIGHT 6.0\n" +
+                "typedir NORMAL|FIRST|RIGHT 6.0",
+        )
+        val shift = AdaptiveKeyShape.popupDirectionShift(
+            AdaptiveKeyShape.Cardinal.RIGHT, keyTypeName = "NORMAL",
+        )
+        assertTrue(shift.y > 0.1)
+        assertTrue(shift.x < 0.0)
+        assertEquals(
+            12.0,
+            AdaptiveKeyShape.directionOffsetDeg(
+                AdaptiveKeyShape.Cardinal.RIGHT, keyTypeName = "NORMAL",
+            ),
+            1e-9,
+        )
+    }
+
 }

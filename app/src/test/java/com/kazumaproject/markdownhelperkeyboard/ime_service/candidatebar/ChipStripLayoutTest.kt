@@ -241,4 +241,25 @@ class ChipStripLayoutTest {
         d.move(-100f)
         assertEquals(1, d.gap)
     }
+
+    @Test
+    fun layoutReservesWidthForReadingAboveChip() {
+        // 表記「着物」(20px) より読み「きもの」(30px×0.55=16.5px) が狭い場合は表記幅のまま
+        val a = spec.layout(
+            ChipStripData(listOf(ChipStripItem("着物", false, reading = "きもの"))), measure,
+        )
+        assertEquals(listOf(ChipStripLayout.Box(6f, 46f)), a.chips)
+        // 読みが長い場合は読みの小さい文字幅で広がる: 「今日」(20) /「きょう」(30×0.55=16.5) は表記勝ち、
+        // 「駅」(10) /「えき」(20×0.55=11) は読み勝ちで 6+11+20=37
+        val b = spec.layout(
+            ChipStripData(listOf(ChipStripItem("駅", false, reading = "えき"))), measure,
+        )
+        assertEquals(37f, b.chips[0].right, 0.01f)
+        // 表記と同じ読み（かなチップ）は幅に数えない
+        val c = spec.layout(
+            ChipStripData(listOf(ChipStripItem("では", false, reading = "では"))), measure,
+        )
+        assertEquals(listOf(ChipStripLayout.Box(6f, 46f)), c.chips)
+    }
+
 }
