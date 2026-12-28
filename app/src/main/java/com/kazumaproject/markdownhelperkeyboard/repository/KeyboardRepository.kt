@@ -752,6 +752,43 @@ class KeyboardRepository @Inject constructor(
     // Convert models
     // -----------------------------
 
+    /**
+     * Repairs layouts seeded from a label-keyed template before convertToDbModel learned to
+     * fall back to label lookup: their flick keys were stored with no flick mappings at all,
+     * so they rendered but could not input. Only layouts that are unambiguously broken
+     * (several flick keys, zero flick mappings, most labels from [template]) are touched;
+     * their arrangement and actions are kept and only the missing mappings are injected.
+     * @return number of layouts repaired.
+     */
+    suspend fun repairLayoutsMissingFlickMappings(template: KeyboardLayout): Int {
+        val templateLabels = template.keys.map { it.label }.filter { it.isNotBlank() }.toSet()
+        var repaired = 0
+        for (summary in dao.getLayoutsListNotFlow()) {
+            val full = dao.getFullLayoutOneShot(summary.layoutId) ?: continue
+            val flickKeys = full.keysWithFlicks.filter {
+                it.key.keyType.toSupportedKeyType() != KeyType.NORMAL
+            }
+            val totalFlicks = full.keysWithFlicks.sumOf { it.flicks.size + it.circularFlicks.size }
+            if (flickKeys.size < 5 || totalFlicks > 0) continue
+            val matching = flickKeys.count { it.key.label in templateLabels }
+            if (matching * 2 < flickKeys.size) continue
+            val ui = convertToUiModel(full)
+            val injected = ui.keys.mapNotNull { key ->
+                val identifier = key.keyId ?: return@mapNotNull null
+                val states = template.flickKeyMaps[key.label]
+                    ?: key.dynamicStates?.mapNotNull { state ->
+                        state.label?.let { template.flickKeyMaps[it]?.firstOrNull() }
+                    }?.takeIf { it.isNotEmpty() }
+                    ?: return@mapNotNull null
+                identifier to states
+            }.toMap()
+            if (injected.isEmpty()) continue
+            saveLayout(ui.copy(flickKeyMaps = injected), summary.name, summary.layoutId)
+            repaired++
+        }
+        return repaired
+    }
+
     fun convertLayout(dbLayout: KeyboardLayout): KeyboardLayout {
         val uuidToTapCharMap = dbLayout.flickKeyMaps.mapNotNull { (uuid, flickActionStates) ->
             val tapAction = flickActionStates.firstOrNull()?.get(FlickDirection.TAP)
@@ -1243,7 +1280,15 @@ class KeyboardRepository @Inject constructor(
                 )
             )
 
-            uiLayout.flickKeyMaps[keyIdentifier]?.forEachIndexed { stateIndex, stateMap ->
+            // Templates key their flick maps by label (and dynamic-state label), editor layouts
+            // by keyId. The view falls back to label lookup; saving must too, otherwise a
+            // seeded default layout is stored with no flick mappings and cannot input.
+            val flickStates = uiLayout.flickKeyMaps[keyIdentifier]
+                ?: keyData.dynamicStates?.mapNotNull { state ->
+                    state.label?.let { uiLayout.flickKeyMaps[it]?.firstOrNull() }
+                }?.takeIf { it.isNotEmpty() }
+                ?: uiLayout.flickKeyMaps[keyData.label]
+            flickStates?.forEachIndexed { stateIndex, stateMap ->
                 stateMap.forEach { (direction, flickAction) ->
                     val (actionType, actionValue) = flickAction.toDbStrings()
                     val flick = FlickMapping(
@@ -1259,7 +1304,12 @@ class KeyboardRepository @Inject constructor(
                 }
             }
 
-            uiLayout.circularFlickKeyMaps[keyIdentifier]?.forEachIndexed { stateIndex, stateMap ->
+            val circularStates = uiLayout.circularFlickKeyMaps[keyIdentifier]
+                ?: keyData.dynamicStates?.mapNotNull { state ->
+                    state.label?.let { uiLayout.circularFlickKeyMaps[it]?.firstOrNull() }
+                }?.takeIf { it.isNotEmpty() }
+                ?: uiLayout.circularFlickKeyMaps[keyData.label]
+            circularStates?.forEachIndexed { stateIndex, stateMap ->
                 stateMap.forEach { (direction, flickAction) ->
                     val (actionType, actionValue) = flickAction.toDbStrings()
                     val flick = CircularFlickMapping(
@@ -1275,7 +1325,7 @@ class KeyboardRepository @Inject constructor(
                 }
             }
 
-            val twoStep = uiLayout.twoStepFlickKeyMaps[keyIdentifier]
+            val twoStep = uiLayout.twoStepFlickKeyMaps[keyIdentifier] ?: uiLayout.twoStepFlickKeyMaps[keyData.label]
             twoStep?.forEach { (first, secondMap) ->
                 secondMap.forEach { (second, output) ->
                     val mapping = TwoStepFlickMapping(
@@ -1288,7 +1338,7 @@ class KeyboardRepository @Inject constructor(
                 }
             }
 
-            val longPressFlicks = uiLayout.longPressFlickKeyMaps[keyIdentifier]
+            val longPressFlicks = uiLayout.longPressFlickKeyMaps[keyIdentifier] ?: uiLayout.longPressFlickKeyMaps[keyData.label]
             longPressFlicks?.forEach { (direction, output) ->
                 if (output.isNotEmpty()) {
                     val mapping = LongPressFlickMapping(
@@ -1300,7 +1350,7 @@ class KeyboardRepository @Inject constructor(
                 }
             }
 
-            val twoStepLongPress = uiLayout.twoStepLongPressKeyMaps[keyIdentifier]
+            val twoStepLongPress = uiLayout.twoStepLongPressKeyMaps[keyIdentifier] ?: uiLayout.twoStepLongPressKeyMaps[keyData.label]
             twoStepLongPress?.forEach { (first, secondMap) ->
                 secondMap.forEach { (second, output) ->
                     if (output.isNotEmpty()) {

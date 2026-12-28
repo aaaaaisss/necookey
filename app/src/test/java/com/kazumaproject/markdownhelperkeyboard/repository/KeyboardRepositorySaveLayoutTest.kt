@@ -13,6 +13,7 @@ import com.kazumaproject.custom_keyboard.data.KeyboardLayoutUsageMode
 import com.kazumaproject.custom_keyboard.data.SpacerItem
 import com.kazumaproject.custom_keyboard.data.deletedKeySlot
 import com.kazumaproject.custom_keyboard.data.isDeletedKeySlot
+import com.kazumaproject.custom_keyboard.layout.KeyboardDefaultLayouts
 import com.kazumaproject.markdownhelperkeyboard.custom_keyboard.data.CircularFlickMapping
 import com.kazumaproject.markdownhelperkeyboard.custom_keyboard.data.CustomKeyboardLayout
 import com.kazumaproject.markdownhelperkeyboard.custom_keyboard.data.FlickMapping
@@ -386,6 +387,39 @@ class KeyboardRepositorySaveLayoutTest {
 
         assertTrue(restoredSlot.isDeletedKeySlot())
         assertEquals(slot, restoredSlot)
+    }
+
+    @Test
+    fun saveLayout_labelKeyedTemplate_persistsFlickMappings(): Unit = runBlocking {
+        // Regression: the seeded default template keys flick maps by label and its keys have
+        // no keyId. Saving must fall back to label lookup (like the view does), otherwise the
+        // default keyboard is stored with zero flick mappings and cannot input at all.
+        whenever(dao.getMaxSortOrder()).thenReturn(0)
+        whenever(dao.findLayoutByStableId(any())).thenReturn(null)
+        whenever(
+            dao.insertFullKeyboardLayout(any(), any(), any(), any(), any(), any(), any(), any())
+        ).thenReturn(42L)
+
+        repository.saveLayout(
+            KeyboardDefaultLayouts.createFlickKanaTemplateLayout(isDefaultKey = true),
+            name = "default",
+            id = null
+        )
+
+        val keysCaptor = argumentCaptor<List<KeyDefinition>>()
+        val flicksCaptor = argumentCaptor<Map<String, List<FlickMapping>>>()
+        verify(dao).insertFullKeyboardLayout(
+            any(), keysCaptor.capture(), flicksCaptor.capture(), any(), any(), any(), any(), any()
+        )
+        val aKey = keysCaptor.firstValue.single { it.label == "あ" }
+        val aFlicks = flicksCaptor.firstValue[aKey.keyIdentifier].orEmpty()
+        assertTrue("あ key must keep its flick mappings", aFlicks.size >= 5)
+        assertTrue(
+            "every kana flick key must keep mappings",
+            keysCaptor.firstValue
+                .filter { it.keyType == KeyType.PETAL_FLICK }
+                .all { flicksCaptor.firstValue[it.keyIdentifier].orEmpty().isNotEmpty() }
+        )
     }
 
     // ---------------------------------------------------------

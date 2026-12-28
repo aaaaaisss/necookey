@@ -17,8 +17,8 @@ import timber.log.Timber
  */
 object NecookeyDefaultLayoutSeeder {
     private const val PREFS = "necookey_seed"
-    // v2: re-check existing installs once after tenkey/QWERTY/gojuon were removed.
-    private const val KEY_CHECKED = "default_flick_layout_checked_v2"
+    // v3: also repair defaults seeded without flick mappings (label-keyed template bug).
+    private const val KEY_CHECKED = "default_flick_layout_checked_v3"
     private val mutex = Mutex()
 
     fun needsStartupCheck(context: Context): Boolean =
@@ -39,13 +39,19 @@ object NecookeyDefaultLayoutSeeder {
     suspend fun ensureDefaultLayout(context: Context, repository: KeyboardRepository): Boolean =
         mutex.withLock {
             runCatching {
+                val template = KeyboardDefaultLayouts.createFlickKanaTemplateLayout(isDefaultKey = true)
                 if (repository.getLayoutsNotFlow().isEmpty()) {
                     val id = repository.saveLayout(
-                        layout = KeyboardDefaultLayouts.createFlickKanaTemplateLayout(isDefaultKey = true),
+                        layout = template,
                         name = context.getString(R.string.template_flick_kana_cursor),
                         id = null,
                     )
                     Timber.i("necookey: inserted default flick layout id=%d", id)
+                } else {
+                    val repaired = repository.repairLayoutsMissingFlickMappings(template)
+                    if (repaired > 0) {
+                        Timber.i("necookey: repaired %d layout(s) missing flick mappings", repaired)
+                    }
                 }
                 true
             }.getOrElse {
