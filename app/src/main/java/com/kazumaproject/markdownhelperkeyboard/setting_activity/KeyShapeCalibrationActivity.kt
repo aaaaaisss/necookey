@@ -1,139 +1,139 @@
 package com.kazumaproject.markdownhelperkeyboard.setting_activity
 
+import android.content.res.Configuration
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.View
 import android.widget.Button
-import android.widget.GridLayout
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.lifecycleScope
+import com.google.android.material.color.DynamicColors
+import com.kazumaproject.custom_keyboard.data.KeyAction
+import com.kazumaproject.custom_keyboard.data.FlickDirection
+import com.kazumaproject.custom_keyboard.layout.KeyboardDefaultLayouts
 import com.kazumaproject.custom_keyboard.view.AdaptiveKeyShape
+import com.kazumaproject.custom_keyboard.view.FlickKeyboardView
 import com.kazumaproject.custom_keyboard.view.KeyShapeCalibration
 import com.kazumaproject.markdownhelperkeyboard.R
+import com.kazumaproject.markdownhelperkeyboard.ime_service.resolveInitialCustomKeyboardSelection
+import com.kazumaproject.markdownhelperkeyboard.repository.KeyboardRepository
+import dagger.hilt.android.AndroidEntryPoint
 import java.io.File
+import javax.inject.Inject
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.hypot
 
 /**
- * キー判定セットアップ（キャリブレーション）の専用画面。
+ * キー判定セットアップ。
  *
- * 以前は設定画面上の小さいダイアログで、キーボードを出さないと
- * どこを押せばいいか分からず、範囲外タップで消えてしまった。
- * ここでは実キーボードに依存せず、画面下部に12キー配列を常時表示して
- * 提示キーを光らせる。タップで画面が消えることはなく、
- * 途中キャンセル・1つ戻る・最初からやり直しができる。
+ * 固定12キー配列の模擬画面ではなく、本当のキーボード
+ * （ユーザーが自由に変えた配置・割り当てそのもの）を画面下部に表示する。
+ * 押すキーは青く色付けし、フリック方向はキーの上ではなく
+ * 画面中央のポップアップカードに「何を・どのキーで・どちらへ」を大きく出す。
+ * 2段階フリックは手順を番号付きで示し、1段目を超えたら2段目を強調する。
  *
- * 打鍵位置は提示キーの中心・寸法基準で正規化して
- * [KeyShapeCalibration] へ渡すだけ。保存するのはキー別パラメータのみ。
+ * 学習は全キー総当たりではなく、代表キーから領域モデル＋個別残差を学ぶ
+ * （[KeyShapeCalibration.promptsFor] / [AdaptiveKeyShape.calibrate]）。
  */
+@AndroidEntryPoint
 class KeyShapeCalibrationActivity : AppCompatActivity() {
 
-    private enum class Phase { INTRO, RUNNING, DONE }
+    @Inject
+    lateinit var keyboardRepository: KeyboardRepository
 
-    private var calibration = KeyShapeCalibration()
-    private var phase = Phase.INTRO
+    @Inject
+    lateinit var appPreference: AppPreference
+
+    private enum class Phase { LOADING, INTRO, RUNNING, DONE }
+
+    private var calibration: KeyShapeCalibration? = null
+    private var targetsById: Map<String, KeyShapeCalibration.CalibrationTarget> = emptyMap()
+    private var layoutName: String = ""
+    private var phase = Phase.LOADING
 
     private lateinit var instruction: TextView
     private lateinit var progressText: TextView
     private lateinit var progressBar: ProgressBar
     private lateinit var feedback: TextView
-    private lateinit var grid: GridLayout
+    private lateinit var popupCard: LinearLayout
+    private lateinit var popupOutput: TextView
+    private lateinit var popupSteps: TextView
+    private lateinit var keyboardView: FlickKeyboardView
+    private lateinit var highlightOverlay: HighlightOverlay
+    private lateinit var touchOverlay: View
     private lateinit var primaryButton: Button
     private lateinit var undoButton: Button
     private lateinit var restartButton: Button
     private lateinit var cancelButton: Button
-    private val cells = LinkedHashMap<String, TextView>()
 
     private var downX = 0f
     private var downY = 0f
-    // 2段階フリックの1段目確定点（中間点）。本番 Tfbi と同じく、
-    // 閾値を超えた時点の位置から2段目の方向を判定する。
     private var intermediateX: Float? = null
     private var intermediateY: Float? = null
+    private var firstStepDone = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         title = getString(R.string.st_adaptive_key_shape_calibration)
         loadExistingProfile()
         setContentView(buildLayout())
-        showIntro()
+        showLoading()
+        loadRealKeyboard()
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
-    private fun buildLayout(): LinearLayout {
-        val root = LinearLayout(this).apply {
+    private fun buildLayout(): FrameLayout {
+        val root = FrameLayout(this)
+        val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(16), dp(16), dp(16))
+            setPadding(dp(16), dp(12), dp(16), dp(8))
         }
         instruction = TextView(this).apply {
-            textSize = 24f
+            textSize = 20f
             gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
-            minHeight = dp(96)
+            minHeight = dp(64)
         }
-        root.addView(instruction)
+        column.addView(instruction)
         progressText = TextView(this).apply {
-            textSize = 16f
+            textSize = 15f
             gravity = Gravity.CENTER
-            setTextColor(Color.LTGRAY)
         }
-        root.addView(progressText)
-        progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-            max = calibration.total
-        }
-        root.addView(progressBar)
+        column.addView(progressText)
+        progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
+        column.addView(progressBar)
         feedback = TextView(this).apply {
             textSize = 16f
             gravity = Gravity.CENTER
-            setTextColor(Color.rgb(255, 193, 7))
+            setTextColor(Color.rgb(230, 126, 0))
             minHeight = dp(28)
         }
-        root.addView(feedback)
-
-        // 12キー配列（実キーボードと同じ並び）。画面下部に寄せて指の動きを本番に近づける。
-        root.addView(TextView(this), LinearLayout.LayoutParams(-1, 0, 1f))
-        grid = GridLayout(this).apply {
-            columnCount = 3
-            rowCount = 4
-        }
-        for (label in KEY_LABELS) {
-            val cell = TextView(this).apply {
-                text = label
-                textSize = 26f
-                gravity = Gravity.CENTER
-                setTextColor(Color.WHITE)
-            }
-            cells[label] = cell
-            grid.addView(
-                cell,
-                GridLayout.LayoutParams(
-                    GridLayout.spec(GridLayout.UNDEFINED, 1f),
-                    GridLayout.spec(GridLayout.UNDEFINED, 1f),
-                ).apply {
-                    width = 0
-                    height = dp(72)
-                    setMargins(dp(4), dp(4), dp(4), dp(4))
-                },
-            )
-        }
-        grid.setOnTouchListener { _, event -> onGridTouch(event) }
-        root.addView(grid)
+        column.addView(feedback)
 
         val buttons = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            setPadding(0, dp(12), 0, 0)
         }
         primaryButton = Button(this).apply { setOnClickListener { onPrimary() } }
         undoButton = Button(this).apply {
             text = getString(R.string.st_adaptive_key_shape_calibration_undo)
             setOnClickListener {
-                if (phase == Phase.RUNNING && calibration.undo()) {
+                val current = calibration ?: return@setOnClickListener
+                if (phase == Phase.RUNNING && current.undo()) {
                     feedback.text = ""
                     refreshPrompt()
                 }
@@ -145,13 +145,216 @@ class KeyShapeCalibrationActivity : AppCompatActivity() {
         }
         cancelButton = Button(this).apply {
             text = getString(android.R.string.cancel)
-            setOnClickListener { finish() } // 保存せずに閉じる
+            setOnClickListener { finish() }
         }
-        for (b in listOf(primaryButton, undoButton, restartButton, cancelButton)) {
-            buttons.addView(b, LinearLayout.LayoutParams(0, -2, 1f))
+        for (button in listOf(primaryButton, undoButton, restartButton, cancelButton)) {
+            buttons.addView(button, LinearLayout.LayoutParams(0, -2, 1f))
         }
-        root.addView(buttons)
+        column.addView(buttons)
+        root.addView(
+            column,
+            FrameLayout.LayoutParams(-1, -2, Gravity.TOP),
+        )
+
+        // 本当のキーボード。普段と同じ高さ・幅で画面下部に置く。
+        val isLandscape =
+            resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val keyboardHeightDp = if (isLandscape) {
+            appPreference.keyboard_height_landscape ?: 220
+        } else {
+            appPreference.keyboard_height ?: 220
+        }
+        val keyboardWidthPercent = if (isLandscape) {
+            appPreference.keyboard_width_landscape ?: 100
+        } else {
+            appPreference.keyboard_width ?: 100
+        }.coerceIn(50, 100)
+        val keyboardContainer = FrameLayout(this)
+        keyboardView = FlickKeyboardView(this).apply {
+            isClickable = false
+            isFocusable = false
+        }
+        configureKeyboardView(keyboardView)
+        keyboardContainer.addView(
+            keyboardView,
+            FrameLayout.LayoutParams(-1, -1),
+        )
+        highlightOverlay = HighlightOverlay(this)
+        keyboardContainer.addView(highlightOverlay, FrameLayout.LayoutParams(-1, -1))
+        touchOverlay = View(this).apply {
+            isClickable = true
+            setOnTouchListener { _, event -> onKeyboardTouch(event) }
+        }
+        keyboardContainer.addView(touchOverlay, FrameLayout.LayoutParams(-1, -1))
+        val screenWidth = resources.displayMetrics.widthPixels
+        root.addView(
+            keyboardContainer,
+            FrameLayout.LayoutParams(
+                screenWidth * keyboardWidthPercent / 100,
+                dp(keyboardHeightDp.coerceIn(160, 420)),
+                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL,
+            ),
+        )
+
+        // フリック方向のポップアップ。キーの上には何も描かず、ここに大きく出す。
+        popupCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(24), dp(16), dp(24), dp(16))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(20).toFloat()
+                setColor(Color.rgb(28, 28, 30))
+                setStroke(dp(2), Color.rgb(10, 132, 255))
+            }
+            elevation = dp(8).toFloat()
+            visibility = View.GONE
+        }
+        popupOutput = TextView(this).apply {
+            textSize = 44f
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        popupSteps = TextView(this).apply {
+            textSize = 22f
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            setLineSpacing(0f, 1.25f)
+        }
+        popupCard.addView(popupOutput)
+        popupCard.addView(popupSteps)
+        root.addView(
+            popupCard,
+            FrameLayout.LayoutParams(-2, -2, Gravity.CENTER).apply {
+                bottomMargin = dp(keyboardHeightDp.coerceIn(160, 420) / 2)
+            },
+        )
         return root
+    }
+
+    private fun configureKeyboardView(view: FlickKeyboardView) {
+        view.setPopupWindowAnchorProvider(null)
+        view.applyKeyboardTheme(
+            themeMode = appPreference.theme_mode,
+            currentNightMode = resources.configuration.uiMode and
+                Configuration.UI_MODE_NIGHT_MASK,
+            isDynamicColorEnabled = DynamicColors.isDynamicColorAvailable(),
+            customBgColor = appPreference.custom_theme_bg_color,
+            customKeyColor = appPreference.custom_theme_key_color,
+            customSpecialKeyColor = appPreference.custom_theme_special_key_color,
+            customKeyTextColor = appPreference.custom_theme_key_text_color,
+            customSpecialKeyTextColor = appPreference.custom_theme_special_key_text_color,
+            liquidGlassEnable = appPreference.liquid_glass_preference,
+            customBorderEnable = appPreference.custom_theme_border_enable,
+            customBorderColor = appPreference.custom_theme_border_color,
+            liquidGlassKeyAlphaEnable = appPreference.liquid_glass_key_alpha,
+            borderWidth = appPreference.custom_theme_border_width,
+        )
+        view.applyKeySizing(
+            keyWidthScalePercent = appPreference.flick_key_width_scale_percent ?: 160,
+            keyHeightScalePercent = appPreference.flick_key_height_scale_percent ?: 160,
+            iconScalePercent = appPreference.flick_key_icon_scale_percent ?: 80,
+            textSizeSp = appPreference.flick_key_text_size_sp ?: 16.0f,
+            specialKeyTextSizeSp = appPreference.flick_special_key_text_size_sp ?: 16.0f,
+        )
+        view.setFlickGuideEnabled(
+            enabled = appPreference.flick_keymap_guide_layout ?: false,
+            allowMultiCharacterLabels = false,
+        )
+        view.setOnKeyboardActionListener(object : FlickKeyboardView.OnKeyboardActionListener {
+            override fun onPress(action: KeyAction) = Unit
+            override fun onAction(action: KeyAction, isFlick: Boolean) = Unit
+            override fun onActionLongPress(action: KeyAction) = Unit
+            override fun onActionUpAfterLongPress(action: KeyAction) = Unit
+            override fun onFlickDirectionChanged(direction: FlickDirection) = Unit
+            override fun onFlickActionLongPress(action: KeyAction) = Unit
+            override fun onFlickActionUpAfterLongPress(action: KeyAction, isFlick: Boolean) = Unit
+            override fun onLongPressActionCanceled(action: KeyAction) = Unit
+        })
+    }
+
+    /** 普段使っているレイアウト（配置・割り当てそのもの）を読み込む。 */
+    private fun loadRealKeyboard() {
+        lifecycleScope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                runCatching {
+                    val layouts = keyboardRepository.getLayoutsNotFlowEnsuringStableIds()
+                    val selection = resolveInitialCustomKeyboardSelection(
+                        layouts = layouts,
+                        rememberLast = appPreference.remember_last_custom_keyboard_preference
+                            ?: false,
+                        savedStableId = appPreference.last_used_custom_keyboard_stable_id,
+                    )
+                    val meta = selection?.let { layouts.getOrNull(it.index) }
+                    if (meta == null) {
+                        null
+                    } else {
+                        val dbLayout = keyboardRepository.getFullLayout(meta.layoutId).first()
+                        meta.name to keyboardRepository.convertLayout(dbLayout)
+                    }
+                }.getOrNull()
+            }
+            val (name, layout) = loaded ?: (
+                getString(R.string.st_adaptive_key_shape_calibration_default_layout) to
+                    KeyboardDefaultLayouts.createFlickKanaTemplateLayout(isDefaultKey = true)
+                )
+            layoutName = name
+            keyboardView.setKeyboard(layout)
+            keyboardView.post {
+                val targets = keyboardView.calibrationTargets()
+                targetsById = targets.associateBy { it.keyId }
+                val prompts = KeyShapeCalibration.promptsFor(targets)
+                calibration = KeyShapeCalibration(prompts)
+                if (prompts.isEmpty()) {
+                    showNoTargets()
+                } else {
+                    showIntro()
+                }
+            }
+        }
+    }
+
+    private fun showLoading() {
+        phase = Phase.LOADING
+        instruction.text = getString(R.string.st_adaptive_key_shape_calibration_loading)
+        progressText.text = ""
+        primaryButton.isEnabled = false
+        undoButton.isEnabled = false
+        restartButton.isEnabled = false
+        popupCard.visibility = View.GONE
+        highlightOverlay.setTarget(null)
+    }
+
+    private fun showNoTargets() {
+        phase = Phase.DONE
+        instruction.text = getString(R.string.st_adaptive_key_shape_calibration_no_targets)
+        primaryButton.text = getString(R.string.st_adaptive_key_shape_calibration_close)
+        primaryButton.isEnabled = true
+        primaryButton.visibility = View.VISIBLE
+        popupCard.visibility = View.GONE
+        highlightOverlay.setTarget(null)
+    }
+
+    private fun showIntro() {
+        val current = calibration ?: return
+        phase = Phase.INTRO
+        instruction.text = getString(
+            R.string.st_adaptive_key_shape_calibration_intro_real,
+            layoutName, current.total,
+        )
+        progressText.text = getString(
+            R.string.st_adaptive_key_shape_calibration_progress, 0, current.total,
+        )
+        progressBar.max = current.total
+        progressBar.progress = 0
+        feedback.text = ""
+        primaryButton.text = getString(R.string.st_adaptive_key_shape_calibration_start)
+        primaryButton.isEnabled = true
+        primaryButton.visibility = View.VISIBLE
+        undoButton.isEnabled = false
+        restartButton.isEnabled = false
+        popupCard.visibility = View.GONE
+        highlightOverlay.setTarget(null)
     }
 
     private fun onPrimary() {
@@ -161,192 +364,188 @@ class KeyShapeCalibrationActivity : AppCompatActivity() {
                 refreshPrompt()
             }
             Phase.DONE -> finish()
-            Phase.RUNNING -> Unit
+            else -> Unit
         }
     }
 
     private fun restart() {
-        calibration = KeyShapeCalibration()
+        val targets = targetsById.values.toList()
+        if (targets.isEmpty()) return
+        calibration = KeyShapeCalibration(KeyShapeCalibration.promptsFor(targets))
         phase = Phase.RUNNING
         feedback.text = ""
         refreshPrompt()
     }
 
-    private fun showIntro() {
-        phase = Phase.INTRO
-        instruction.text = getString(R.string.st_adaptive_key_shape_calibration_intro)
-        progressText.text = getString(
-            R.string.st_adaptive_key_shape_calibration_progress, 0, calibration.total,
-        )
-        progressBar.progress = 0
-        feedback.text = ""
-        primaryButton.text = getString(R.string.st_adaptive_key_shape_calibration_start)
-        primaryButton.visibility = Button.VISIBLE
-        undoButton.isEnabled = false
-        restartButton.isEnabled = false
-        highlight(null)
-    }
-
     private fun refreshPrompt() {
-        val prompt = calibration.nextPrompt()
+        val current = calibration ?: return
+        val prompt = current.nextPrompt()
         if (prompt == null) {
             finishCalibration()
             return
         }
-        val dirLabel = directionLabel(prompt.direction)
-        val second = prompt.secondDirection
-        instruction.text = when {
-            prompt.direction == AdaptiveKeyShape.Cardinal.TAP ->
-                getString(R.string.st_adaptive_key_shape_calibration_prompt_tap, prompt.label)
-            second != null -> getString(
-                R.string.st_adaptive_key_shape_calibration_prompt_flick2,
-                prompt.label, dirLabel, directionLabel(second),
-                directionArrow(prompt.direction) + directionArrow(second),
-            )
-            else -> getString(
-                R.string.st_adaptive_key_shape_calibration_prompt_flick,
-                prompt.label, dirLabel, directionArrow(prompt.direction),
-            )
-        }
+        firstStepDone = false
+        instruction.text = getString(
+            R.string.st_adaptive_key_shape_calibration_prompt_output,
+            prompt.outputLabel,
+        )
         progressText.text = getString(
             R.string.st_adaptive_key_shape_calibration_progress,
-            calibration.done + 1, calibration.total,
+            current.done + 1, current.total,
         )
-        progressBar.progress = calibration.done
-        primaryButton.visibility = Button.GONE
-        undoButton.isEnabled = calibration.done > 0
+        progressBar.max = current.total
+        progressBar.progress = current.done
+        primaryButton.visibility = View.GONE
+        undoButton.isEnabled = current.done > 0
         restartButton.isEnabled = true
-        highlight(prompt)
+        highlightOverlay.setTarget(targetsById[prompt.keyId])
+        showPopup(prompt)
     }
 
-    private fun highlight(prompt: KeyShapeCalibration.Prompt?) {
-        for ((label, cell) in cells) {
-            val target = prompt != null && label == prompt.keyId
-            cell.background = GradientDrawable().apply {
-                cornerRadius = dp(12).toFloat()
-                setColor(if (target) Color.rgb(10, 132, 255) else Color.rgb(44, 44, 46))
-                if (target) setStroke(dp(3), Color.WHITE)
-            }
-            cell.typeface = if (target) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-            cell.text = if (target && prompt != null &&
-                prompt.direction != AdaptiveKeyShape.Cardinal.TAP
-            ) {
-                val arrows = directionArrow(prompt.direction) +
-                    (prompt.secondDirection?.let { directionArrow(it) } ?: "")
-                "$label\n$arrows"
-            } else {
-                label
-            }
-            cell.textSize = if (target) 30f else 26f
+    /** ポップアップに「何を・青いどのキーで・どちらへ」を番号付きで出す。 */
+    private fun showPopup(prompt: KeyShapeCalibration.Prompt) {
+        popupOutput.text = "「${prompt.outputLabel}」"
+        val second = prompt.secondDirection
+        popupSteps.text = when {
+            prompt.direction == AdaptiveKeyShape.Cardinal.TAP -> getString(
+                R.string.st_adaptive_key_shape_calibration_step_tap, prompt.label,
+            )
+            second != null && !firstStepDone -> getString(
+                R.string.st_adaptive_key_shape_calibration_step_flick2_first,
+                prompt.label,
+                directionLabel(prompt.direction), directionArrow(prompt.direction),
+                directionLabel(second), directionArrow(second),
+            )
+            second != null -> getString(
+                R.string.st_adaptive_key_shape_calibration_step_flick2_second,
+                directionLabel(second), directionArrow(second),
+            )
+            else -> getString(
+                R.string.st_adaptive_key_shape_calibration_step_flick,
+                prompt.label,
+                directionLabel(prompt.direction), directionArrow(prompt.direction),
+            )
         }
+        popupCard.visibility = View.VISIBLE
     }
 
-    private fun onGridTouch(event: MotionEvent): Boolean {
-        if (phase != Phase.RUNNING) return true // 開始前・完了後は受け付けない（消えもしない）
+    private fun onKeyboardTouch(event: MotionEvent): Boolean {
+        if (phase != Phase.RUNNING) return true
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 downX = event.x
                 downY = event.y
                 intermediateX = null
                 intermediateY = null
+                firstStepDone = false
             }
             MotionEvent.ACTION_MOVE -> trackIntermediate(event.x, event.y)
             MotionEvent.ACTION_UP -> recordGesture(event.x, event.y)
             MotionEvent.ACTION_CANCEL -> {
                 intermediateX = null
                 intermediateY = null
+                firstStepDone = false
+                calibration?.nextPrompt()?.let { showPopup(it) }
             }
         }
         return true
     }
 
-    /** 2段階提示で1段目の閾値を超えた点を中間点として覚える。 */
     private fun trackIntermediate(x: Float, y: Float) {
         if (intermediateX != null) return
-        val prompt = calibration.nextPrompt() ?: return
+        val prompt = calibration?.nextPrompt() ?: return
         if (!prompt.isTwoStep) return
-        val cell = cells[prompt.keyId] ?: return
-        if (cell.width == 0 || cell.height == 0) return
-        val dx = ((x - downX) / cell.width).toDouble()
-        val dy = ((y - downY) / cell.height).toDouble()
+        val target = targetsById[prompt.keyId] ?: return
+        if (target.widthPx <= 0 || target.heightPx <= 0) return
+        val dx = ((x - downX) / target.widthPx).toDouble()
+        val dy = ((y - downY) / target.heightPx).toDouble()
         if (hypot(dx, dy) >= FLICK_THRESHOLD) {
             intermediateX = x
             intermediateY = y
+            firstStepDone = true
+            showPopup(prompt)
         }
     }
 
     private fun recordGesture(upX: Float, upY: Float) {
-        val prompt = calibration.nextPrompt() ?: return
-        val cell = cells[prompt.keyId] ?: return
-        if (cell.width == 0 || cell.height == 0) return
-        val centerX = cell.left + cell.width / 2f
-        val centerY = cell.top + cell.height / 2f
-        val dxNorm = ((downX - centerX) / cell.width).toDouble()
-        val dyNorm = ((downY - centerY) / cell.height).toDouble()
-        // 1段目: 開始点→中間点（2段階で中間点が無い場合は開始点→終了点）。
+        val current = calibration ?: return
+        val prompt = current.nextPrompt() ?: return
+        val target = targetsById[prompt.keyId] ?: return
+        if (target.widthPx <= 0 || target.heightPx <= 0) return
+        val centerX = target.leftPx + target.widthPx / 2f
+        val centerY = target.topPx + target.heightPx / 2f
+        val dxNorm = ((downX - centerX) / target.widthPx).toDouble()
+        val dyNorm = ((downY - centerY) / target.heightPx).toDouble()
+        // 青いキーから大きく外れた打鍵は、意図が読めないので教師にしない。
+        if (hypot(dxNorm, dyNorm) > MAX_DOWN_OFFSET) {
+            feedback.text = getString(
+                R.string.st_adaptive_key_shape_calibration_retry_wrong_key, prompt.label,
+            )
+            firstStepDone = false
+            showPopup(prompt)
+            return
+        }
         val midX = intermediateX ?: upX
         val midY = intermediateY ?: upY
-        val flickDx = ((midX - downX) / cell.width).toDouble()
-        val flickDy = ((midY - downY) / cell.height).toDouble()
-        // 2段目: 中間点→終了点。
-        val secondDx = ((upX - midX) / cell.width).toDouble()
-        val secondDy = ((upY - midY) / cell.height).toDouble()
+        val flickDx = ((midX - downX) / target.widthPx).toDouble()
+        val flickDy = ((midY - downY) / target.heightPx).toDouble()
+        val secondDx = ((upX - midX) / target.widthPx).toDouble()
+        val secondDy = ((upY - midY) / target.heightPx).toDouble()
         intermediateX = null
         intermediateY = null
 
         val second = prompt.secondDirection
-        when {
-            prompt.direction == AdaptiveKeyShape.Cardinal.TAP -> {
-                if (hypot(flickDx, flickDy) >= FLICK_THRESHOLD * 2) {
-                    feedback.text = getString(
-                        R.string.st_adaptive_key_shape_calibration_retry_tap, prompt.label,
-                    )
-                    return
-                }
+        val accepted = when {
+            prompt.direction == AdaptiveKeyShape.Cardinal.TAP ->
+                hypot(flickDx, flickDy) < FLICK_THRESHOLD * 2
+            second != null ->
+                AdaptiveKeyShape.fixedCardinal(
+                    flickDx, flickDy, FLICK_THRESHOLD, AdaptiveKeyShape.ALL_DIRECTIONS,
+                ) == prompt.direction &&
+                    AdaptiveKeyShape.fixedCardinal(
+                        secondDx, secondDy, FLICK_THRESHOLD, AdaptiveKeyShape.ALL_DIRECTIONS,
+                    ) == second
+            else -> AdaptiveKeyShape.fixedCardinal(
+                flickDx, flickDy, FLICK_THRESHOLD, AdaptiveKeyShape.ALL_DIRECTIONS,
+            ) == prompt.direction
+        }
+        if (!accepted) {
+            feedback.text = when {
+                prompt.direction == AdaptiveKeyShape.Cardinal.TAP -> getString(
+                    R.string.st_adaptive_key_shape_calibration_retry_tap, prompt.label,
+                )
+                second != null -> getString(
+                    R.string.st_adaptive_key_shape_calibration_retry_flick2,
+                    prompt.label, directionLabel(prompt.direction),
+                    directionLabel(second),
+                    directionArrow(prompt.direction) + directionArrow(second),
+                )
+                else -> getString(
+                    R.string.st_adaptive_key_shape_calibration_retry_flick,
+                    prompt.label, directionLabel(prompt.direction),
+                    directionArrow(prompt.direction),
+                )
             }
-            second != null -> {
-                // 2段階: 1段目・2段目の両方向が合わないと進めない。
-                val actualFirst =
-                    AdaptiveKeyShape.fixedCardinal(flickDx, flickDy, FLICK_THRESHOLD)
-                val actualSecond =
-                    AdaptiveKeyShape.fixedCardinal(secondDx, secondDy, FLICK_THRESHOLD)
-                if (actualFirst != prompt.direction || actualSecond != second) {
-                    feedback.text = getString(
-                        R.string.st_adaptive_key_shape_calibration_retry_flick2,
-                        prompt.label, directionLabel(prompt.direction),
-                        directionLabel(second),
-                        directionArrow(prompt.direction) + directionArrow(second),
-                    )
-                    return
-                }
-            }
-            else -> {
-                // フリック不足・方向違いは進めず、その場でやり直してもらう。
-                val actual = AdaptiveKeyShape.fixedCardinal(flickDx, flickDy, FLICK_THRESHOLD)
-                if (actual != prompt.direction) {
-                    feedback.text = getString(
-                        R.string.st_adaptive_key_shape_calibration_retry_flick,
-                        prompt.label, directionLabel(prompt.direction),
-                        directionArrow(prompt.direction),
-                    )
-                    return
-                }
-            }
+            firstStepDone = false
+            showPopup(prompt)
+            return
         }
         feedback.text = ""
-        calibration.record(dxNorm, dyNorm, flickDx, flickDy, secondDx, secondDy)
+        current.record(dxNorm, dyNorm, flickDx, flickDy, secondDx, secondDy)
         refreshPrompt()
     }
 
     private fun finishCalibration() {
+        val current = calibration ?: return
         phase = Phase.DONE
-        val result = calibration.finish()
-        progressBar.progress = calibration.total
+        val result = current.finish()
+        progressBar.progress = current.total
         progressText.text = getString(
             R.string.st_adaptive_key_shape_calibration_progress,
-            calibration.total, calibration.total,
+            current.total, current.total,
         )
-        highlight(null)
+        popupCard.visibility = View.GONE
+        highlightOverlay.setTarget(null)
         instruction.text = if (result.accepted) {
             saveProfile()
             getString(
@@ -357,13 +556,13 @@ class KeyShapeCalibrationActivity : AppCompatActivity() {
             getString(R.string.st_adaptive_key_shape_calibration_failed, result.reason)
         }
         primaryButton.text = getString(R.string.st_adaptive_key_shape_calibration_close)
-        primaryButton.visibility = Button.VISIBLE
+        primaryButton.isEnabled = true
+        primaryButton.visibility = View.VISIBLE
         undoButton.isEnabled = false
         restartButton.isEnabled = true
-        cancelButton.visibility = Button.GONE
+        cancelButton.visibility = View.GONE
     }
 
-    /** 既存プロファイルを読み込んでから上書き保存する（他キーの学習を消さない）。 */
     private fun loadExistingProfile() {
         runCatching {
             val file = File(filesDir, PROFILE_FILE)
@@ -384,6 +583,10 @@ class KeyShapeCalibrationActivity : AppCompatActivity() {
             AdaptiveKeyShape.Cardinal.TOP -> R.string.st_adaptive_key_shape_dir_top
             AdaptiveKeyShape.Cardinal.RIGHT -> R.string.st_adaptive_key_shape_dir_right
             AdaptiveKeyShape.Cardinal.BOTTOM -> R.string.st_adaptive_key_shape_dir_bottom
+            AdaptiveKeyShape.Cardinal.TOP_LEFT -> R.string.st_adaptive_key_shape_dir_top_left
+            AdaptiveKeyShape.Cardinal.TOP_RIGHT -> R.string.st_adaptive_key_shape_dir_top_right
+            AdaptiveKeyShape.Cardinal.BOTTOM_LEFT -> R.string.st_adaptive_key_shape_dir_bottom_left
+            AdaptiveKeyShape.Cardinal.BOTTOM_RIGHT -> R.string.st_adaptive_key_shape_dir_bottom_right
         }
     )
 
@@ -393,16 +596,48 @@ class KeyShapeCalibrationActivity : AppCompatActivity() {
         AdaptiveKeyShape.Cardinal.TOP -> "↑"
         AdaptiveKeyShape.Cardinal.RIGHT -> "→"
         AdaptiveKeyShape.Cardinal.BOTTOM -> "↓"
+        AdaptiveKeyShape.Cardinal.TOP_LEFT -> "↖"
+        AdaptiveKeyShape.Cardinal.TOP_RIGHT -> "↗"
+        AdaptiveKeyShape.Cardinal.BOTTOM_LEFT -> "↙"
+        AdaptiveKeyShape.Cardinal.BOTTOM_RIGHT -> "↘"
+    }
+
+    /** 押すキーを青く色付けするオーバーレイ。キー上に矢印は描かない。 */
+    private class HighlightOverlay(context: android.content.Context) : View(context) {
+        private var target: KeyShapeCalibration.CalibrationTarget? = null
+        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(110, 10, 132, 255)
+            style = Paint.Style.FILL
+        }
+        private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(10, 132, 255)
+            style = Paint.Style.STROKE
+            strokeWidth = 6f
+        }
+
+        fun setTarget(newTarget: KeyShapeCalibration.CalibrationTarget?) {
+            target = newTarget
+            invalidate()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val current = target ?: return
+            val rect = RectF(
+                current.leftPx.toFloat(),
+                current.topPx.toFloat(),
+                (current.leftPx + current.widthPx).toFloat(),
+                (current.topPx + current.heightPx).toFloat(),
+            )
+            val radius = 24f
+            canvas.drawRoundRect(rect, radius, radius, fillPaint)
+            canvas.drawRoundRect(rect, radius, radius, strokePaint)
+        }
     }
 
     companion object {
         private const val PROFILE_FILE = "adaptive_key_shape_profile.txt"
         private const val FLICK_THRESHOLD = 0.25
-        private val KEY_LABELS = listOf(
-            "あ", "か", "さ",
-            "た", "な", "は",
-            "ま", "や", "ら",
-            "小", "わ", "、",
-        )
+        private const val MAX_DOWN_OFFSET = 0.85
     }
 }

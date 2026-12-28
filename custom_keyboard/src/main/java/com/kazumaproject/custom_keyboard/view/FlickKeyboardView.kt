@@ -81,6 +81,7 @@ import com.kazumaproject.custom_keyboard.data.toLegacyFlickDirection
 import com.kazumaproject.core.domain.flick.FlickTextPreviewEmitter
 import com.kazumaproject.core.domain.flick.FlickTextPreviewListener
 import com.kazumaproject.core.domain.flick.FlickTextSelection
+import java.security.MessageDigest
 import java.util.IdentityHashMap
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -213,11 +214,55 @@ class FlickKeyboardView @JvmOverloads constructor(
         else -> null
     }
 
+    /**
+     * 配置・割り当て自由を前提にした学習ID。
+     * レイアウト指紋＋アイテムIDで分離するので、配置や割り当てを変えたら
+     * 個別残差は引き継がず、領域モデルだけが位置で効く。
+     */
+    private fun adaptiveScopedKeyId(info: KeyInfo): String {
+        val item = info.itemId.ifBlank {
+            info.keyData.keyId ?: "${info.keyData.row}_${info.keyData.column}_${info.keyData.label}"
+        }
+        return "$currentLayoutFingerprint:${item.replace('|', '_').replace(' ', '_')}"
+    }
+
+    private fun adaptiveScopedKeyId(itemId: String, keyData: KeyData): String {
+        val item = itemId.ifBlank {
+            keyData.keyId ?: "${keyData.row}_${keyData.column}_${keyData.label}"
+        }
+        return "$currentLayoutFingerprint:${item.replace('|', '_').replace(' ', '_')}"
+    }
+
+    private fun layoutFingerprint(layout: KeyboardLayout): String {
+        val canonical = buildString {
+            append(layout.columnUnitCount).append('x').append(layout.rowUnitCount).append(';')
+            for (item in layout.items) {
+                append(item.id).append('@')
+                    .append(item.placement.rowUnits).append(',')
+                    .append(item.placement.columnUnits).append(',')
+                    .append(item.placement.rowSpanUnits).append(',')
+                    .append(item.placement.columnSpanUnits).append(':')
+                if (item is KeyItem) {
+                    append(item.keyData.keyId).append('/').append(item.keyData.label)
+                        .append('/').append(item.keyData.keyType).append('/')
+                        .append(item.keyData.action)
+                }
+                append(';')
+            }
+            append(layout.flickKeyMaps.toSortedMap()).append(';')
+            append(layout.twoStepFlickKeyMaps.toSortedMap())
+        }
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(canonical.toByteArray(Charsets.UTF_8))
+        return digest.take(8).joinToString("") { "%02x".format(it) }
+    }
+
     private val keyInfos = mutableListOf<KeyInfo>()
     private val dynamicKeyMap = mutableMapOf<String, KeyInfo>()
     private val canonicalGuideLabels =
         IdentityHashMap<AutoSizeButton, AutoSizeButton.FlickGuideLabels>()
     private var currentLayout: KeyboardLayout? = null
+    private var currentLayoutFingerprint: String = "layout"
     private var keyHitTestMode = KeyHitTestMode.KEY_BOUNDS
     val activeKeyHitTestMode: KeyHitTestMode
         get() = keyHitTestMode
@@ -230,7 +275,8 @@ class FlickKeyboardView @JvmOverloads constructor(
         var view: View,
         var keyData: KeyData,
         var controller: Any? = null,
-        val index: Int
+        val index: Int,
+        val itemId: String = "",
     )
 
     private var themeMode: String = "default"
@@ -641,6 +687,7 @@ class FlickKeyboardView @JvmOverloads constructor(
         dynamicKeyMap.clear()
         canonicalGuideLabels.clear()
         currentLayout = layout
+        currentLayoutFingerprint = layoutFingerprint(layout)
 
         columnCount = if (layout.items.isNotEmpty()) layout.columnUnitCount else layout.columnCount
         rowCount = if (layout.items.isNotEmpty()) layout.rowUnitCount else layout.rowCount
@@ -679,10 +726,10 @@ class FlickKeyboardView @JvmOverloads constructor(
         val index = childCount
         val keyView = createKeyView(keyData)
         keyView.layoutParams = createLayoutParams(item.placement, keyData)
-        val controller = attachKeyBehavior(keyView, keyData)
+        val controller = attachKeyBehavior(keyView, keyData, item.id)
         applyVisibleKeyFilter(keyView, keyData)
 
-        val info = KeyInfo(keyView, keyData, controller, index)
+        val info = KeyInfo(keyView, keyData, controller, index, item.id)
         keyInfos += info
         keyData.keyId?.let { id ->
             dynamicKeyMap[id] = info
@@ -750,7 +797,7 @@ class FlickKeyboardView @JvmOverloads constructor(
             updateKeyVisuals(newView, newKeyData)
         }
 
-        val newController = attachKeyBehavior(newView, newKeyData)
+        val newController = attachKeyBehavior(newView, newKeyData, info.itemId)
 
         info.view = newView
         info.keyData = newKeyData
@@ -1397,7 +1444,11 @@ class FlickKeyboardView @JvmOverloads constructor(
     }
 
     @SuppressLint("ClickableViewAccessibility")
-    private fun attachKeyBehavior(keyView: View, keyData: KeyData): Any? {
+    private fun attachKeyBehavior(
+        keyView: View,
+        keyData: KeyData,
+        itemId: String = "",
+    ): Any? {
         val layout = currentLayout ?: return null
 
         when (keyData.keyType.toSupportedKeyType()) {
@@ -1522,6 +1573,11 @@ class FlickKeyboardView @JvmOverloads constructor(
                         }
                     }
 
+                    controller.setAdaptiveIdentity(
+                        adaptiveScopedKeyId(itemId, keyData),
+                        adaptiveKeyId(keyData),
+                        keyData.keyType.toSupportedKeyType().name,
+                    )
                     crossFlickControllers.add(controller)
                     return controller
                 }
@@ -1682,6 +1738,11 @@ class FlickKeyboardView @JvmOverloads constructor(
                         attachText(keyView, stringMap)
                     }
 
+                    controller.setAdaptiveIdentity(
+                        adaptiveScopedKeyId(itemId, keyData),
+                        adaptiveKeyId(keyData),
+                        keyData.keyType.toSupportedKeyType().name,
+                    )
                     crossFlickControllers.add(controller)
                     return controller
                 }
@@ -1852,6 +1913,11 @@ class FlickKeyboardView @JvmOverloads constructor(
                         }
                     }
 
+                    controller.setAdaptiveIdentity(
+                        adaptiveScopedKeyId(itemId, keyData),
+                        adaptiveKeyId(keyData),
+                        keyData.keyType.toSupportedKeyType().name,
+                    )
                     tfbiControllers.add(controller)
                     return controller
                 }
@@ -1996,6 +2062,113 @@ class FlickKeyboardView @JvmOverloads constructor(
         }
     }
 
+
+    /**
+     * セットアップ用に、本当のキーボード（ユーザーの配置・割り当て）から
+     * 対象キーを取り出す。座標はこの View 内のピクセル矩形と、
+     * キーボード全体に対する正規化位置の両方を持つ。
+     */
+    fun calibrationTargets(): List<KeyShapeCalibration.CalibrationTarget> {
+        val layout = currentLayout ?: return emptyList()
+        if (width <= 0 || height <= 0) return emptyList()
+        return keyInfos.mapNotNull { info ->
+            val view = info.view
+            if (view.visibility != View.VISIBLE || !view.isEnabled ||
+                view.width <= 0 || view.height <= 0
+            ) return@mapNotNull null
+            val keyData = info.keyData
+            val flickMap = keyData.keyId?.let { layout.flickKeyMaps[it] }?.firstOrNull()
+                ?: layout.flickKeyMaps[keyData.label]?.firstOrNull()
+            fun flickOutput(direction: FlickDirection): String =
+                when (val action = flickMap?.get(direction)) {
+                    is FlickAction.Input -> action.char
+                    is FlickAction.Action -> when (val a = action.action) {
+                        is KeyAction.Text -> a.text
+                        is KeyAction.InputText -> a.text
+                        else -> ""
+                    }
+                    null -> ""
+                }
+            val twoStepMap = keyData.keyId?.let { layout.twoStepFlickKeyMaps[it] }
+                ?: layout.twoStepFlickKeyMaps[keyData.label]
+            fun tfbiCardinal(direction: TfbiFlickDirection): AdaptiveKeyShape.Cardinal? =
+                when (direction) {
+                    TfbiFlickDirection.UP -> AdaptiveKeyShape.Cardinal.TOP
+                    TfbiFlickDirection.DOWN -> AdaptiveKeyShape.Cardinal.BOTTOM
+                    TfbiFlickDirection.LEFT -> AdaptiveKeyShape.Cardinal.LEFT
+                    TfbiFlickDirection.RIGHT -> AdaptiveKeyShape.Cardinal.RIGHT
+                    TfbiFlickDirection.UP_RIGHT -> AdaptiveKeyShape.Cardinal.TOP_RIGHT
+                    TfbiFlickDirection.DOWN_RIGHT -> AdaptiveKeyShape.Cardinal.BOTTOM_RIGHT
+                    TfbiFlickDirection.DOWN_LEFT -> AdaptiveKeyShape.Cardinal.BOTTOM_LEFT
+                    TfbiFlickDirection.UP_LEFT -> AdaptiveKeyShape.Cardinal.TOP_LEFT
+                    TfbiFlickDirection.TAP -> null
+                }
+            val tapOutput = flickOutput(FlickDirection.TAP).ifBlank {
+                twoStepMap?.get(TfbiFlickDirection.TAP)?.get(TfbiFlickDirection.TAP).orEmpty()
+            }.ifBlank {
+                when (val action = keyData.action) {
+                    is KeyAction.Text -> action.text
+                    is KeyAction.InputText -> action.text
+                    else -> ""
+                }
+            }
+            val firstOutputs = mutableMapOf<AdaptiveKeyShape.Cardinal, String>()
+            // 十字／花びらフリックは主軸4方向で判定される。
+            val cardinalMap = mapOf(
+                AdaptiveKeyShape.Cardinal.LEFT to FlickDirection.UP_LEFT_FAR,
+                AdaptiveKeyShape.Cardinal.TOP to FlickDirection.UP,
+                AdaptiveKeyShape.Cardinal.RIGHT to FlickDirection.UP_RIGHT_FAR,
+                AdaptiveKeyShape.Cardinal.BOTTOM to FlickDirection.DOWN,
+            )
+            for ((cardinal, direction) in cardinalMap) {
+                val output = flickOutput(direction)
+                if (output.isNotBlank()) firstOutputs[cardinal] = output
+            }
+            // 2段階キーは1段目だけでも入力できる（2段目=同方向／タップの出力）。
+            if (twoStepMap != null) {
+                for ((first, secondMap) in twoStepMap) {
+                    val cardinal = tfbiCardinal(first) ?: continue
+                    val output = secondMap[first]
+                        ?: secondMap[TfbiFlickDirection.TAP]
+                        ?: ""
+                    if (output.isNotBlank()) firstOutputs.putIfAbsent(cardinal, output)
+                }
+            }
+            val twoStepOutputs = mutableMapOf<
+                Pair<AdaptiveKeyShape.Cardinal, AdaptiveKeyShape.Cardinal>, String,
+                >()
+            if (twoStepMap != null) {
+                for ((first, secondMap) in twoStepMap) {
+                    val firstCardinal = tfbiCardinal(first) ?: continue
+                    for ((second, output) in secondMap) {
+                        val secondCardinal = tfbiCardinal(second) ?: continue
+                        if (output.isNotBlank()) {
+                            twoStepOutputs[firstCardinal to secondCardinal] = output
+                        }
+                    }
+                }
+            }
+            val target = KeyShapeCalibration.CalibrationTarget(
+                keyId = adaptiveScopedKeyId(info),
+                label = keyData.label.ifBlank { tapOutput },
+                tapOutput = tapOutput,
+                firstOutputs = firstOutputs,
+                twoStepOutputs = twoStepOutputs,
+                normalizedCenterX = (view.left + view.width / 2.0) / width,
+                normalizedCenterY = (view.top + view.height / 2.0) / height,
+                normalizedWidth = view.width.toDouble() / width,
+                normalizedHeight = view.height.toDouble() / height,
+                keyTypeName = keyData.keyType.toSupportedKeyType().name,
+                legacyKeyId = adaptiveKeyId(keyData),
+                leftPx = view.left,
+                topPx = view.top,
+                widthPx = view.width,
+                heightPx = view.height,
+            )
+            target.takeIf { it.hasOutput }
+        }
+    }
+
     /**
      * A gesture must not depend on the IME window-local origin after ACTION_DOWN.
      *
@@ -2040,8 +2213,15 @@ class FlickKeyboardView @JvmOverloads constructor(
         val h = (view.height * start.target.displayScaleY).coerceAtLeast(1f)
         val centerX = start.target.displayOriginX + w / 2f
         val centerY = start.target.displayOriginY + h / 2f
-        val keyData = keyInfos.firstOrNull { it.view == view }?.keyData
-        val keyId = keyData?.let { adaptiveKeyId(it) }
+        val info = keyInfos.firstOrNull { it.view == view }
+        val keyData = info?.keyData
+        val keyId = info?.let { adaptiveScopedKeyId(it) }
+        val legacyKeyId = keyData?.let { adaptiveKeyId(it) }
+        val normalizedCenterX =
+            if (width > 0) (view.left + view.width / 2.0) / width else 0.5
+        val normalizedCenterY =
+            if (height > 0) (view.top + view.height / 2.0) / height else 0.5
+        val keyTypeName = keyData?.keyType?.toSupportedKeyType()?.name
         KeystrokeEvidenceRecorder.record(
             keyId = keyId,
             dxNorm = (start.x - centerX) / w,
@@ -2056,6 +2236,8 @@ class FlickKeyboardView @JvmOverloads constructor(
             dy = ((displayY - start.y) / h).toDouble(),
             threshold = 0.25,
             keyId = keyId,
+            keyTypeName = keyTypeName,
+            legacyKeyId = legacyKeyId,
         )
         AdaptiveKeyShape.learnFromGesture(
             keyId = keyId,
@@ -2063,6 +2245,9 @@ class FlickKeyboardView @JvmOverloads constructor(
             dyNorm = ((start.y - centerY) / h).toDouble(),
             flickDxNorm = ((displayX - start.x) / w).toDouble(),
             flickDyNorm = ((displayY - start.y) / h).toDouble(),
+            normalizedCenterX = normalizedCenterX,
+            normalizedCenterY = normalizedCenterY,
+            keyTypeName = keyTypeName,
         )
         // 修正検出: かな打鍵→すぐ削除→隣キー/別方向で打ち直し、を強い教師にする。
         // 候補の選び直しや確定後の打ち直しはここに現れない（変換学習の仕事）。
@@ -2072,7 +2257,12 @@ class FlickKeyboardView @JvmOverloads constructor(
             val teacher = keyCorrectionDetector.onGesture(
                 KeyCorrectionDetector.Gesture(
                     keyId = keyId,
-                    isKanaKey = keyId in ADAPTIVE_KANA_LABELS || keyId == "小" || keyId == "、",
+                    // 配置・割り当て自由なので、文字を出すキー全般を修正検出の対象にする。
+                    isKanaKey = keyData != null && !keyData.isSpecialKey && (
+                        keyData.label.isNotBlank() ||
+                            keyData.action is KeyAction.Text ||
+                            keyData.action is KeyAction.InputText
+                        ),
                     isDeleteKey = keyData?.keyId == "delete_key" ||
                         keyData?.label == "Del" ||
                         keyData?.action == KeyAction.Delete,
@@ -2084,6 +2274,9 @@ class FlickKeyboardView @JvmOverloads constructor(
                     flickDy = ((displayY - start.y) / h).toDouble(),
                     durationMs = durationMs,
                     upTimeMs = android.os.SystemClock.uptimeMillis(),
+                    normalizedCenterX = normalizedCenterX,
+                    normalizedCenterY = normalizedCenterY,
+                    keyTypeName = keyTypeName,
                 )
             )
             if (teacher != null) AdaptiveKeyShape.learnFromCorrection(teacher)
@@ -2109,7 +2302,7 @@ class FlickKeyboardView @JvmOverloads constructor(
         cancelInputControllers()
         controllerRebindPending = false
         keyInfos.forEach { info ->
-            info.controller = attachKeyBehavior(info.view, info.keyData)
+            info.controller = attachKeyBehavior(info.view, info.keyData, info.itemId)
         }
     }
 
@@ -2174,7 +2367,7 @@ class FlickKeyboardView @JvmOverloads constructor(
         val targets = HashMap<String, MotionTarget>()
         for (info in keyInfos) {
             val key = info.view
-            val keyId = adaptiveKeyId(info.keyData) ?: continue
+            val keyId = adaptiveScopedKeyId(info)
             if (key.visibility != View.VISIBLE || !key.isEnabled || key.width <= 0) continue
             key.getLocationOnScreen(location)
             val (sx, sy) = key.displayScale()
@@ -2184,6 +2377,16 @@ class FlickKeyboardView @JvmOverloads constructor(
                 centerY = location[1] + key.height * sy / 2.0,
                 width = key.width * sx.toDouble(),
                 height = key.height * sy.toDouble(),
+                normalizedCenterX = if (width > 0) {
+                    (key.left + key.width / 2.0) / width
+                } else 0.5,
+                normalizedCenterY = if (height > 0) {
+                    (key.top + key.height / 2.0) / height
+                } else 0.5,
+                normalizedWidth = if (width > 0) key.width.toDouble() / width else 0.2,
+                normalizedHeight = if (height > 0) key.height.toDouble() / height else 0.2,
+                keyTypeName = info.keyData.keyType.toSupportedKeyType().name,
+                legacyKeyId = adaptiveKeyId(info.keyData),
             )
             targets[keyId] = MotionTarget(
                 key, location[0].toFloat(), location[1].toFloat(),
@@ -2195,7 +2398,7 @@ class FlickKeyboardView @JvmOverloads constructor(
             displayX.toDouble(), displayY.toDouble(), candidates,
         )
         val baseKeyId = base?.let { t ->
-            keyInfos.firstOrNull { it.view == t.view }?.keyData?.let { adaptiveKeyId(it) }
+            keyInfos.firstOrNull { it.view == t.view }?.let { adaptiveScopedKeyId(it) }
         }
         AdaptiveKeyShape.recordShadow(baseKeyId, decision)
         if (AdaptiveKeyShape.mode != AdaptiveKeyShape.Mode.STEALTH) return base

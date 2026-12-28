@@ -140,6 +140,15 @@ class CrossFlickInputController(
     private var isLongPressTriggered = false
 
     private var popupColorTheme: FlickPopupColorTheme? = null
+    private var adaptiveKeyId: String? = null
+    private var adaptiveLegacyKeyId: String? = null
+    private var adaptiveKeyTypeName: String? = null
+
+    fun setAdaptiveIdentity(keyId: String?, legacyKeyId: String?, keyTypeName: String?) {
+        adaptiveKeyId = keyId
+        adaptiveLegacyKeyId = legacyKeyId
+        adaptiveKeyTypeName = keyTypeName
+    }
     private var inputTextTransform: (String) -> String = { it }
     private var directionalPopupStyle = PopupViewStyle(100, 28f)
     private var crossPopupStyle = PopupViewStyle(100, 18f)
@@ -445,6 +454,9 @@ class CrossFlickInputController(
             return when (
                 AdaptiveKeyShape.classifyCardinal(
                     dx.toDouble(), dy.toDouble(), currentFlickThreshold().toDouble(),
+                    keyId = adaptiveKeyId,
+                    keyTypeName = adaptiveKeyTypeName,
+                    legacyKeyId = adaptiveLegacyKeyId,
                 )
             ) {
                 AdaptiveKeyShape.Cardinal.TAP -> FlickDirection.TAP
@@ -452,6 +464,10 @@ class CrossFlickInputController(
                 AdaptiveKeyShape.Cardinal.TOP -> FlickDirection.UP
                 AdaptiveKeyShape.Cardinal.RIGHT -> FlickDirection.UP_RIGHT_FAR
                 AdaptiveKeyShape.Cardinal.BOTTOM -> FlickDirection.DOWN
+                AdaptiveKeyShape.Cardinal.TOP_LEFT -> FlickDirection.UP_LEFT
+                AdaptiveKeyShape.Cardinal.TOP_RIGHT -> FlickDirection.UP_RIGHT
+                AdaptiveKeyShape.Cardinal.BOTTOM_LEFT -> FlickDirection.DOWN
+                AdaptiveKeyShape.Cardinal.BOTTOM_RIGHT -> FlickDirection.DOWN
             }
         }
         return when (

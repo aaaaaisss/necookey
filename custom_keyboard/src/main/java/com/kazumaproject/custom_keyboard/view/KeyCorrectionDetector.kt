@@ -46,6 +46,9 @@ class KeyCorrectionDetector {
         val flickDy: Double,
         val durationMs: Long,
         val upTimeMs: Long,
+        val normalizedCenterX: Double = 0.5,
+        val normalizedCenterY: Double = 0.5,
+        val keyTypeName: String? = null,
     ) {
         val direction: AdaptiveKeyShape.Cardinal
             get() = AdaptiveKeyShape.fixedCardinal(flickDx, flickDy, FLICK_THRESHOLD)
@@ -60,6 +63,9 @@ class KeyCorrectionDetector {
         val flickDyNorm: Double,
         val intendedDirection: AdaptiveKeyShape.Cardinal,
         val sameKeyDirectionFix: Boolean,
+        val normalizedCenterX: Double = 0.5,
+        val normalizedCenterY: Double = 0.5,
+        val keyTypeName: String? = null,
     )
 
     private var lastKana: Gesture? = null
@@ -142,6 +148,9 @@ class KeyCorrectionDetector {
             flickDyNorm = original.flickDy,
             intendedDirection = retype.direction,
             sameKeyDirectionFix = sameKey,
+            normalizedCenterX = retype.normalizedCenterX,
+            normalizedCenterY = retype.normalizedCenterY,
+            keyTypeName = retype.keyTypeName,
         )
     }
 
@@ -161,13 +170,8 @@ class KeyCorrectionDetector {
             return dist in FLICK_THRESHOLD * 0.6..FLICK_THRESHOLD * 1.8
         }
         val angle = Math.toDegrees(atan2(original.flickDy, original.flickDx))
-        val intendedAngle = when (intended) {
-            AdaptiveKeyShape.Cardinal.RIGHT -> 0.0
-            AdaptiveKeyShape.Cardinal.BOTTOM -> 90.0
-            AdaptiveKeyShape.Cardinal.LEFT -> 180.0
-            AdaptiveKeyShape.Cardinal.TOP -> -90.0
-            AdaptiveKeyShape.Cardinal.TAP -> return false
-        }
+        if (intended == AdaptiveKeyShape.Cardinal.TAP) return false
+        val intendedAngle = AdaptiveKeyShape.baseAngleDeg(intended)
         var diff = abs(angle - intendedAngle)
         if (diff > 180) diff = 360 - diff
         // 本来方向から45°（境界）前後にあるフリックだけ。

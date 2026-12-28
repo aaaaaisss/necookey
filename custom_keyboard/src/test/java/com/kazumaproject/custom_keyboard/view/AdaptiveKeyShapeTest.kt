@@ -43,7 +43,7 @@ class AdaptiveKeyShapeTest {
         }
         val result = AdaptiveKeyShape.calibrate(samples)
         assertTrue(result.accepted)
-        assertTrue(AdaptiveKeyShape.shapeOf("あ").centerDx > 0.1)
+        assertTrue(AdaptiveKeyShape.effectiveShape(twoKeys()[0]).centerDx > 0.1)
         val d = AdaptiveKeyShape.decide(108.0, 50.0, twoKeys())
         assertEquals("あ", d.winnerKeyId)
     }
@@ -103,13 +103,13 @@ class AdaptiveKeyShapeTest {
         val text = AdaptiveKeyShape.serialize()
         AdaptiveKeyShape.reset()
         AdaptiveKeyShape.deserialize(text)
-        assertTrue(AdaptiveKeyShape.shapeOf("あ").centerDx > 0.05)
+        assertTrue(AdaptiveKeyShape.effectiveShape(twoKeys()[0]).centerDx > 0.05)
     }
 
     @Test
     fun calibrationSessionPrompts() {
         val session = KeyShapeCalibration()
-        assertTrue(session.total >= 24)
+        assertTrue(session.total >= 12)
         while (!session.isFinished) {
             assertTrue(session.record(0.1, 0.0, 0.5, 0.0))
         }
@@ -164,4 +164,40 @@ class AdaptiveKeyShapeTest {
             AdaptiveKeyShape.classifyCardinal(0.71, 0.71, 0.25, keyId = "あ"),
         )
     }
+
+    @Test
+    fun regionalModelInterpolatesToUnseenKeysAndSurvivesLayoutChange() {
+        // 左側では左寄り、右側では右寄りに打つ人（位置依存の癖）
+        val samples = mutableListOf<AdaptiveKeyShape.CalibrationSample>()
+        for (x in listOf(0.1, 0.3, 0.7, 0.9)) {
+            repeat(6) {
+                samples += AdaptiveKeyShape.CalibrationSample(
+                    keyId = "layout1:item$x",
+                    dxNorm = (x - 0.5) * 0.5,
+                    dyNorm = 0.0,
+                    normalizedCenterX = x,
+                    normalizedCenterY = 0.5,
+                    normalizedWidth = 0.2,
+                    normalizedHeight = 0.25,
+                )
+            }
+        }
+        assertTrue(AdaptiveKeyShape.calibrate(samples).accepted)
+        // セットアップで押していないキー（別レイアウトの新ID）にも位置で効く
+        val unseenRight = AdaptiveKeyShape.KeyCandidate(
+            "layout2:new", 900.0, 50.0, 100.0, 100.0,
+            normalizedCenterX = 0.9, normalizedCenterY = 0.5,
+        )
+        val unseenLeft = AdaptiveKeyShape.KeyCandidate(
+            "layout2:other", 100.0, 50.0, 100.0, 100.0,
+            normalizedCenterX = 0.1, normalizedCenterY = 0.5,
+        )
+        assertTrue(AdaptiveKeyShape.effectiveShape(unseenRight).centerDx > 0.05)
+        assertTrue(AdaptiveKeyShape.effectiveShape(unseenLeft).centerDx < -0.05)
+        // 保存・復元でも領域モデルが保たれる
+        val text = AdaptiveKeyShape.serialize()
+        AdaptiveKeyShape.reset()
+        AdaptiveKeyShape.deserialize(text)
+        assertTrue(AdaptiveKeyShape.effectiveShape(unseenRight).centerDx > 0.05)
+}
 }

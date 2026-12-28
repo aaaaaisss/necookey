@@ -41,7 +41,7 @@ object AdaptiveKeyShape {
     @JvmStatic
     var onlineLearning: Boolean = false
 
-    enum class Cardinal { TAP, LEFT, TOP, RIGHT, BOTTOM }
+    enum class Cardinal { TAP, LEFT, TOP, RIGHT, BOTTOM, TOP_LEFT, TOP_RIGHT, BOTTOM_LEFT, BOTTOM_RIGHT }
 
     /**
      * フリックの段階。necookey の各キーには2段階フリックがあり、
@@ -65,6 +65,14 @@ object AdaptiveKeyShape {
         val centerY: Double,
         val width: Double,
         val height: Double,
+        /** キーボード全体に対する中心位置（0..1）。配置が変わっても使える領域モデルの入力。 */
+        val normalizedCenterX: Double = 0.5,
+        val normalizedCenterY: Double = 0.5,
+        val normalizedWidth: Double = 0.2,
+        val normalizedHeight: Double = 0.2,
+        val keyTypeName: String = "NORMAL",
+        /** 旧プロファイル（かなラベル等）のキーID。移行期間だけ残差のフォールバックに使う。 */
+        val legacyKeyId: String? = null,
     )
 
     data class Decision(
@@ -79,7 +87,30 @@ object AdaptiveKeyShape {
     // フリック方向ベクトルの角度オフセット（度）。全体 + キー別。
     private val dirOffsetDeg = HashMap<Cardinal, Double>()
     private val keyDirOffsetDeg = HashMap<String, Double>() // "keyId|STAGE|CARDINAL"（旧形式 "keyId|CARDINAL" は FIRST として読む）
+    // 配置自由を前提にした方向学習: 全体（段階別）→キー種別→個別キーの順に足す。
+    private val stageDirOffsetDeg = HashMap<String, Double>() // "STAGE|CARDINAL"
+    private val typeDirOffsetDeg = HashMap<String, Double>() // "TYPE|STAGE|CARDINAL"
     private var globalTiltDeg = 0.0
+
+    /**
+     * キーボード上の位置から中心ずれを予測する領域モデル。
+     * セットアップで全キーを打たせなくても、代表キーから未提示キーへ補間できる。
+     * レイアウト変更後も「画面のどこにあるキーか」で効くため、個別キー残差より長持ちする。
+     * centerDx = dx[0] + dx[1]*(x-0.5) + dx[2]*(y-0.5)（dy も同様）。
+     */
+    data class RegionalModel(
+        val dx: DoubleArray = DoubleArray(3),
+        val dy: DoubleArray = DoubleArray(3),
+        val sizeWeight: Double = 1.0,
+        val samples: Int = 0,
+    ) {
+        fun predictDx(x: Double, y: Double): Double =
+            (dx[0] + dx[1] * (x - 0.5) + dx[2] * (y - 0.5)).coerceIn(-0.35, 0.35)
+        fun predictDy(x: Double, y: Double): Double =
+            (dy[0] + dy[1] * (x - 0.5) + dy[2] * (y - 0.5)).coerceIn(-0.35, 0.35)
+    }
+
+    private var regionalModel = RegionalModel()
 
     // シャドー集計（反実仮想のみ、文字列なし）
     private var shadowGestures = 0
@@ -94,6 +125,7 @@ object AdaptiveKeyShape {
 
     fun reset() = synchronized(lock) {
         shapes.clear(); pendingShapes.clear(); dirOffsetDeg.clear(); keyDirOffsetDeg.clear()
+        stageDirOffsetDeg.clear(); typeDirOffsetDeg.clear(); regionalModel = RegionalModel()
         globalTiltDeg = 0.0
         shadowGestures = 0; shadowWouldChangeKey = 0; shadowWouldChangeDir = 0
         shadowMarginSum = 0.0; learnedGestures = 0; correctionGestures = 0; calibrations = 0
@@ -104,6 +136,36 @@ object AdaptiveKeyShape {
         shapes[keyId]?.copy() ?: KeyShape()
     }
 
+    fun regionalModel(): RegionalModel = synchronized(lock) {
+        RegionalModel(
+            regionalModel.dx.copyOf(), regionalModel.dy.copyOf(),
+            regionalModel.sizeWeight, regionalModel.samples,
+        )
+    }
+
+    /**
+     * 実効形状 = 領域モデルの予測 + 個別キー残差。
+     * 残差が無いキーは領域モデルだけで判定でき、配置変更にも追随する。
+     */
+    fun effectiveShape(candidate: KeyCandidate): KeyShape = synchronized(lock) {
+        val residual = shapes[candidate.keyId]
+            ?: candidate.legacyKeyId?.let { shapes[it] }
+        val baseDx = regionalModel.predictDx(
+            candidate.normalizedCenterX, candidate.normalizedCenterY,
+        )
+        val baseDy = regionalModel.predictDy(
+            candidate.normalizedCenterX, candidate.normalizedCenterY,
+        )
+        KeyShape(
+            centerDx = (baseDx + (residual?.centerDx ?: 0.0)).coerceIn(-0.4, 0.4),
+            centerDy = (baseDy + (residual?.centerDy ?: 0.0)).coerceIn(-0.4, 0.4),
+            sizeWeight = ((residual?.sizeWeight ?: regionalModel.sizeWeight))
+                .coerceIn(0.65, 1.45),
+            tiltDeg = residual?.tiltDeg ?: 0.0,
+            samples = residual?.samples ?: regionalModel.samples,
+        )
+    }
+
     /**
      * カプセル Voronoi 判定。タッチ点 (x,y) に対し、各キーの
      * 「傾いた線分（中心±軸方向半長）への距離 / sizeWeight」をスコアとし最小を勝者にする。
@@ -112,7 +174,7 @@ object AdaptiveKeyShape {
     fun decide(x: Double, y: Double, candidates: List<KeyCandidate>): Decision {
         if (candidates.isEmpty()) return Decision(null, null, 0.0)
         val scored = candidates.map { c ->
-            val s = synchronized(lock) { shapes[c.keyId]?.copy() } ?: KeyShape()
+            val s = effectiveShape(c)
             val cx = c.centerX + s.centerDx * c.width
             val cy = c.centerY + s.centerDy * c.height
             val tilt = Math.toRadians(s.tiltDeg + synchronized(lock) { globalTiltDeg })
@@ -157,45 +219,78 @@ object AdaptiveKeyShape {
     fun classifyCardinal(
         dx: Double, dy: Double, threshold: Double, keyId: String? = null,
         stage: FlickStage = FlickStage.FIRST,
+        candidates: Set<Cardinal> = CARDINAL_DIRECTIONS,
+        keyTypeName: String? = null,
+        legacyKeyId: String? = null,
     ): Cardinal {
         if (hypot(dx, dy) < threshold) return Cardinal.TAP
+        val dirs = candidates.filter { it != Cardinal.TAP }.ifEmpty { CARDINAL_DIRECTIONS }
         val angle = Math.toDegrees(atan2(dy, dx)) // 右0、下90、左180、上-90
-        val base = mapOf(
-            Cardinal.RIGHT to 0.0, Cardinal.BOTTOM to 90.0,
-            Cardinal.LEFT to 180.0, Cardinal.TOP to -90.0,
-        )
-        return base.entries.maxByOrNull { (dir, deg) ->
+        return dirs.maxByOrNull { dir ->
             val offset = synchronized(lock) {
-                // 2段目の学習がまだ無いキーは1段目の癖を引き継ぐ（角度の癖は概ね共通）。
-                val keyOffset = keyId?.let {
-                    keyDirOffsetDeg["$it|${stage.name}|${dir.name}"]
+                fun keyOffset(id: String?, st: FlickStage): Double? = id?.let {
+                    keyDirOffsetDeg["$it|${st.name}|${dir.name}"]
+                }
+                // 個別キー（無ければ旧ID、2段目未学習なら1段目）＋種別＋段階全体。
+                val individual = keyOffset(keyId, stage)
+                    ?: keyOffset(legacyKeyId, stage)
+                    ?: if (stage == FlickStage.SECOND) {
+                        keyOffset(keyId, FlickStage.FIRST)
+                            ?: keyOffset(legacyKeyId, FlickStage.FIRST)
+                    } else null
+                val typeOffset = keyTypeName?.let {
+                    typeDirOffsetDeg["$it|${stage.name}|${dir.name}"]
                         ?: if (stage == FlickStage.SECOND) {
-                            keyDirOffsetDeg["$it|${FlickStage.FIRST.name}|${dir.name}"]
-                        } else {
-                            null
-                        }
+                            typeDirOffsetDeg["$it|${FlickStage.FIRST.name}|${dir.name}"]
+                        } else null
                 } ?: 0.0
-                keyOffset + (dirOffsetDeg[dir] ?: 0.0)
-            }
-            cos(Math.toRadians(angle - (deg + offset)))
-        }?.key ?: Cardinal.TAP
+                val stageOffset = stageDirOffsetDeg["${stage.name}|${dir.name}"]
+                    ?: if (stage == FlickStage.SECOND) {
+                        stageDirOffsetDeg["${FlickStage.FIRST.name}|${dir.name}"]
+                    } else null
+                (individual ?: 0.0) + typeOffset + (stageOffset ?: 0.0) +
+                    (dirOffsetDeg[dir] ?: 0.0)
+            }.coerceIn(-45.0, 45.0)
+            cos(Math.toRadians(angle - (baseAngleDeg(dir) + offset)))
+        } ?: Cardinal.TAP
     }
 
-    /** 固定主軸判定（シャドー比較用）。 */
-    fun fixedCardinal(dx: Double, dy: Double, threshold: Double): Cardinal {
+    /** 本番の方向中心角。2段階フリックの斜めは ±35°/±125° が中心（Tfbi と同じ）。 */
+    fun baseAngleDeg(dir: Cardinal): Double = when (dir) {
+        Cardinal.RIGHT -> 0.0; Cardinal.BOTTOM_RIGHT -> 35.0; Cardinal.BOTTOM -> 90.0
+        Cardinal.BOTTOM_LEFT -> 125.0; Cardinal.LEFT -> 180.0
+        Cardinal.TOP_LEFT -> -125.0; Cardinal.TOP -> -90.0
+        Cardinal.TOP_RIGHT -> -35.0; Cardinal.TAP -> 0.0
+    }
+
+    val CARDINAL_DIRECTIONS: Set<Cardinal> = setOf(
+        Cardinal.LEFT, Cardinal.TOP, Cardinal.RIGHT, Cardinal.BOTTOM,
+    )
+    val ALL_DIRECTIONS: Set<Cardinal> = Cardinal.entries.filter { it != Cardinal.TAP }.toSet()
+
+    /** 固定判定（シャドー比較・セットアップの合否用）。候補方向の中で最も近い中心を選ぶ。 */
+    fun fixedCardinal(
+        dx: Double, dy: Double, threshold: Double,
+        candidates: Set<Cardinal> = CARDINAL_DIRECTIONS,
+    ): Cardinal {
         if (hypot(dx, dy) < threshold) return Cardinal.TAP
-        return if (kotlin.math.abs(dx) > kotlin.math.abs(dy)) {
-            if (dx > 0) Cardinal.RIGHT else Cardinal.LEFT
-        } else {
-            if (dy > 0) Cardinal.BOTTOM else Cardinal.TOP
-        }
+        val angle = Math.toDegrees(atan2(dy, dx))
+        return candidates.filter { it != Cardinal.TAP }
+            .maxByOrNull { cos(Math.toRadians(angle - baseAngleDeg(it))) }
+            ?: Cardinal.TAP
     }
 
-    fun recordShadowDirection(dx: Double, dy: Double, threshold: Double, keyId: String?) {
+    fun recordShadowDirection(
+        dx: Double, dy: Double, threshold: Double, keyId: String?,
+        keyTypeName: String? = null, legacyKeyId: String? = null,
+    ) {
         if (mode == Mode.OFF) return
         val fixed = fixedCardinal(dx, dy, threshold)
         if (fixed == Cardinal.TAP) return
-        val adapted = classifyCardinal(dx, dy, threshold, keyId)
+        val adapted = classifyCardinal(
+            dx, dy, threshold, keyId,
+            keyTypeName = keyTypeName, legacyKeyId = legacyKeyId,
+        )
         synchronized(lock) { if (adapted != fixed) shadowWouldChangeDir++ }
     }
 
@@ -214,6 +309,13 @@ object AdaptiveKeyShape {
         /** 2段目の移動量（1段目確定点＝中間点基準・キー寸法で正規化）。 */
         val secondFlickDxNorm: Double = 0.0,
         val secondFlickDyNorm: Double = 0.0,
+        /** 実キーボード上の位置・大きさ・種別。配置自由でも補間できる領域モデルの入力。 */
+        val normalizedCenterX: Double = 0.5,
+        val normalizedCenterY: Double = 0.5,
+        val normalizedWidth: Double = 0.2,
+        val normalizedHeight: Double = 0.2,
+        val keyTypeName: String = "NORMAL",
+        val legacyKeyId: String? = null,
     )
 
     data class CalibrationResult(
@@ -230,63 +332,120 @@ object AdaptiveKeyShape {
      * 試行が少なすぎる／オフセットが異常に大きい場合は採用しない。
      */
     fun calibrate(samples: List<CalibrationSample>): CalibrationResult {
-        if (samples.size < 12) {
+        val valid = samples.filter { hypot(it.dxNorm, it.dyNorm) <= 0.6 }
+        if (valid.size < 12) {
             return CalibrationResult(false, 0, 0.0, "samples<12")
         }
-        val byKey = samples.groupBy { it.keyId }
-        var offsetSum = 0.0
+        val byKey = valid.groupBy { it.keyId }
+        val meanOffset = valid.map { hypot(it.dxNorm, it.dyNorm) }.average()
         synchronized(lock) {
+            // 1) 領域モデル: 代表キーから位置依存のずれを学ぶ（未提示キー・配置変更へ補間）。
+            regionalModel = fitRegionalModelLocked(valid)
+            // 2) 個別残差: 領域モデルで説明できない分だけを、強く縮小してキー別に残す。
             for ((keyId, list) in byKey) {
+                val residualDx = list.map {
+                    it.dxNorm - regionalModel.predictDx(it.normalizedCenterX, it.normalizedCenterY)
+                }.average()
+                val residualDy = list.map {
+                    it.dyNorm - regionalModel.predictDy(it.normalizedCenterX, it.normalizedCenterY)
+                }.average()
+                val shrink = list.size / (list.size + 6.0)
+                val shape = pendingShapes.getOrPut(keyId) {
+                    shapes[keyId]?.copy() ?: KeyShape()
+                }
+                shape.centerDx = (residualDx * shrink).coerceIn(-0.25, 0.25)
+                shape.centerDy = (residualDy * shrink).coerceIn(-0.25, 0.25)
                 val meanDx = list.map { it.dxNorm }.average()
                 val meanDy = list.map { it.dyNorm }.average()
-                offsetSum += hypot(meanDx, meanDy)
-                if (hypot(meanDx, meanDy) > 0.6) continue // 異常値はキー単位で捨てる
-                val shrink = list.size / (list.size + 4.0)
-                val s = pendingShapes.getOrPut(keyId) { shapes[keyId]?.copy() ?: KeyShape() }
-                s.centerDx = (meanDx * shrink).coerceIn(-0.35, 0.35)
-                s.centerDy = (meanDy * shrink).coerceIn(-0.35, 0.35)
-                val spread = list.map { hypot(it.dxNorm - meanDx, it.dyNorm - meanDy) }.average()
-                // ばらつきが大きいキーほど判定半径を広げる（0.65–1.45）
-                s.sizeWeight = (0.85 + spread).coerceIn(0.65, 1.45)
-                s.samples += list.size
-                // 傾き: オフセットの主方向を弱く反映
-                if (list.size >= 4) {
-                    s.tiltDeg = (Math.toDegrees(atan2(meanDy, meanDx)) * 0.2)
-                        .coerceIn(-35.0, 35.0)
+                val spread = list.map {
+                    hypot(it.dxNorm - meanDx, it.dyNorm - meanDy)
+                }.average()
+                shape.sizeWeight = (0.9 + spread * 0.7).coerceIn(0.75, 1.35)
+                shape.samples += list.size
+                if (list.size >= 4 && hypot(meanDx, meanDy) > 0.05) {
+                    shape.tiltDeg = (Math.toDegrees(atan2(meanDy, meanDx)) * 0.15)
+                        .coerceIn(-25.0, 25.0)
                 }
             }
-            // フリック方向ベクトル（1段目と2段目を段階別に学習する）
-            for (sample in samples) {
+            // 3) 方向: 全体（段階別）→種別→個別キーの階層で学習する。
+            for (sample in valid) {
                 if (sample.direction != Cardinal.TAP) {
                     learnDirectionOffsetLocked(
                         sample.keyId, sample.direction, FlickStage.FIRST,
-                        sample.flickDxNorm, sample.flickDyNorm, weight = 0.5,
+                        sample.flickDxNorm, sample.flickDyNorm, weight = 0.35,
+                        keyTypeName = sample.keyTypeName,
                     )
                 }
                 val second = sample.secondDirection
                 if (second != null && second != Cardinal.TAP) {
                     learnDirectionOffsetLocked(
                         sample.keyId, second, FlickStage.SECOND,
-                        sample.secondFlickDxNorm, sample.secondFlickDyNorm, weight = 0.5,
+                        sample.secondFlickDxNorm, sample.secondFlickDyNorm, weight = 0.35,
+                        keyTypeName = sample.keyTypeName,
                     )
                 }
             }
             calibrations++
         }
         applyPending()
-        val meanOffset = if (byKey.isEmpty()) 0.0 else offsetSum / byKey.size
         return CalibrationResult(true, byKey.size, meanOffset, "ok")
     }
 
-    private fun baseAngleDeg(dir: Cardinal): Double = when (dir) {
-        Cardinal.RIGHT -> 0.0; Cardinal.BOTTOM -> 90.0
-        Cardinal.LEFT -> 180.0; Cardinal.TOP -> -90.0; Cardinal.TAP -> 0.0
+    /** リッジ回帰で中心ずれの位置依存性を推定する（lock 保持前提）。 */
+    private fun fitRegionalModelLocked(samples: List<CalibrationSample>): RegionalModel {
+        // 特徴 [1, x-0.5, y-0.5]。位置のばらつきが無い旧サンプルでは定数項だけになる。
+        val lambda = 2.0
+        val a = Array(3) { DoubleArray(3) }
+        val bx = DoubleArray(3)
+        val by = DoubleArray(3)
+        for (sample in samples) {
+            val f = doubleArrayOf(
+                1.0,
+                sample.normalizedCenterX.coerceIn(0.0, 1.0) - 0.5,
+                sample.normalizedCenterY.coerceIn(0.0, 1.0) - 0.5,
+            )
+            for (i in 0..2) {
+                for (j in 0..2) a[i][j] += f[i] * f[j]
+                bx[i] += f[i] * sample.dxNorm
+                by[i] += f[i] * sample.dyNorm
+            }
+        }
+        for (i in 0..2) a[i][i] += if (i == 0) 1.0 else lambda
+        fun solve(rhs: DoubleArray): DoubleArray {
+            val m = Array(3) { i -> doubleArrayOf(a[i][0], a[i][1], a[i][2], rhs[i]) }
+            for (col in 0..2) {
+                val pivot = (col..2).maxByOrNull { kotlin.math.abs(m[it][col]) } ?: col
+                val tmp = m[col]; m[col] = m[pivot]; m[pivot] = tmp
+                val div = m[col][col].takeIf { kotlin.math.abs(it) > 1e-9 } ?: return DoubleArray(3)
+                for (j in col..3) m[col][j] /= div
+                for (row in 0..2) {
+                    if (row == col) continue
+                    val factor = m[row][col]
+                    for (j in col..3) m[row][j] -= factor * m[col][j]
+                }
+            }
+            return doubleArrayOf(
+                m[0][3].coerceIn(-0.3, 0.3),
+                m[1][3].coerceIn(-0.5, 0.5),
+                m[2][3].coerceIn(-0.5, 0.5),
+            )
+        }
+        val meanDx = samples.map { it.dxNorm }.average()
+        val meanDy = samples.map { it.dyNorm }.average()
+        val spread = samples.map { hypot(it.dxNorm - meanDx, it.dyNorm - meanDy) }.average()
+        return RegionalModel(
+            dx = solve(bx),
+            dy = solve(by),
+            sizeWeight = (0.92 + spread * 0.6).coerceIn(0.8, 1.3),
+            samples = samples.size,
+        )
     }
 
-    /** 方向オフセットを段階別に更新する（lock 保持前提）。異常な角度は捨てる。 */
+    /** 方向オフセットを全体・種別・個別の階層で更新する（lock 保持前提）。 */
     private fun learnDirectionOffsetLocked(
         keyId: String, dir: Cardinal, stage: FlickStage,
         flickDxNorm: Double, flickDyNorm: Double, weight: Double,
+        keyTypeName: String? = null,
     ) {
         if (dir == Cardinal.TAP || hypot(flickDxNorm, flickDyNorm) < 0.1) return
         val angle = Math.toDegrees(atan2(flickDyNorm, flickDxNorm))
@@ -294,9 +453,16 @@ object AdaptiveKeyShape {
         while (diff > 180) diff -= 360
         while (diff < -180) diff += 360
         if (kotlin.math.abs(diff) > 60) return
-        val key = "$keyId|${stage.name}|${dir.name}"
-        val prev = keyDirOffsetDeg[key] ?: 0.0
-        keyDirOffsetDeg[key] = (prev * (1 - weight) + diff * weight).coerceIn(-40.0, 40.0)
+        fun update(map: HashMap<String, Double>, key: String, w: Double) {
+            val prev = map[key] ?: 0.0
+            map[key] = (prev * (1 - w) + diff * w).coerceIn(-35.0, 35.0)
+        }
+        // 階層の合計が過大にならないよう、上の階層ほど弱く・下ほど強くする。
+        update(stageDirOffsetDeg, "${stage.name}|${dir.name}", weight * 0.35)
+        if (!keyTypeName.isNullOrBlank()) {
+            update(typeDirOffsetDeg, "$keyTypeName|${stage.name}|${dir.name}", weight * 0.5)
+        }
+        update(keyDirOffsetDeg, "$keyId|${stage.name}|${dir.name}", weight)
     }
 
     // ---- 日常入力からの継続学習 ----
@@ -316,22 +482,30 @@ object AdaptiveKeyShape {
         secondDirection: Cardinal? = null,
         secondFlickDxNorm: Double = 0.0,
         secondFlickDyNorm: Double = 0.0,
+        normalizedCenterX: Double = 0.5,
+        normalizedCenterY: Double = 0.5,
+        keyTypeName: String? = null,
+        firstDirection: Cardinal? = null,
     ) {
         if (!onlineLearning || keyId.isNullOrEmpty()) return
         if (hypot(dxNorm, dyNorm) > 0.6) return
         val alpha = if (correction) 0.25 else 0.03
         synchronized(lock) {
             val s = pendingShapes.getOrPut(keyId) { shapes[keyId]?.copy() ?: KeyShape() }
-            // prior pull: 0 へ弱く戻しながら観測へ寄せる
-            s.centerDx = ((s.centerDx * (1 - alpha) + dxNorm * alpha) * 0.999)
-                .coerceIn(-0.35, 0.35)
-            s.centerDy = ((s.centerDy * (1 - alpha) + dyNorm * alpha) * 0.999)
-                .coerceIn(-0.35, 0.35)
+            // 領域モデルで説明できる分を除いた残差だけを個別キーへ学習する。
+            val residualDx = dxNorm - regionalModel.predictDx(normalizedCenterX, normalizedCenterY)
+            val residualDy = dyNorm - regionalModel.predictDy(normalizedCenterX, normalizedCenterY)
+            s.centerDx = ((s.centerDx * (1 - alpha) + residualDx * alpha) * 0.999)
+                .coerceIn(-0.3, 0.3)
+            s.centerDy = ((s.centerDy * (1 - alpha) + residualDy * alpha) * 0.999)
+                .coerceIn(-0.3, 0.3)
             s.samples++
             if (hypot(flickDxNorm, flickDyNorm) >= 0.25) {
-                val dir = fixedCardinal(flickDxNorm, flickDyNorm, 0.25)
+                val dir = firstDirection?.takeIf { it != Cardinal.TAP }
+                    ?: fixedCardinal(flickDxNorm, flickDyNorm, 0.25)
                 learnDirectionOffsetLocked(
                     keyId, dir, FlickStage.FIRST, flickDxNorm, flickDyNorm, weight = alpha,
+                    keyTypeName = keyTypeName,
                 )
             }
             // 2段階フリックの2段目も段階別に学習する（呼び出し側が渡した場合のみ）。
@@ -341,6 +515,7 @@ object AdaptiveKeyShape {
                 learnDirectionOffsetLocked(
                     keyId, secondDirection, FlickStage.SECOND,
                     secondFlickDxNorm, secondFlickDyNorm, weight = alpha,
+                    keyTypeName = keyTypeName,
                 )
             }
             learnedGestures++
@@ -368,8 +543,14 @@ object AdaptiveKeyShape {
                 shapes[teacher.intendedKeyId]?.copy() ?: KeyShape()
             }
             val alpha = 0.15
-            s.centerDx = (s.centerDx * (1 - alpha) + dx * alpha).coerceIn(-0.35, 0.35)
-            s.centerDy = (s.centerDy * (1 - alpha) + dy * alpha).coerceIn(-0.35, 0.35)
+            val residualDx = dx - regionalModel.predictDx(
+                teacher.normalizedCenterX, teacher.normalizedCenterY,
+            )
+            val residualDy = dy - regionalModel.predictDy(
+                teacher.normalizedCenterX, teacher.normalizedCenterY,
+            )
+            s.centerDx = (s.centerDx * (1 - alpha) + residualDx * alpha).coerceIn(-0.3, 0.3)
+            s.centerDy = (s.centerDy * (1 - alpha) + residualDy * alpha).coerceIn(-0.3, 0.3)
             s.samples++
             if (teacher.sameKeyDirectionFix &&
                 teacher.intendedDirection != Cardinal.TAP &&
@@ -378,6 +559,7 @@ object AdaptiveKeyShape {
                 learnDirectionOffsetLocked(
                     teacher.intendedKeyId, teacher.intendedDirection, FlickStage.FIRST,
                     teacher.flickDxNorm, teacher.flickDyNorm, weight = 0.2,
+                    keyTypeName = teacher.keyTypeName,
                 )
             }
             correctionsLearned++
@@ -395,18 +577,26 @@ object AdaptiveKeyShape {
 
     fun serialize(): String = synchronized(lock) {
         val sb = StringBuilder()
-        sb.appendLine("adaptive_key_shape v1 tilt=$globalTiltDeg")
+        sb.appendLine("adaptive_key_shape v2 tilt=$globalTiltDeg")
+        sb.appendLine(
+            "region ${regionalModel.dx[0]} ${regionalModel.dx[1]} ${regionalModel.dx[2]} " +
+                "${regionalModel.dy[0]} ${regionalModel.dy[1]} ${regionalModel.dy[2]} " +
+                "${regionalModel.sizeWeight} ${regionalModel.samples}"
+        )
         for ((id, s) in shapes.toSortedMap()) {
             sb.appendLine(
                 "key $id ${s.centerDx} ${s.centerDy} ${s.sizeWeight} ${s.tiltDeg} ${s.samples}"
             )
         }
         for ((k, v) in keyDirOffsetDeg.toSortedMap()) sb.appendLine("dir $k $v")
+        for ((k, v) in stageDirOffsetDeg.toSortedMap()) sb.appendLine("stagedir $k $v")
+        for ((k, v) in typeDirOffsetDeg.toSortedMap()) sb.appendLine("typedir $k $v")
         sb.toString().trimEnd()
     }
 
     fun deserialize(text: String) = synchronized(lock) {
         shapes.clear(); pendingShapes.clear(); keyDirOffsetDeg.clear()
+        stageDirOffsetDeg.clear(); typeDirOffsetDeg.clear(); regionalModel = RegionalModel()
         for (line in text.lineSequence()) {
             val parts = line.split(' ')
             when {
@@ -419,6 +609,26 @@ object AdaptiveKeyShape {
                     tiltDeg = (parts[5].toDoubleOrNull() ?: 0.0).coerceIn(-35.0, 35.0),
                     samples = parts[6].toIntOrNull() ?: 0,
                 )
+                parts.size == 9 && parts[0] == "region" -> regionalModel = RegionalModel(
+                    dx = doubleArrayOf(
+                        (parts[1].toDoubleOrNull() ?: 0.0).coerceIn(-0.3, 0.3),
+                        (parts[2].toDoubleOrNull() ?: 0.0).coerceIn(-0.5, 0.5),
+                        (parts[3].toDoubleOrNull() ?: 0.0).coerceIn(-0.5, 0.5),
+                    ),
+                    dy = doubleArrayOf(
+                        (parts[4].toDoubleOrNull() ?: 0.0).coerceIn(-0.3, 0.3),
+                        (parts[5].toDoubleOrNull() ?: 0.0).coerceIn(-0.5, 0.5),
+                        (parts[6].toDoubleOrNull() ?: 0.0).coerceIn(-0.5, 0.5),
+                    ),
+                    sizeWeight = (parts[7].toDoubleOrNull() ?: 1.0).coerceIn(0.8, 1.3),
+                    samples = parts[8].toIntOrNull() ?: 0,
+                )
+                parts.size == 3 && parts[0] == "stagedir" ->
+                    stageDirOffsetDeg[parts[1]] =
+                        (parts[2].toDoubleOrNull() ?: 0.0).coerceIn(-35.0, 35.0)
+                parts.size == 3 && parts[0] == "typedir" ->
+                    typeDirOffsetDeg[parts[1]] =
+                        (parts[2].toDoubleOrNull() ?: 0.0).coerceIn(-35.0, 35.0)
                 parts.size == 3 && parts[0] == "dir" -> {
                     // 旧形式 "keyId|CARDINAL" は1段目として読み替える。
                     val rawKey = parts[1]
@@ -449,6 +659,11 @@ object AdaptiveKeyShape {
                 " mean_margin=" +
                 if (shadowGestures == 0) "n/a"
                 else "%.1f".format(shadowMarginSum / shadowGestures)
+        )
+        sb.appendLine(
+            "regional_samples=${regionalModel.samples} regional_dx=" +
+                regionalModel.dx.joinToString(",") { "%.3f".format(it) } +
+                " regional_dy=" + regionalModel.dy.joinToString(",") { "%.3f".format(it) }
         )
         sb.appendLine(
             "dir_offsets_first=${keyDirOffsetDeg.keys.count { "|FIRST|" in it }} " +

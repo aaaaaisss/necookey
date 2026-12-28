@@ -23,6 +23,7 @@ import com.kazumaproject.custom_keyboard.controller.resolveTfbiGuideFingerPositi
 import com.kazumaproject.custom_keyboard.controller.resolveTfbiGuideGridDirection
 import com.kazumaproject.custom_keyboard.data.TfbiGuideFingerPosition
 import com.kazumaproject.custom_keyboard.data.TfbiGuidePopupState
+import com.kazumaproject.custom_keyboard.view.AdaptiveKeyShape
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.hypot
@@ -120,6 +121,16 @@ class TfbiInputController(
     }
 
     // ▼▼▼ 追加: 色設定保持用の変数 ▼▼▼
+    private var adaptiveKeyId: String? = null
+    private var adaptiveLegacyKeyId: String? = null
+    private var adaptiveKeyTypeName: String? = null
+
+    fun setAdaptiveIdentity(keyId: String?, legacyKeyId: String?, keyTypeName: String?) {
+        adaptiveKeyId = keyId
+        adaptiveLegacyKeyId = legacyKeyId
+        adaptiveKeyTypeName = keyTypeName
+    }
+
     private var popupBackgroundColor: Int? = null
     private var popupHighlightedColor: Int? = null
     private var popupTextColor: Int? = null
@@ -251,7 +262,7 @@ class TfbiInputController(
             if (isFlickThresholdCrossed(dx, dy)) {
                 val enabledFirstDirections = getEnabledFirstFlickDirections()
                 val determinedDirection =
-                    calculateDirection(dx, dy, currentFlickThreshold(), enabledFirstDirections)
+                    calculateDirection(dx, dy, currentFlickThreshold(), enabledFirstDirections, AdaptiveKeyShape.FlickStage.FIRST)
                 if (determinedDirection == TfbiFlickDirection.TAP) return
 
                 firstFlickDirection = determinedDirection
@@ -335,7 +346,7 @@ class TfbiInputController(
             val dy = event.y - initialTouchY
             val enabledFirstDirections = getEnabledFirstFlickDirections()
             firstFlickDirection =
-                calculateDirection(dx, dy, currentFlickThreshold(), enabledFirstDirections)
+                calculateDirection(dx, dy, currentFlickThreshold(), enabledFirstDirections, AdaptiveKeyShape.FlickStage.FIRST)
             finalSecondDirection = if (firstFlickDirection == TfbiFlickDirection.TAP) {
                 TfbiFlickDirection.TAP
             } else {
@@ -369,7 +380,10 @@ class TfbiInputController(
         enabledDirections: Set<TfbiFlickDirection>,
     ): TfbiFlickDirection {
         val config = currentGestureConfig()
-        val candidate = calculateDirection(dx, dy, config.flickThresholdPx, enabledDirections)
+        val candidate = calculateDirection(
+            dx, dy, config.flickThresholdPx, enabledDirections,
+            AdaptiveKeyShape.FlickStage.SECOND,
+        )
         return guardTfbiSecondStageDiagonal(
             candidate, firstFlickDirection, dx, dy, config.flickThresholdPx,
             enabledDirections, config.tfbiDiagonalRecognitionMode
@@ -573,7 +587,8 @@ class TfbiInputController(
         dx: Float,
         dy: Float,
         threshold: Float,
-        enabledDirections: Set<TfbiFlickDirection>
+        enabledDirections: Set<TfbiFlickDirection>,
+        stage: AdaptiveKeyShape.FlickStage = AdaptiveKeyShape.FlickStage.FIRST,
     ): TfbiFlickDirection {
         val config = currentGestureConfig()
         if (
@@ -594,6 +609,20 @@ class TfbiInputController(
             currentFingerPosition?.let { position ->
                 return resolveTfbiGuideGridDirection(position, enabledDirections)
             }
+        }
+
+        if (AdaptiveKeyShape.mode == AdaptiveKeyShape.Mode.STEALTH) {
+            val candidates = enabledDirections.mapNotNull { it.toAdaptiveCardinal() }.toSet()
+            val classified = AdaptiveKeyShape.classifyCardinal(
+                dx.toDouble(), dy.toDouble(), threshold.toDouble(),
+                keyId = adaptiveKeyId,
+                stage = stage,
+                candidates = candidates,
+                keyTypeName = adaptiveKeyTypeName,
+                legacyKeyId = adaptiveLegacyKeyId,
+            )
+            val result = classified.toTfbiDirection()
+            if (result != TfbiFlickDirection.TAP && result in enabledDirections) return result
         }
 
         val centerAngles = mapOf(
@@ -633,4 +662,29 @@ class TfbiInputController(
         if (!windowAnchor.isAttachedToWindow) return false
         return windowAnchor.windowToken != null
     }
+}
+
+
+private fun TfbiFlickDirection.toAdaptiveCardinal(): AdaptiveKeyShape.Cardinal? = when (this) {
+    TfbiFlickDirection.UP -> AdaptiveKeyShape.Cardinal.TOP
+    TfbiFlickDirection.DOWN -> AdaptiveKeyShape.Cardinal.BOTTOM
+    TfbiFlickDirection.LEFT -> AdaptiveKeyShape.Cardinal.LEFT
+    TfbiFlickDirection.RIGHT -> AdaptiveKeyShape.Cardinal.RIGHT
+    TfbiFlickDirection.UP_RIGHT -> AdaptiveKeyShape.Cardinal.TOP_RIGHT
+    TfbiFlickDirection.DOWN_RIGHT -> AdaptiveKeyShape.Cardinal.BOTTOM_RIGHT
+    TfbiFlickDirection.DOWN_LEFT -> AdaptiveKeyShape.Cardinal.BOTTOM_LEFT
+    TfbiFlickDirection.UP_LEFT -> AdaptiveKeyShape.Cardinal.TOP_LEFT
+    TfbiFlickDirection.TAP -> null
+}
+
+private fun AdaptiveKeyShape.Cardinal.toTfbiDirection(): TfbiFlickDirection = when (this) {
+    AdaptiveKeyShape.Cardinal.TOP -> TfbiFlickDirection.UP
+    AdaptiveKeyShape.Cardinal.BOTTOM -> TfbiFlickDirection.DOWN
+    AdaptiveKeyShape.Cardinal.LEFT -> TfbiFlickDirection.LEFT
+    AdaptiveKeyShape.Cardinal.RIGHT -> TfbiFlickDirection.RIGHT
+    AdaptiveKeyShape.Cardinal.TOP_RIGHT -> TfbiFlickDirection.UP_RIGHT
+    AdaptiveKeyShape.Cardinal.BOTTOM_RIGHT -> TfbiFlickDirection.DOWN_RIGHT
+    AdaptiveKeyShape.Cardinal.BOTTOM_LEFT -> TfbiFlickDirection.DOWN_LEFT
+    AdaptiveKeyShape.Cardinal.TOP_LEFT -> TfbiFlickDirection.UP_LEFT
+    AdaptiveKeyShape.Cardinal.TAP -> TfbiFlickDirection.TAP
 }
