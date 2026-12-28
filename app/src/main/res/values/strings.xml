@@ -593,7 +593,6 @@
 ③ 指を離さず %4$sへ %5$s</string>
     <string name="st_adaptive_key_shape_calibration_step_flick2_second">③ 指を離さず %1$sへ %2$s</string>
     <string name="st_adaptive_key_shape_calibration_retry_wrong_key">青く光っている「%1$s」キーを押してください。</string>
-    <string name="st_adaptive_key_shape_calibration_next">次に「影で測る」をオンにして普段どおり打つと、判定を変えずに合っているか確認できます。</string>
     <string name="st_adaptive_key_shape_dir_top_left">左上</string>
     <string name="st_adaptive_key_shape_dir_top_right">右上</string>
     <string name="st_adaptive_key_shape_dir_bottom_left">左下</string>
