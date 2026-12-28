@@ -7,16 +7,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ComposingTextGateTest {
-    private var clock = 0L
-    private val gate = ComposingTextGate<String> { clock }
+    private val gate = ComposingTextGate<String>()
 
     @Test
     fun finalIsTheOnlyWriteEvenWhenSlow() {
-        gate.arm("きょうは", "今日は(base)", protectMs = 0)
-        // 期限は無い: どれだけ遅くても待ち続ける（ラティスの 1 位を先に書かない）
-        clock = 5_000
+        gate.arm("きょうは", "今日は(base)")
+        // 期限は無い: 並べ替えが終わるまで待ち続け（ラティスの 1 位を先に書かない）、
+        // 終わったら保護遅延なしで最終 1 位だけを書ける。
         assertTrue(gate.isWaiting("きょうは"))
-        assertEquals(0L, gate.offerFinal("きょうは", "今日は"))
+        gate.offerFinal("きょうは", "今日は")
         gate.close("きょうは")
         assertNull(gate.release("きょうは"))
         assertFalse(gate.isWaiting())
@@ -24,45 +23,45 @@ class ComposingTextGateTest {
 
     @Test
     fun staleKeystrokeIsDropped() {
-        gate.arm("か", "base1", protectMs = 0)
-        gate.arm("かき", "base2", protectMs = 0)
+        gate.arm("か", "base1")
+        gate.arm("かき", "base2")
         assertTrue(gate.isWaiting("かき"))
         assertFalse(gate.isWaiting("か"))
-        assertEquals(0L, gate.offerFinal("か", "x"))
+        gate.offerFinal("か", "x") // 古い読みの最終結果は覚えない
         assertNull(gate.release("か"))
         assertEquals("base2", gate.release("かき"))
     }
 
     @Test
     fun flushReturnsFinalIfReadyElseBaseAndNeverStale() {
-        gate.arm("かき", "base", protectMs = 0)
+        gate.arm("かき", "base")
         assertEquals("かき" to "base", gate.flush())
         assertNull(gate.flush())
 
-        gate.arm("かき", "base", protectMs = 50)
+        gate.arm("かき", "base")
         gate.offerFinal("かき", "final")
         assertEquals("かき" to "final", gate.flush())
 
-        gate.arm("かき", "base", protectMs = 0)
+        gate.arm("かき", "base")
         gate.clear()
         assertNull(gate.flush())
     }
 
     @Test
-    fun protectDelayIsReportedBeforeWriting() {
-        gate.arm("かき", "base", protectMs = 120)
-        clock = 30
-        assertEquals(90L, gate.offerFinal("かき", "final"))
-        assertEquals(90L, gate.remainingProtect("かき"))
-        assertEquals(0L, gate.remainingProtect("ちがう"))
-        clock = 200
-        assertEquals(0L, gate.remainingProtect("かき"))
+    fun readingChangeDropsOldFinalWithoutAnyDelay() {
+        // トグル等で読みが変わったら、古い読みの最終結果は即座に捨てられ、
+        // 新しい読みの最終結果は待たずに書ける（保護遅延の代替は読み照合）。
+        gate.arm("か", "base1")
+        gate.arm("き", "base2")
+        gate.offerFinal("か", "stale")
+        assertNull(gate.release("か"))
+        gate.offerFinal("き", "final2")
+        assertEquals("き" to "final2", gate.flush())
     }
 
     @Test
     fun releaseWritesBaseWhenRerankEndsWithoutWriting() {
-        gate.arm("かき", "base", protectMs = 0)
-        clock = 20
+        gate.arm("かき", "base")
         assertNull(gate.release("ちがう"))
         assertEquals("base", gate.release("かき"))
         assertFalse(gate.isWaiting())

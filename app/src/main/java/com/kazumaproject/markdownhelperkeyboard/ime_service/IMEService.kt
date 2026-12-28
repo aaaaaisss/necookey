@@ -1044,11 +1044,6 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         candidate: Candidate?
     ): Boolean = withContext(Dispatchers.Main.immediate) {
         if (!shouldApplyCandidateResult(insertString)) return@withContext false
-        if (qwertyMode.value == TenKeyQWERTYMode.Custom) {
-            // A tap may extend the deadline while a completed candidate is queued for Main.
-            delayBeforeApplyingLiveConversion()
-            if (!shouldApplyCandidateResult(insertString)) return@withContext false
-        }
         isContinuousTapInputEnabled.set(true)
         lastFlickConvertedNextHiragana.set(true)
         if (!hasConvertedKatakana) {
@@ -1495,7 +1490,6 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         private const val LEARNING_FEEDBACK_PREDICTION_SLOTS = 2
         private const val LONG_DELAY_TIME = 64L
         private const val DEFAULT_DELAY_MS = 1000L
-        private const val DEFAULT_LIVE_CONVERSION_APPLY_DELAY_MS = 120L
         /**
          * ちらつき対策（[ComposingTextGate]、2026-12-11）のつまみ。true: 並べ替えが走る入力では、ラティスの 1 位を
          * 入力欄にすぐ書かず、候補欄にも出さず、並べ替えが終わってから最終 1 位だけを 1 回書く（期限なし、
@@ -1610,7 +1604,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
     private var rerankRequestToken: Long = 0L
 
     /** ちらつき対策: 並べ替えの最終 1 位を待つ間、ラティスの 1 位を入力欄に書かずに持つ（[ComposingTextGate]）。 */
-    private val composingGate = ComposingTextGate<Candidate> { SystemClock.uptimeMillis() }
+    private val composingGate = ComposingTextGate<Candidate>()
     /** ちらつき対策: 並べ替えが終わるまで出さずに持つ候補欄（ラティスの結果）。並べ替えが変えなければこれを 1 回出す。 */
     private val heldCandidateUi = HeldCandidateUi<suspend () -> Unit>()
     /** Main. 門が自分で入力欄を書いている間 true（[setComposingText] が待ちを捨てないように）。 */
@@ -9093,14 +9087,10 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 ) return
                 val reranked = promoteRerankedCandidate(baseCandidates, top, insertString)
                 if (reranked == baseCandidates) return
-                if (!provisional) {
-                    // 入力欄の保護遅延が残っていれば、候補欄を出す前に待って同時に出す。
-                    val wait = composingGate.remainingProtect(insertString)
-                    if (wait > 0L) delay(wait)
-                    if (requestToken != rerankRequestToken ||
-                        !shouldApplyCandidateResult(insertString, candidateToken)
-                    ) return
-                }
+                if (!provisional &&
+                    (requestToken != rerankRequestToken ||
+                        !shouldApplyCandidateResult(insertString, candidateToken))
+                ) return
                 // 最終結果だけを出す: 持っていたラティスの結果は捨てる
                 heldCandidateUi.drop(insertString)
                 withContext(Dispatchers.Main.immediate) { adoptRerankBunsetsuPath(insertString, top) }
@@ -9978,46 +9968,6 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         )
     }
 
-    private fun liveConversionApplyDelayMillis(): Long {
-        if (qwertyMode.value == TenKeyQWERTYMode.Custom) {
-            return 0L
-        }
-        val originalDelay = delayTime?.toLong() ?: DEFAULT_DELAY_MS
-
-        if (isFlickOnlyMode == true) {
-            return 0L
-        }
-
-        return if (requiresOriginalInputProtectionDelay()) {
-            originalDelay
-        } else {
-            minOf(originalDelay, DEFAULT_LIVE_CONVERSION_APPLY_DELAY_MS)
-        }
-    }
-
-    private fun requiresOriginalInputProtectionDelay(): Boolean {
-        if (stringInTail.get().isNotEmpty()) return true
-        if (hasConvertedKatakana) return true
-        if (isBunsetsuCursorMoveSessionActive()) return true
-        if ((bunsetusMultipleDetect || henkanPressedWithBunsetsuDetect)) {
-            return true
-        }
-
-        return when (qwertyMode.value) {
-            TenKeyQWERTYMode.Custom, TenKeyQWERTYMode.Number -> true
-        }
-    }
-
-    private suspend fun delayBeforeApplyingLiveConversion() {
-        if (qwertyMode.value == TenKeyQWERTYMode.Custom) return
-        val applyDelay = liveConversionApplyDelayMillis()
-        measureDebugStage("IMEService.liveConversionApplyDelay") {
-            if (applyDelay > 0L) {
-                delay(applyDelay)
-            }
-        }
-    }
-
     private fun applyFirstSuggestion(
         candidate: Candidate
     ) {
@@ -10054,7 +10004,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
      * （[writeRerankFinalComposing]）か、並べ替えが何も書かずに終わったとき（[releaseComposingGate]）だけが書く。
      */
     private fun armComposingGate(insertString: String, base: Candidate) {
-        composingGate.arm(insertString, base, liveConversionApplyDelayMillis())
+        composingGate.arm(insertString, base)
     }
 
     private fun clearComposingGate() {
@@ -10064,8 +10014,6 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
 
     /** 並べ替えが入力欄を書かずに終わった（失敗・1 位が変わらない）: まだ待っていれば今書く。 */
     private suspend fun releaseComposingGate(insertString: String) {
-        val wait = composingGate.remainingProtect(insertString)
-        if (wait > 0L) delay(wait)
         val candidate = composingGate.release(insertString) ?: return
         writeGatedComposing(insertString, candidate)
     }
@@ -10075,11 +10023,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
      * 候補欄に 1 回出し、待っていたラティスの 1 位を入力欄に 1 回書く。古い打鍵のものは何もしない。
      */
     private suspend fun releaseHeldRerankResult(insertString: String) {
-        // 候補欄と入力欄を同じタイミングで1回だけ反映する: 保護遅延は候補を出す前に待つ
-        // （候補だけ先に出して入力欄が遅れて変わる、という2段階の見え方をなくす）。
-        // 待つ間は前の表示が残るので、表示が止まって見える時間は従来の保護遅延と同じ。
-        val wait = composingGate.remainingProtect(insertString)
-        if (wait > 0L) delay(wait)
+        // 候補欄と入力欄を同じタイミングで1回だけ反映する（遅延なし）。
         heldCandidateUi.take(insertString)?.invoke()
         releaseComposingGate(insertString)
     }
@@ -10111,16 +10055,15 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
     }
 
     /**
-     * 並べ替えの最終 1 位を入力欄に書く（[launchRerankForList]・[launchRerankForTwoRow] の show）。門が待っていれば
-     * 保護遅延の残りだけ待ってから書き、門を閉じる。[canWrite] は待った後に確かめる（次の打鍵などで書かない）。
+     * 並べ替えの最終 1 位を入力欄にすぐ書く（[launchRerankForList]・[launchRerankForTwoRow] の show）。
+     * [canWrite] は Main で書く直前に確かめる（次の打鍵で読みが変わっていたら書かない）。
      */
     private suspend fun writeRerankFinalComposing(
         insertString: String,
         primary: Candidate,
         canWrite: () -> Boolean,
     ) {
-        val wait = composingGate.offerFinal(insertString, primary)
-        if (wait > 0L) delay(wait)
+        composingGate.offerFinal(insertString, primary)
         withContext(Dispatchers.Main.immediate) {
             composingGate.close(insertString)
             if (!canWrite()) return@withContext
@@ -13931,12 +13874,11 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         val gateComposing = shouldApplyLiveConversionNow && holdForRerank
         val shouldApplyLiveConversion = shouldApplyLiveConversionNow && !gateComposing
         if (!holdForRerank) heldCandidateUi.drop(insertString)
-        // 保護遅延は候補欄を出す前に待ち、入力欄と候補欄を同時に1回だけ反映する。
+        // 入力欄と候補欄を同時に1回だけ反映する（遅延なし）。
         val applyLiveConversionBeforeCandidateStrip = shouldApplyLiveConversion
         if (applyLiveConversionBeforeCandidateStrip) {
             // This is the completed conversion candidate, not a raw composing fallback. Keep the
             // candidate-strip DiffUtil work out of the visible live-conversion critical path.
-            delayBeforeApplyingLiveConversion()
             if (!shouldApplyCandidateResult(insertString, token)) return
             if (!applyFirstSuggestionOnMainIfCurrent(
                     insertString = insertString,
@@ -13958,7 +13900,6 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         }
 
         if (shouldApplyLiveConversion && !applyLiveConversionBeforeCandidateStrip) {
-            delayBeforeApplyingLiveConversion()
             if (!shouldApplyCandidateResult(insertString, token)) {
                 return
             }
@@ -14030,10 +13971,9 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         val gateComposing = shouldApplyLiveConversionNow && holdForRerank
         val shouldApplyLiveConversion = shouldApplyLiveConversionNow && !gateComposing
         if (!holdForRerank) heldCandidateUi.drop(insertString)
-        // 保護遅延は候補欄を出す前に待ち、入力欄と候補欄を同時に1回だけ反映する。
+        // 入力欄と候補欄を同時に1回だけ反映する（遅延なし）。
         val applyLiveConversionBeforeCandidateStrip = shouldApplyLiveConversion
         if (applyLiveConversionBeforeCandidateStrip) {
-            delayBeforeApplyingLiveConversion()
             if (!shouldApplyCandidateResult(insertString, token)) return
             if (!applyFirstSuggestionOnMainIfCurrent(
                     insertString = insertString,
@@ -14055,7 +13995,6 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         }
 
         if (shouldApplyLiveConversion && !applyLiveConversionBeforeCandidateStrip) {
-            delayBeforeApplyingLiveConversion()
             if (!shouldApplyCandidateResult(insertString, token)) {
                 return
             }
@@ -14136,7 +14075,6 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         }
 
         if (shouldStartLiveConversion(insertString) && !hasConvertedKatakana) {
-            delayBeforeApplyingLiveConversion()
             if (!shouldApplyCandidateResult(insertString, token)) {
                 return
             }
@@ -14439,11 +14377,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                     isActionCandidate = ::isNecookeyActionCandidate,
                     primaryFallback = fallback,
                 )
-                if (!provisional) {
-                    val wait = composingGate.remainingProtect(insertString)
-                    if (wait > 0L) delay(wait)
-                    if (!stillCurrent()) return
-                }
+                if (!provisional && !stillCurrent()) return
                 shown = override
                 // 最終結果だけを出す: 持っていたラティスの結果は捨てる
                 if (!provisional) heldCandidateUi.drop(insertString)
@@ -14536,11 +14470,10 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
     ) {
         val topRow = bar.topRow
         if (!shouldApplyCandidateResult(insertString, token)) return
-        // ライブ変換の保護遅延は候補欄を出す前に待つ（候補と入力欄を同時に1回だけ反映）。
+        // 候補と入力欄を同時に1回だけ反映する（遅延なし）。
         val willApplyLive = applyLiveConversion && shouldStartLiveConversion(insertString) &&
             !hasConvertedKatakana && !isChipBarTouched(insertString)
         if (willApplyLive) {
-            delayBeforeApplyingLiveConversion()
             if (!shouldApplyCandidateResult(insertString, token)) return
             if (isChipBarTouched(insertString)) return
         }
@@ -16073,7 +16006,6 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         }
 
         if (shouldStartLiveConversion(insertString) && !hasConvertedKatakana) {
-            delayBeforeApplyingLiveConversion()
             if (!shouldApplyCandidateResult(insertString, token)) {
                 return
             }

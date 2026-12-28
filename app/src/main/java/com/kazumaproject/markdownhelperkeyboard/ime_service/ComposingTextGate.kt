@@ -10,15 +10,15 @@ package com.kazumaproject.markdownhelperkeyboard.ime_service
  * 確定（finishComposingText）が待ちの間に来たら、来ていれば最終 1 位、無ければ base を書いてから確定する。
  *
  * 状態: 待ち（pending あり）か、閉じている（null）。書くのは呼び出し側（IMEService）。スレッドをまたぐので synchronized。
- * 時計は差し替え可能（単体テスト用）。
+ * 保護遅延は持たない。次の打鍵で読みが変わった古い結果は、読みの照合（この門）と候補トークン・編集世代の
+ * 照合（呼び出し側）で書く直前に弾く。入力欄の表示ではなく内部の読みが正なので、最終 1 位をすぐ書いても
+ * トグル等の次の打鍵は読み側で処理でき、確定前（composing）のまま置き換わる。
  */
-class ComposingTextGate<T : Any>(private val now: () -> Long) {
+class ComposingTextGate<T : Any> {
 
     private class Pending<T>(
         val input: String,
         val base: T,
-        /** これより前には入力欄を変えない（トグル入力などの従来の保護遅延）。 */
-        val notBefore: Long,
         var final: T? = null,
     )
 
@@ -26,8 +26,8 @@ class ComposingTextGate<T : Any>(private val now: () -> Long) {
 
     /** [input] のラティス 1 位 [base] を書かずに待つ。前の待ち（古い打鍵）は捨てる。 */
     @Synchronized
-    fun arm(input: String, base: T, protectMs: Long) {
-        pending = Pending(input, base, now() + protectMs.coerceAtLeast(0L))
+    fun arm(input: String, base: T) {
+        pending = Pending(input, base)
     }
 
     @Synchronized
@@ -36,22 +36,10 @@ class ComposingTextGate<T : Any>(private val now: () -> Long) {
     @Synchronized
     fun isWaiting(): Boolean = pending != null
 
-    /**
-     * 最終 1 位が出た（書く直前）。待ちならそれを覚え、書く前に待つべき残り ms を返す（保護遅延の残り）。
-     * 待ちでなければ 0（すぐ書く）。
-     */
+    /** 最終 1 位が出た（書く直前）: 待ちなら覚える。待っていなければ何もしない。 */
     @Synchronized
-    fun offerFinal(input: String, final: T): Long {
-        val p = pending?.takeIf { it.input == input } ?: return 0L
-        p.final = final
-        return (p.notBefore - now()).coerceAtLeast(0L)
-    }
-
-    /** [input] を待っているなら、保護遅延の残り ms（[release] の前に待つ）。待っていなければ 0。 */
-    @Synchronized
-    fun remainingProtect(input: String): Long {
-        val p = pending?.takeIf { it.input == input } ?: return 0L
-        return (p.notBefore - now()).coerceAtLeast(0L)
+    fun offerFinal(input: String, final: T) {
+        pending?.takeIf { it.input == input }?.final = final
     }
 
     /** 最終 1 位を書いた（または書かないと決めた）: 待ちを閉じる。 */
