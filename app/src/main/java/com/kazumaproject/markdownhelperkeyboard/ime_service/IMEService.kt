@@ -15121,12 +15121,15 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 isContextWord = contextWordPredicate(),
                 poolLimit = SumireLmGate.pausePoolSize,
             )
-        } ?: return
+        }
         if (inputString.value != input) return
+        // decision=null は学習・ユーザー辞書が先頭で守った文。遅延だけは数える
+        // （守る文が診断の分母から消えると known/protected が読めない）。
         Phase1Diagnostics.recordPause(
             (System.nanoTime() - pauseT0) / 1_000_000,
-            topChanged = decision.top.string != classicalTop,
+            topChanged = decision != null && decision.top.string != classicalTop,
         )
+        if (decision == null) return
         SumireLmGate.pauseShadowSink?.invoke(input, classicalTop, decision.top.string)
         Timber.d(
             "pause-pool shadow: input=[%s] pool50=[%s] pool%d=[%s]",
@@ -15260,7 +15263,12 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         // 停止時pool拡大・表記同調の影評価も同じ「止まった」タイミングで回す（既定オフ）。
         if (!s9On && !SumireLmGate.pauseShadowEnabled && !NotationLayer.shadowEnabled) return
         if (S9Engine.kanaCount(input) < AiMarks.MIN_READING_KANA || !S9Engine.acceptsReading(input)) return
-        if (primary != null && (primary.type == CANDIDATE_TYPE_LEARNED_DICTIONARY || primary.type == CANDIDATE_TYPE_USER_DICTIONARY)) return
+        // 学習・ユーザー辞書が1位の文は印を付けない。ただし影評価中は走らせて
+        // 保護の発火を診断で見えるようにする（表示の印は保護範囲で除外する）。
+        // ここで早期returnしていたため protected が構造的に0だった（2026-12-28）。
+        if (primary != null && (primary.type == CANDIDATE_TYPE_LEARNED_DICTIONARY || primary.type == CANDIDATE_TYPE_USER_DICTIONARY) &&
+            !S9Discriminator.shadowEnabled
+        ) return
         val state = chipBarState?.takeIf { it.reading == input } ?: return
         val path = state.whole.primary ?: return
         val left = chipBarEditorLeftContext
@@ -15280,11 +15288,29 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             }
             writePhase1DiagnosticsFile()
             if (!s9On) return@launch
+            // 区間記録はS9実行前に固定する。S9の間に別の変換（部分読み・予測）が
+            // 挟まっても、判別器が見る記録が差し替わらないようにする。
+            val segmentRecords = SumireLmGate.segmentRecordsFor(input)
             val s9T0 = System.nanoTime()
             val top = S9Engine.mark(applicationContext, left, input) ?: return@launch
             Phase1Diagnostics.recordS9Ms((System.nanoTime() - s9T0) / 1_000_000)
-            val protectedSpans = s9ProtectedSpans(input, path.words)
+            val protection = s9ProtectedSpans(input, path.words, primary)
+            val protectedSpans = protection.spans.keys
+            if (Phase1Diagnostics.enabled) {
+                val sourceCounts = HashMap<String, Int>()
+                for (srcs in protection.spans.values) {
+                    for (src in srcs) sourceCounts[src] = (sourceCounts[src] ?: 0) + 1
+                }
+                Phase1Diagnostics.recordProtectionCheck(protection.spans.size, sourceCounts)
+            }
+            // 表示の印は保護区間を除外。影判定は除外前の食い違い全部で評価する
+            // （除外後だけ評価していたため protected が構造的に0だった）。
             val marks = AiMarks.compute(input, path.words, top) { w -> (w.start to w.end) in protectedSpans }
+            val shadowMarks = if (S9Discriminator.shadowEnabled) {
+                AiMarks.compute(input, path.words, top)
+            } else {
+                marks
+            }
             // S9判別器の影統合（2026-12-27、既定オフ）: 保護範囲は実データ
             // （学習辞書・ユーザー辞書・UserHistory確定表記）由来の protectedSpans を渡す。
             // 区間候補記録（rank/score差/古典マージン）も直近 rerank の実データを渡し、
@@ -15293,10 +15319,12 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 val shadowDecisions = S9Discriminator.shadowEvaluate(
                     reading = input,
                     classicalWords = path.words,
-                    marks = marks,
+                    marks = shadowMarks,
                     ai = top,
                     protectedSpans = protectedSpans,
-                    segmentRecords = SumireLmGate.segmentRecordsFor(input),
+                    segmentRecords = segmentRecords,
+                    protectedSpanSources = protection.spans,
+                    confirmedSurfaces = protection.confirmedSurfaces,
                     hasContext = left.isNotEmpty(),
                     screenText = if (screenContextAllowed()) {
                         ScreenContextStore.screenTextTail(screenContextPackage(), System.currentTimeMillis())
@@ -15329,14 +15357,47 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         }
     }
 
-    /** 古典の 1 位の語のうち、学習・ユーザー辞書・確定履歴で決まった語の範囲（印を付けない）。 */
-    private suspend fun s9ProtectedSpans(input: String, words: List<ChipWord>): Set<Pair<Int, Int>> {
+    /** 保護範囲（範囲→根拠）と確定表記（読み→表記）。診断で根拠別に数える。 */
+    private class S9Protection(
+        val spans: Map<Pair<Int, Int>, Set<String>>,
+        val confirmedSurfaces: Set<Pair<String, String>>,
+    )
+
+    /**
+     * 古典の 1 位の語のうち、学習・ユーザー辞書・確定履歴で決まった語の範囲（印を付けない）。
+     * 学習は文節単位で入ることがあるので、単語だけでなく続いた最大4語の並びでも照合する
+     * （ユーザー辞書・確定履歴も同じ。単語単位だけだと区切りがずれた文で発火しなかった）。
+     * 1位自体が学習・ユーザー辞書由来なら全語を守る。
+     */
+    private suspend fun s9ProtectedSpans(
+        input: String,
+        words: List<ChipWord>,
+        primary: Candidate?,
+    ): S9Protection {
         val segments = words.map { CandidateConversionSegment(it.start, it.end, it.output) }
-        val out = HashSet<Pair<Int, Int>>()
-        runCatching { out += learnedSpans(input, segments) }.onFailure { if (it is CancellationException) throw it }
+        val out = HashMap<Pair<Int, Int>, MutableSet<String>>()
+        fun add(span: Pair<Int, Int>, source: String) {
+            out.getOrPut(span) { LinkedHashSet() } += source
+        }
+        runCatching { learnedSpans(input, segments) }
+            .onFailure { if (it is CancellationException) throw it }
+            .getOrDefault(emptySet())
+            .forEach { add(it, "learned_dictionary") }
+        // 続いた語の並びの読みを先に集めてユーザー辞書を引く（同じ読みは1回）。
+        val readings = LinkedHashSet<String>()
+        for (i in words.indices) {
+            var end = words[i].end
+            readings += input.substring(words[i].start, end)
+            for (j in i + 1 until minOf(words.size, i + LearnedSpanMatcher.MAX_WORDS)) {
+                if (words[j].start != end) break
+                end = words[j].end
+                readings += input.substring(words[i].start, end)
+            }
+        }
+        readings += input
         val userCache = HashMap<String, Set<String>>()
-        suspend fun userWords(r: String): Set<String> = userCache.getOrPut(r) {
-            try {
+        for (r in readings) {
+            userCache[r] = try {
                 userDictionaryRepository.exactMatchesForConversion(r).mapTo(HashSet()) { it.word }
             } catch (e: CancellationException) {
                 throw e
@@ -15344,11 +15405,42 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 emptySet()
             }
         }
-        for (w in words) {
-            val r = input.substring(w.start, w.end)
-            if (UserHistoryStage.knows(r, w.output) || w.output in userWords(r)) out += w.start to w.end
+        LearnedSpanMatcher.find(input, segments) { reading, output ->
+            output in userCache[reading].orEmpty()
+        }.forEach { add(it, "user_dictionary") }
+        LearnedSpanMatcher.find(input, segments) { reading, output ->
+            UserHistoryStage.knows(reading, output)
+        }.forEach { add(it, "history") }
+        val wholeOutput = words.joinToString("") { it.output }
+        when (primary?.type) {
+            CANDIDATE_TYPE_LEARNED_DICTIONARY ->
+                words.forEach { add(it.start to it.end, "learned_dictionary") }
+            CANDIDATE_TYPE_USER_DICTIONARY ->
+                words.forEach { add(it.start to it.end, "user_dictionary") }
         }
-        return out
+        if (wholeOutput in userCache[input].orEmpty()) {
+            words.forEach { add(it.start to it.end, "user_dictionary") }
+        }
+        if (UserHistoryStage.knows(input, wholeOutput)) {
+            words.forEach { add(it.start to it.end, "history") }
+        }
+        // 確定表記は単語＋並び＋全文で渡す（判別器側の照合用）。
+        val confirmed = LinkedHashSet<Pair<String, String>>()
+        for (i in words.indices) {
+            var end = words[i].end
+            val sb = StringBuilder(words[i].output)
+            val r0 = input.substring(words[i].start, end)
+            if (UserHistoryStage.knows(r0, sb.toString())) confirmed += r0 to sb.toString()
+            for (j in i + 1 until minOf(words.size, i + LearnedSpanMatcher.MAX_WORDS)) {
+                if (words[j].start != end) break
+                end = words[j].end
+                sb.append(words[j].output)
+                val r = input.substring(words[i].start, end)
+                if (UserHistoryStage.knows(r, sb.toString())) confirmed += r to sb.toString()
+            }
+        }
+        if (UserHistoryStage.knows(input, wholeOutput)) confirmed += input to wholeOutput
+        return S9Protection(out.mapValues { it.value.toSet() }, confirmed)
     }
 
     /** Main. */

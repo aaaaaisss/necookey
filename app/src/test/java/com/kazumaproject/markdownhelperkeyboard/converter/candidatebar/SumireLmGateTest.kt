@@ -86,6 +86,41 @@ class SumireLmGateTest {
     }
 
     @Test
+    fun segmentRecordsSurviveOtherReadingsAndProtectedTop() {
+        val reranker = SumireLmReranker.load(syntheticTables())!!
+        S9Discriminator.shadowEnabled = true
+        try {
+            val input = "とうきょうに"
+            val segs = listOf(CandidateConversionSegment(0, 5, "東京"), CandidateConversionSegment(5, 6, "に"))
+            SumireLmGate.rerank(reranker, input, "", listOf(c("東京に", input.length, 10)), { segs })
+            assertTrue(SumireLmGate.segmentRecordsFor(input).isNotEmpty())
+            // 部分読みの再変換が挟まっても全文の記録が消えない
+            SumireLmGate.rerank(reranker, "とうきょう", "", listOf(c("東京", 5, 10)), {
+                listOf(CandidateConversionSegment(0, 5, "東京"))
+            })
+            assertTrue(SumireLmGate.segmentRecordsFor(input).isNotEmpty())
+            // 学習・ユーザー辞書が先頭でも、停止時（poolLimit > poolSize）は記録を作る
+            val protectedInput = "はんしんかった"
+            val list = listOf(
+                c("半身勝った", protectedInput.length, 9000, CANDIDATE_TYPE_USER_DICTIONARY),
+                c("阪神勝った", protectedInput.length, 100),
+            )
+            val psegs = listOf(
+                CandidateConversionSegment(0, 4, "半身"), CandidateConversionSegment(4, 7, "勝った"),
+            )
+            assertNull(
+                SumireLmGate.rerank(
+                    reranker, protectedInput, "", list, { psegs },
+                    poolLimit = SumireLmGate.poolSize + 1,
+                )
+            )
+            assertTrue(SumireLmGate.segmentRecordsFor(protectedInput).isNotEmpty())
+        } finally {
+            S9Discriminator.shadowEnabled = false
+        }
+    }
+
+    @Test
     fun hashTableFindsStoredKeyOnly() {
         // 1 エントリ（語 id 1 のユニグラム）: バケット数 1、dir = [0]、rel = [0]、fp = splitmix(1) の下位 12bit。
         val dir = syntheticTables { d ->

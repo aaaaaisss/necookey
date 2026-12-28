@@ -47,6 +47,9 @@ object S9Discriminator {
         /** 区間候補記録が実データで取れたか（オフラインとの分布ずれ監視用）。 */
         val classicalRecordKnown: Boolean = false,
         val s9RecordKnown: Boolean = false,
+        /** 保護の根拠（learned_dictionary / user_dictionary / history / confirmed /
+         *  record:<source> / span）。診断でどの配線が発火したか数えるため。 */
+        val protectedBy: Set<String> = emptySet(),
     )
 
     // s9_discriminator.py --export-json（2026-12-27）の全データ学習値。
@@ -227,6 +230,7 @@ object S9Discriminator {
         ai: AiTop,
         protectedSpans: Set<Pair<Int, Int>>,
         segmentRecords: List<SegmentCandidateRecord> = emptyList(),
+        protectedSpanSources: Map<Pair<Int, Int>, Set<String>> = emptyMap(),
         confirmedSurfaces: Set<Pair<String, String>> = emptySet(),
         hasContext: Boolean = false,
         screenText: String = "",
@@ -247,20 +251,69 @@ object S9Discriminator {
             // 同じ分布にする: まず読み範囲×表記の完全一致、無ければ表記だけの最良点記録。
             // chunk が複数区間にまたがる場合も表記一致で拾える。保護判定だけは
             // 誤保護を避けるため完全一致の記録でのみ行う。
-            fun recordFor(surface: String): SegmentCandidateRecord? =
+            fun exactRecord(start: Int, end: Int, surface: String): SegmentCandidateRecord? =
                 segmentRecords.firstOrNull {
-                    it.inputStart == mark.start && it.inputEnd == mark.end && it.surface == surface
-                } ?: segmentRecords.filter { it.surface == surface }.maxByOrNull { it.bestScore }
-            val classicalExact = segmentRecords.firstOrNull {
-                it.inputStart == mark.start && it.inputEnd == mark.end && it.surface == classicalSurface
+                    it.inputStart == start && it.inputEnd == end && it.surface == surface
+                }
+            // chunkが複数語にまたがると連結表記の記録は無く known が落ちていた。
+            // 構成語すべての完全一致記録があれば合成記録を作る（rankは最悪、scoreは
+            // 候補全体の点の二重計上を避けて最小、marginは最小）。
+            fun composedRecord(words: List<ChipWord>, surface: String): SegmentCandidateRecord? {
+                if (words.size < 2) return null
+                val recs = words.map { exactRecord(it.start, it.end, it.output) }
+                if (recs.any { it == null }) return null
+                val rs = recs.filterNotNull()
+                return SegmentCandidateRecord(
+                    inputStart = mark.start, inputEnd = mark.end,
+                    reading = reading.substring(mark.start, mark.end),
+                    surface = surface,
+                    sources = rs.flatMap { it.sources }.toSet(),
+                    bestPoolRank = rs.maxOf { it.bestPoolRank },
+                    bestScore = rs.minOf { it.bestScore },
+                    latticeCost = rs.sumOf { it.latticeCost },
+                    candidateType = rs.first().candidateType,
+                    expressionFeature = rs.maxOf { it.expressionFeature },
+                    marginVsRival = rs.mapNotNull { it.marginVsRival }.minOrNull(),
+                )
             }
-            val classicalRecord = classicalExact ?: recordFor(classicalSurface)
-            val s9Record = recordFor(mark.surface)
-            val protected = (mark.start to mark.end) in protectedSpans ||
-                classicalWords.any { w ->
-                    w.start >= mark.start && w.end <= mark.end && (w.start to w.end) in protectedSpans
-                } ||
-                ProtectedSegments.isProtected(classicalExact, confirmedSurfaces)
+            fun recordFor(surface: String, words: List<ChipWord>): SegmentCandidateRecord? =
+                exactRecord(mark.start, mark.end, surface)
+                    ?: composedRecord(words, surface)
+                    ?: segmentRecords.filter { it.surface == surface }.maxByOrNull { it.bestScore }
+            val classicalChunkWords = classicalWords.filter { it.start >= mark.start && it.end <= mark.end }
+            val aiChunkWords = ai.words.filter { it.start >= mark.start && it.end <= mark.end }
+            val classicalExact = exactRecord(mark.start, mark.end, classicalSurface)
+            val classicalRecord = recordFor(classicalSurface, classicalChunkWords)
+            val s9Record = recordFor(mark.surface, aiChunkWords)
+            // 保護の根拠を集める。範囲・構成語の記録・確定表記のどれでも守る。
+            val protectedBy = LinkedHashSet<String>()
+            val spanKeys = listOf(mark.start to mark.end) +
+                classicalChunkWords.map { it.start to it.end }
+            for (key in spanKeys) {
+                if (key in protectedSpans) {
+                    val src = protectedSpanSources[key]
+                    if (src.isNullOrEmpty()) protectedBy += "span" else protectedBy += src
+                }
+            }
+            val classicalWordRecords = classicalChunkWords.mapNotNull {
+                exactRecord(it.start, it.end, it.output)
+            }
+            for (rec in listOfNotNull(classicalExact) + classicalWordRecords +
+                listOfNotNull(classicalRecord?.takeIf { it.inputStart == mark.start && it.inputEnd == mark.end })) {
+                for (src in rec.sources) {
+                    if (src == "user_dictionary" || src == "learned_dictionary") {
+                        protectedBy += "record:$src"
+                    }
+                }
+            }
+            if ((reading.substring(mark.start, mark.end) to classicalSurface) in confirmedSurfaces ||
+                classicalChunkWords.any {
+                    (reading.substring(it.start, it.end) to it.output) in confirmedSurfaces
+                }
+            ) {
+                protectedBy += "confirmed"
+            }
+            val protected = protectedBy.isNotEmpty()
             // pos_ratio はオフライン定義（古典表記中の chunk 開始位置 / 古典表記長）に合わせる。
             // 以前は読み位置 / 読み長で、学習分布とずれていた。
             val classicalTotalLen = classicalWords.sumOf { it.output.length }
@@ -294,6 +347,7 @@ object S9Discriminator {
                 decision = ProtectedSegments.decide(p, protected),
                 classicalRecordKnown = classicalRecord != null,
                 s9RecordKnown = s9Record != null,
+                protectedBy = protectedBy,
             )
         }
         shadowSink?.invoke(out)

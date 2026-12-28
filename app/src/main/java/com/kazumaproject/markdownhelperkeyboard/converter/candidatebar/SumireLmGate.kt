@@ -89,15 +89,22 @@ object SumireLmGate {
      * 影が既定オフの間は集約自体をしないので挙動・速度とも不変。
      * 記録点はオフライン segments.tsv と同じ（h57＋depcue＋topic＋表現バンク後、歯止め前）。
      */
-    @Volatile
-    private var lastSegmentInput: String? = null
-
-    @Volatile
-    private var lastSegmentRecords: List<SegmentCandidateRecord> = emptyList()
+    // 読みごとの小さなLRU。以前は1スロットで、チップ範囲の再変換（部分読み）や
+    // 予測の変換が挟まると全文の記録が消え、known率が実機で下がっていた（2026-12-28）。
+    private const val SEGMENT_RECORD_CACHE = 8
+    private val segmentRecordCache = object : LinkedHashMap<String, List<SegmentCandidateRecord>>(16, 0.75f, true) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<String, List<SegmentCandidateRecord>>?,
+        ): Boolean = size > SEGMENT_RECORD_CACHE
+    }
 
     /** [input] に対する直近の区間候補記録。読みが違えば空（古い記録で素性を汚さない）。 */
     fun segmentRecordsFor(input: String): List<SegmentCandidateRecord> =
-        if (input == lastSegmentInput) lastSegmentRecords else emptyList()
+        synchronized(segmentRecordCache) { segmentRecordCache[input] ?: emptyList() }
+
+    private fun rememberSegmentRecords(input: String, records: List<SegmentCandidateRecord>) {
+        synchronized(segmentRecordCache) { segmentRecordCache[input] = records }
+    }
 
     /**
      * 数字の歯止め（2026-12-09）: ラティス 1 位にある数字（5時・41分）を、並べ替えが数字の無い表記（誤字・よんじゅう…）に
@@ -256,10 +263,13 @@ object SumireLmGate {
         val pool = poolWithRank.map { it.first }
         // ユーザー辞書・学習辞書の語を含む経路が先頭なら守る（学習はラティスの中で効くので、学習した文は Sumire 自身の
         // 1 位になる。ここで差し替えると、直した変換が次も LM の好みに戻されて学習が効かない）。
-        if (pool.isEmpty() || pool[0].type == CANDIDATE_TYPE_USER_DICTIONARY || pool[0].type == CANDIDATE_TYPE_LEARNED_DICTIONARY) return null
-        // 入力そのもの（はい 等、ExactInputCandidatePromotionPolicy の対象）が先頭なら並べ替えない。本家 #1442 は左文脈で
-        // はい→肺 に替わるのを、並べ替えの後に先頭へ戻して防いだ。ここでは並べ替え自体をしない。
-        if (pool[0].string == input && ExactInputCandidatePromotionPolicy.isPromotedInput(input)) return null
+        if (pool.isEmpty()) return null
+        // ユーザー辞書・学習辞書が先頭、または入力そのもの（はい 等）が先頭なら並べ替えない。
+        // ただし影評価中は区間記録だけ作る: ここで何も残さないと、守るべき文ほど
+        // classical_known が落ちて保護の発火も診断で見えなかった（2026-12-28）。
+        val protectedTop = pool[0].type == CANDIDATE_TYPE_USER_DICTIONARY ||
+            pool[0].type == CANDIDATE_TYPE_LEARNED_DICTIONARY
+        val exactTop = pool[0].string == input && ExactInputCandidatePromotionPolicy.isPromotedInput(input)
         val inputs = pool.mapIndexed { idx, c ->
             val rank = poolWithRank[idx].second
             val segs = segmentsOf(c)
@@ -272,6 +282,49 @@ object SumireLmGate {
                 tokens = segs.map { it.output },
                 readings = segs.map { if (it.inputStart in 0..it.inputEnd && it.inputEnd <= input.length) input.substring(it.inputStart, it.inputEnd) else "" },
             )
+        }
+        val wantSegments = segmentSink != null || S9Discriminator.shadowEnabled || pauseShadowEnabled
+        val exprBank = if (expressionBankWeight != 0.0 || wantSegments) {
+            ScreenContextStore.expressionBank(ScreenContextStore.inputPackage.ifEmpty { "eval" }, System.currentTimeMillis())
+        } else null
+        fun recordSegments(scores: DoubleArray) {
+            val records = SegmentCandidates.aggregate(
+                input = input,
+                pool = pool.map { it.string },
+                segments = pool.map { segmentsOf(it) },
+                scores = scores.copyOf(),
+                latticeCosts = pool.map { it.score },
+                candidateTypes = pool.map { it.type.toInt() },
+                expressionBank = exprBank,
+            )
+            rememberSegmentRecords(input, records)
+            segmentSink?.invoke(records)
+        }
+        if (protectedTop || exactTop) {
+            // 打鍵中（pool50）は停止時pool拡大で記録し直すので採点しない（速度）。
+            // 停止時（poolLimit > poolSize）か、停止時影が無い影評価ではここで記録する。
+            val recordHere = segmentSink != null ||
+                (S9Discriminator.shadowEnabled && (poolLimit > poolSize || !pauseShadowEnabled))
+            if (recordHere) {
+                val scores = reranker.score(leftContext, inputs)
+                contextBonus?.let { bonus ->
+                    val add = bonus.bonuses(inputs.map { it.tokens }, scores)
+                    for (k in scores.indices) scores[k] += add[k]
+                }
+                if (dependencyCue) DependencyCue.promote(inputs.map { it.tokens }, inputs.map { it.readings }, scores)
+                TopicCue.promote(inputs.map { it.tokens }, inputs.map { it.readings }, scores, leftContext,
+                    com.kazumaproject.markdownhelperkeyboard.converter.graph.ContextLexicon.current()) { k ->
+                    pool[k].type == CANDIDATE_TYPE_USER_DICTIONARY || pool[k].type == CANDIDATE_TYPE_LEARNED_DICTIONARY
+                }
+                if (expressionBankWeight != 0.0 && exprBank != null) {
+                    val now = System.currentTimeMillis()
+                    for (k in scores.indices) {
+                        scores[k] += expressionBankWeight * exprBank.candidateFeature(inputs[k].tokens, now)
+                    }
+                }
+                recordSegments(scores)
+            }
+            return null
         }
         val typed = reranker as? com.kazumaproject.markdownhelperkeyboard.converter.sumirelm.SumireLmTyped
         val feats: List<Map<String, Double>>?
@@ -304,10 +357,6 @@ object SumireLmGate {
         stageTops?.add("topic" to topByScore())
         // 表現バンク素性（段階1影評価、既定オフ）: 画面・相手・確定の表現そのものとの一致。
         // 既存の文脈加点（ラティス・話題）と二重計上になるため、重みは測定で決めるまで 0。
-        val wantSegments = segmentSink != null || S9Discriminator.shadowEnabled || pauseShadowEnabled
-        val exprBank = if (expressionBankWeight != 0.0 || wantSegments) {
-            ScreenContextStore.expressionBank(ScreenContextStore.inputPackage.ifEmpty { "eval" }, System.currentTimeMillis())
-        } else null
         if (expressionBankWeight != 0.0 && exprBank != null) {
             val now = System.currentTimeMillis()
             for (k in scores.indices) {
@@ -315,20 +364,7 @@ object SumireLmGate {
             }
         }
         stageTops?.add("exprbank" to topByScore())
-        if (wantSegments) {
-            val records = SegmentCandidates.aggregate(
-                input = input,
-                pool = pool.map { it.string },
-                segments = pool.map { segmentsOf(it) },
-                scores = scores.copyOf(),
-                latticeCosts = pool.map { it.score },
-                candidateTypes = pool.map { it.type.toInt() },
-                expressionBank = exprBank,
-            )
-            lastSegmentRecords = records
-            lastSegmentInput = input
-            segmentSink?.invoke(records)
-        }
+        if (wantSegments) recordSegments(scores)
         // 同点は Sumire の順を保つ。
         var order = pool.indices.sortedWith(compareByDescending<Int> { scores[it] }.thenBy { it })
         fun mark(name: String) { stageTops?.add(name to pool[order[0]].string) }

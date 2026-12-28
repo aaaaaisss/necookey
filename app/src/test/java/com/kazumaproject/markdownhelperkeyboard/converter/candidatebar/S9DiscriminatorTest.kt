@@ -70,6 +70,43 @@ class S9DiscriminatorTest {
         assertTrue(SumireLmGate.segmentRecordsFor("ぜんぜんちがうよみ").isEmpty())
     }
 
+    @Test fun multiWordChunkRecordIsComposedAndWordRecordProtects() {
+        S9Discriminator.shadowEnabled = true
+        // chunk（0..6）が2語にまたがり、連結表記の記録は無いが構成語の記録はある
+        val words = listOf(ChipWord(0, 4, "半身"), ChipWord(4, 6, "勝ち"), ChipWord(6, 8, "です"))
+        val ai = AiTop(5000.0, listOf(ChipWord(0, 6, "阪神勝"), ChipWord(6, 8, "です")))
+        val marks = listOf(AiMark(0, 6, "阪神勝"))
+        val records = listOf(
+            SegmentCandidateRecord(0, 4, "はんしん", "半身", setOf("learned_dictionary"), 0, 3.0, 0, 3, 0.0, 1.0),
+            SegmentCandidateRecord(4, 6, "かち", "勝ち", setOf("lattice"), 2, 2.0, 0, 1, 0.0, 0.5),
+            SegmentCandidateRecord(0, 4, "はんしん", "阪神", setOf("lattice"), 5, 4.0, 0, 1, 0.0, -1.0),
+            SegmentCandidateRecord(4, 6, "かち", "勝", setOf("lattice"), 7, 1.0, 0, 1, 0.0, -0.5),
+        )
+        val d = S9Discriminator.shadowEvaluate(
+            "はんしんかちです", words, marks, ai, emptySet(),
+            segmentRecords = records, hasContext = true,
+        ).single()
+        assertTrue("構成語から合成してknownになる", d.classicalRecordKnown)
+        assertTrue(d.protected)
+        assertTrue("record:learned_dictionary" in d.protectedBy)
+        assertEquals(ProtectedSegments.Decision.KEEP_CLASSICAL, d.decision)
+    }
+
+    @Test fun spanSourcesAndConfirmedAreReportedAsProtectedBy() {
+        S9Discriminator.shadowEnabled = true
+        val words = listOf(ChipWord(0, 4, "半身"), ChipWord(4, 6, "勝った"))
+        val ai = AiTop(5000.0, listOf(ChipWord(0, 4, "阪神"), ChipWord(4, 6, "勝った")))
+        val marks = listOf(AiMark(0, 4, "阪神"))
+        val d = S9Discriminator.shadowEvaluate(
+            "はんしんかった", words, marks, ai, setOf(0 to 4),
+            protectedSpanSources = mapOf((0 to 4) to setOf("history")),
+            confirmedSurfaces = setOf("はんしん" to "半身"),
+            hasContext = true,
+        ).single()
+        assertTrue(d.protected)
+        assertTrue("history" in d.protectedBy && "confirmed" in d.protectedBy)
+    }
+
     @Test fun candidateTypeSourcesProtect() {
         val record = SegmentCandidateRecord(
             inputStart = 0, inputEnd = 4, reading = "はんしん", surface = "半身",

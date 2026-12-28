@@ -48,6 +48,11 @@ object Phase1Diagnostics {
     private var protectedDecisions = 0
     private var classicalKnown = 0
     private var s9Known = 0
+    private var protectionChecks = 0
+    private var protectionRunsWith = 0
+    private var protectionSpans = 0
+    private val protectionSourceCounts = HashMap<String, Int>()
+    private val protectedByCounts = HashMap<String, Int>()
 
     private var pauseRuns = 0
     private var pauseChanged = 0
@@ -62,6 +67,8 @@ object Phase1Diagnostics {
         messageSum = 0.0; droppedUiSum = 0.0; fullWidthSum = 0.0; boundsKnownSum = 0.0
         decisions = 0; autoAdopt = 0; mark = 0; keepClassical = 0
         protectedDecisions = 0; classicalKnown = 0; s9Known = 0
+        protectionChecks = 0; protectionRunsWith = 0; protectionSpans = 0
+        protectionSourceCounts.clear(); protectedByCounts.clear()
         pauseRuns = 0; pauseChanged = 0
         s9Ms.clear(); pauseMs.clear(); acceptance.clear()
     }
@@ -97,8 +104,29 @@ object Phase1Diagnostics {
                     ProtectedSegments.Decision.KEEP_CLASSICAL -> keepClassical++
                 }
                 if (d.protected) protectedDecisions++
+                for (src in d.protectedBy) {
+                    protectedByCounts[src] = (protectedByCounts[src] ?: 0) + 1
+                }
                 if (d.classicalRecordKnown) classicalKnown++
                 if (d.s9RecordKnown) s9Known++
+            }
+        }
+    }
+
+    /**
+     * S9を走らせた文ごとの保護範囲チェック。食い違いが無くても数えるので、
+     * 「保護範囲自体が取れていない」のか「食い違いが保護区間に無かった」のか
+     * 診断で切り分けられる（protected=0 の切り分け、2026-12-28）。
+     * [sourceCounts] は範囲ごとの根拠の件数（learned_dictionary 等）。
+     */
+    fun recordProtectionCheck(spanCount: Int, sourceCounts: Map<String, Int>) {
+        if (!enabled) return
+        synchronized(lock) {
+            protectionChecks++
+            if (spanCount > 0) protectionRunsWith++
+            protectionSpans += spanCount
+            for ((src, n) in sourceCounts) {
+                protectionSourceCounts[src] = (protectionSourceCounts[src] ?: 0) + n
             }
         }
     }
@@ -178,6 +206,16 @@ object Phase1Diagnostics {
                 "protected=$protectedDecisions protected_rate=${ratio(protectedDecisions, decisions)} " +
                 "classical_known_rate=${ratio(classicalKnown, decisions)} s9_known_rate=${ratio(s9Known, decisions)}"
         )
+        fun srcCounts(m: Map<String, Int>): String =
+            listOf(
+                "learned_dictionary", "user_dictionary", "history", "confirmed",
+                "record:learned_dictionary", "record:user_dictionary", "span",
+            ).joinToString(" ") { "$it=${m[it] ?: 0}" }
+        sb.appendLine(
+            "protection: checks=$protectionChecks runs_with_protected=$protectionRunsWith " +
+                "spans=$protectionSpans " + srcCounts(protectionSourceCounts)
+        )
+        sb.appendLine("protected_by: " + srcCounts(protectedByCounts))
         sb.appendLine(
             "latency_ms: s9 n=${s9Ms.size} p50=${percentile(s9Ms, 0.50)} p95=${percentile(s9Ms, 0.95)} " +
                 "pause_pool n=${pauseMs.size} p50=${percentile(pauseMs, 0.50)} p95=${percentile(pauseMs, 0.95)}"

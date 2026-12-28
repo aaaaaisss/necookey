@@ -28,9 +28,12 @@ class Phase1DiagnosticsTest {
                     S9Discriminator.ShadowDecision(
                         2, 4, "辞書", "別", 0.9, true,
                         ProtectedSegments.Decision.KEEP_CLASSICAL,
+                        protectedBy = setOf("history"),
                     ),
                 )
             )
+            Phase1Diagnostics.recordProtectionCheck(2, mapOf("history" to 1, "user_dictionary" to 1))
+            Phase1Diagnostics.recordProtectionCheck(0, emptyMap())
             Phase1Diagnostics.recordS9Ms(12)
             Phase1Diagnostics.recordPause(80, topChanged = false)
             Phase1Diagnostics.recordAcceptance(Phase1Diagnostics.Provenance.S9_AUTO, true)
@@ -38,6 +41,10 @@ class Phase1DiagnosticsTest {
             assertTrue(s.contains("partner_rate=1.000"))
             assertTrue(s.contains("protected_rate=0.500"))
             assertTrue(s.contains("classical_known_rate=0.500"))
+            assertTrue(s.contains("protection: checks=2 runs_with_protected=1 spans=2"))
+            assertTrue(s.contains("user_dictionary=1"))
+            assertTrue(s.contains("protected_by:"))
+            assertTrue(s.contains("history=1"))
             assertTrue(s.contains("acceptance[S9_AUTO]: accepted=1"))
             assertTrue(!s.contains("古典"))
         } finally {
