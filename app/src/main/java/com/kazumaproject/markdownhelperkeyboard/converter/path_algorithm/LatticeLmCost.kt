@@ -84,7 +84,41 @@ object LatticeLmCost {
         if (node.mozcNodeType == MozcNodeType.EOS || node.tango == "EOS") return 0
         if (userDictNeutral && isUserDict(node)) return userDictCorrection(t)
         val bos = prev.mozcNodeType == MozcNodeType.BOS || prev.tango == "BOS"
-        val c = t.correction(if (bos) leftWord(t) else lmContextWord(prev).let { if (oovSplit != 0 && !(userDictNeutral && isUserDict(prev))) t.contextWord(it) else it }, lmWord(node))
+        val word = node.lmWordCache ?: lmWord(node).also { node.lmWordCache = it }
+        if (!node.lmWordHashValid) {
+            node.lmWordHash = wordHash(word)
+            node.lmWordHashValid = true
+        }
+        val hw = node.lmWordHash
+        val wi = t.wordIndex(hw)
+        val prevWord: String?
+        val hv: Int
+        if (bos) {
+            prevWord = leftWord(t)
+            hv = if (prevWord == null) 0 else wordHash(prevWord)
+        } else if (oovSplit != 0 && !(userDictNeutral && isUserDict(prev))) {
+            if (prev.lmContextCacheTable === t && prev.lmContextCacheOovSplit == oovSplit) {
+                prevWord = prev.lmContextCache
+                hv = prev.lmContextHash
+            } else {
+                val context = t.contextWord(lmContextWord(prev))
+                prev.lmContextCache = context
+                prev.lmContextCacheTable = t
+                prev.lmContextCacheOovSplit = oovSplit
+                prev.lmContextHash = wordHash(context)
+                prevWord = context
+                hv = prev.lmContextHash
+            }
+        } else {
+            prevWord = lmContextWord(prev)
+            hv = wordHash(prevWord)
+        }
+        // 表にある語の補正は (hv, hw) だけで決まる（分割見積もりは表に無い語だけ）ので対で覚える。
+        val c = if (wi >= 0 && prevWord != null) {
+            cachedPairCorrection(t, hv, hw) { t.correction(prevWord, hv, word, hw, wi) }
+        } else {
+            t.correction(prevWord, hv, word, hw, wi)
+        }
         var pen = 0
         if (rareMode == 3) {
             // 短い珍しい漢字語（征矢＝そや、死体＝したい）が助詞・語尾をのみ込むのを抑える（2026-12-07）
@@ -94,6 +128,94 @@ object LatticeLmCost {
             if (rare) pen = rarePen
         }
         return (if (scale == 1f) c else Math.round(c * scale)) + pen
+    }
+
+
+    /**
+     * 対 (hv, hw) ごとの補正キャッシュ（打鍵をまたいで再利用。同じ対は毎打鍵・全経路で
+     * 何度も引かれるため）。値は表と設定（oovSplit/uniBeta/muScale）が同じ間だけ有効で、
+     * 変わったら捨てる。スレッドごとに持ち、変換結果はキャッシュ有無で変わらない。
+     * 文字列キーにすると短い CJK 文字列のハッシュ計算が表引きより高くつくので、
+     * 64bit キーの開番地表にする。
+     */
+    private class PairCorrectionCache {
+        var table: Table? = null
+        var oovSplit: Int = Int.MIN_VALUE
+        var uniBetaBits: Int = 0
+        var muScaleBits: Int = 0
+        private var keys = LongArray(1 shl 15)
+        private var values = IntArray(keys.size)
+        private var stamps = IntArray(keys.size)
+        private var generation = 1
+        private var size = 0
+
+        fun prepare(t: Table) {
+            if (table === t && oovSplit == LatticeLmCost.oovSplit &&
+                uniBetaBits == LatticeLmCost.uniBeta.toRawBits() &&
+                muScaleBits == LatticeLmCost.muScale.toRawBits()
+            ) return
+            table = t
+            oovSplit = LatticeLmCost.oovSplit
+            uniBetaBits = LatticeLmCost.uniBeta.toRawBits()
+            muScaleBits = LatticeLmCost.muScale.toRawBits()
+            generation++
+            if (generation == 0) {
+                stamps.fill(0)
+                generation = 1
+            }
+            size = 0
+        }
+
+        fun get(key: Long): Int? {
+            var slot = mix(key) and (keys.size - 1)
+            while (stamps[slot] == generation) {
+                if (keys[slot] == key) return values[slot]
+                slot = (slot + 1) and (keys.size - 1)
+            }
+            return null
+        }
+
+        fun put(key: Long, value: Int) {
+            if (size > keys.size / 2) {
+                generation++
+                if (generation == 0) {
+                    stamps.fill(0)
+                    generation = 1
+                }
+                size = 0
+            }
+            var slot = mix(key) and (keys.size - 1)
+            while (stamps[slot] == generation) {
+                if (keys[slot] == key) {
+                    values[slot] = value
+                    return
+                }
+                slot = (slot + 1) and (keys.size - 1)
+            }
+            stamps[slot] = generation
+            keys[slot] = key
+            values[slot] = value
+            size++
+        }
+
+        private fun mix(key: Long): Int {
+            var x = (key xor (key ushr 32)).toInt()
+            x *= -0x61c88647
+            x = x xor (x ushr 15)
+            return x
+        }
+    }
+
+    private val pairCacheLocal = ThreadLocal<PairCorrectionCache>()
+
+    private inline fun cachedPairCorrection(t: Table, hv: Int, hw: Int, compute: () -> Int): Int {
+        val cache = pairCacheLocal.get() ?: PairCorrectionCache().also { pairCacheLocal.set(it) }
+        cache.prepare(t)
+        val key = (hv.toLong() shl 32) or (hw.toLong() and 0xFFFF_FFFFL)
+        cache.get(key)?.let { return it }
+        val value = compute()
+        cache.put(key, value)
+        return value
     }
 
     /** 診断用: ノードを表で引くときの語。 */
@@ -189,10 +311,12 @@ object LatticeLmCost {
             return logProbQ(prev, hw, wordIndex(hw))
         }
 
-        private fun logProbQ(prev: String?, hw: Int, wi: Int): Int {
+        private fun logProbQ(prev: String?, hw: Int, wi: Int): Int =
+            logProbQ(prev, if (prev == null) 0 else wordHash(prev), hw, wi)
+
+        private fun logProbQ(prev: String?, hv: Int, hw: Int, wi: Int): Int {
             val lp1w = if (wi >= 0) lp1[wi].toInt() else lfloorQ
             if (prev == null) return lp1w
-            val hv = wordHash(prev)
             val vi = wordIndex(hv)
             if (wi >= 0 && vi >= 0) {
                 val p = pairValue(pairKey(hv, hw))
@@ -213,6 +337,11 @@ object LatticeLmCost {
         fun correction(prev: String?, word: String): Int {
             val hw = wordHash(word)
             val wi = wordIndex(hw)
+            return correction(prev, if (prev == null) 0 else wordHash(prev), word, hw, wi)
+        }
+
+        /** [hv]/[hw]/[wi] を呼び出し側で求めた版（辺ごとのハッシュ・表引きの重複を避ける）。 */
+        fun correction(prev: String?, hv: Int, word: String, hw: Int, wi: Int): Int {
             if (wi < 0 && oovSplit >= 1 && word.length >= 2 && (oovSplit == 2 || hasKanji(word))) {
                 val parts = splitKnown(word)
                 if (parts != null) {
@@ -222,7 +351,7 @@ object LatticeLmCost {
                     return Math.rint(lam.toDouble() * (-eff / qs.toDouble()) + muScale * mu.toDouble()).toInt()
                 }
             }
-            val lpq = logProbQ(prev, hw, wi)
+            val lpq = logProbQ(prev, hv, hw, wi)
             val oov = if (wi >= 0) 0.0 else omega.toDouble()
             if (uniBeta == 1f && muScale == 1f) {
                 return Math.rint(lam.toDouble() * (-lpq / qs.toDouble()) + mu.toDouble() + oov).toInt()

@@ -39,6 +39,42 @@ class SumireLmTyped private constructor(
     private val unkCost = meta["unk_cost"]?.toDouble() ?: 20.0
     private val caseP = setOf("が", "を", "に", "で", "と", "へ", "から", "より", "まで", "は", "も")
 
+    // 表引きの事前解決（候補ごとに "$t.lp" の文字列生成・ハッシュ・feats の split/parse をしない）。
+    private val lpCb: Map<String, DoubleArray> =
+        cb.filterKeys { it.endsWith(".lp") }.mapKeys { it.key.removeSuffix(".lp") }
+    private val bwCb: Map<String, DoubleArray> =
+        cb.filterKeys { it.endsWith(".bw") }.mapKeys { it.key.removeSuffix(".bw") }
+    private val cntCb: Map<String, DoubleArray> =
+        cb.filterKeys { it.endsWith(".cnt") }.mapKeys { it.key.removeSuffix(".cnt") }
+
+    private class Block(
+        val type: String,
+        val tokChar: Boolean,
+        val tables: List<String>,
+        val caps: IntArray,
+        val unk: Double,
+        val out: String,
+        val table: String,
+        val uni: String,
+        val lognt: Double,
+        val oovLp: Double,
+    )
+
+    private val parsedBlocks: List<Block> = blocks.map { b ->
+        Block(
+            type = b.getValue("type"),
+            tokChar = b["tok"] == "char",
+            tables = b["tables"]?.split(',') ?: emptyList(),
+            caps = b["caps"]?.split(',')?.map { it.toInt() }?.toIntArray() ?: IntArray(0),
+            unk = b["unk"]?.toDouble() ?: 0.0,
+            out = b["out"] ?: "",
+            table = b["table"] ?: "",
+            uni = b["uni"] ?: "",
+            lognt = b["lognt"]?.toDouble() ?: 0.0,
+            oovLp = b["oov_lp"]?.toDoubleOrNull() ?: -8.0,
+        )
+    }
+
     private class Tok(val s: String, val id: Long, val cls: Int, val r: String)
 
     private fun charCls(c: Char): Int = when {
@@ -69,28 +105,28 @@ class SumireLmTyped private constructor(
         out.reverse(); return out
     }
 
-    private fun lp(t: String, i: Int) = cb.getValue("$t.lp")[tabs.getValue(t).field("lp", i)]
-    private fun bw(t: String, i: Int) = cb.getValue("$t.bw")[tabs.getValue(t).field("bw", i)]
-    private fun cnt(t: String, i: Int) = cb.getValue("$t.cnt")[tabs.getValue(t).field("cnt", i)]
+    private fun lp(t: String, i: Int) = lpCb.getValue(t)[tabs.getValue(t).lp(i)]
+    private fun bw(t: String, i: Int) = bwCb.getValue(t)[tabs.getValue(t).bw(i)]
+    private fun cnt(t: String, i: Int) = cntCb.getValue(t)[tabs.getValue(t).cnt(i)]
     /** 1回の採点内の表引きキャッシュ（pool拡大時の速度対策、点数は不変）。 */
     private class RunCache {
-        val find = HashMap<Pair<String, Long>, Int>()
+        val find = HashMap<String, HashMap<Long, Int>>()
         val tok = HashMap<Pair<String, String>, Tok>()
         val nfkc = HashMap<String, String>()
         val viterbi = HashMap<String, List<String>>()
     }
 
     private fun findC(cache: RunCache, t: String, h: Long): Int =
-        cache.find.getOrPut(t to h) { tabs.getValue(t).find(h) }
+        cache.find.getOrPut(t) { HashMap() }.getOrPut(h) { tabs.getValue(t).find(h) }
 
     private fun ucount(id: Long, t: String, cache: RunCache): Double {
         val i = findC(cache, t, id); return if (i >= 0) cnt(t, i) else 0.0
     }
 
     /** ARPA 後退（学習側 train3.py の補間値をそのまま lp/bw にしたもの）。x の from 以降の各位置の log p を caps ごとに合計。 */
-    private fun lm(b: Map<String, String>, x: LongArray, from: Int, f: HashMap<String, Double>, cache: RunCache) {
-        val tn = b.getValue("tables").split(','); val k0 = tn.size; val caps = b.getValue("caps").split(',').map { it.toInt() }
-        val unk = b.getValue("unk").toDouble(); val out = b.getValue("out"); val n = x.size
+    private fun lm(b: Block, x: LongArray, from: Int, f: HashMap<String, Double>, cache: RunCache) {
+        val tn = b.tables; val k0 = tn.size; val caps = b.caps
+        val unk = b.unk; val out = b.out; val n = x.size
         val found = Array(k0) { IntArray(n) { -1 } }
         for (j in max(0, from - 1) until n) for (k in 1..min(k0, j + 1)) {
             var h = x[j - k + 1]
@@ -118,8 +154,8 @@ class SumireLmTyped private constructor(
         x = x xor (x ushr 31); x *= -4658895280553007687L; x = x xor (x ushr 29); return x
     }
 
-    private fun frame(b: Map<String, String>, seq: List<Tok>, p0: Int, f: HashMap<String, Double>, cache: RunCache) {
-        val t = b.getValue("table"); val u = b.getValue("uni"); val lnt = b.getValue("lognt").toDouble(); val out = b.getValue("out")
+    private fun frame(b: Block, seq: List<Tok>, p0: Int, f: HashMap<String, Double>, cache: RunCache) {
+        val t = b.table; val u = b.uni; val lnt = b.lognt; val out = b.out
         val n = seq.size; var fn = 0; var fh = 0; var lc = 0.0; var pm = 0.0
         fun nxt(st: Int, maxd: Int, ok: (Int) -> Boolean): Int { for (d in 1..maxd) { val j = st + d; if (j < n && ok(j)) return j }; return -1 }
         fun add(k: Long, a: Long, c: Long) {
@@ -151,8 +187,8 @@ class SumireLmTyped private constructor(
 
     private fun isContent(t: Tok) = (t.cls == 1 || t.cls == 3 || t.cls == 4) && t.id >= 6 && CONT.containsMatchIn(t.s) && !NUM.matches(t.s)
 
-    private fun spmi(b: Map<String, String>, cand: List<Tok>, ctx: List<Tok>, common: Set<Long>, f: HashMap<String, Double>, cache: RunCache) {
-        val t = b.getValue("table"); val u = b.getValue("uni"); val lnt = b.getValue("lognt").toDouble(); val out = b.getValue("out")
+    private fun spmi(b: Block, cand: List<Tok>, ctx: List<Tok>, common: Set<Long>, f: HashMap<String, Double>, cache: RunCache) {
+        val t = b.table; val u = b.uni; val lnt = b.lognt; val out = b.out
         val cw = cand.filter { isContent(it) }.map { it.id }; val all = (cw + ctx.filter { isContent(it) }.map { it.id }).toSortedSet()
         var ss = 0.0; var sm = 0.0; var sn = 0
         for (bw in cw.toSortedSet()) {
@@ -170,9 +206,9 @@ class SumireLmTyped private constructor(
         f["${out}_sum"] = ss; f["${out}_max"] = sm; f["${out}_n"] = sn.toDouble()
     }
 
-    private fun rs(b: Map<String, String>, cand: List<Tok>, f: HashMap<String, Double>, cache: RunCache) {
-        val t = b.getValue("table"); val out = b.getValue("out")
-        val oovLp = b["oov_lp"]?.toDoubleOrNull() ?: -8.0
+    private fun rs(b: Block, cand: List<Tok>, f: HashMap<String, Double>, cache: RunCache) {
+        val t = b.table; val out = b.out
+        val oovLp = b.oovLp
         var s = 0.0; var mn = 0.0; var kana = 0; var oov = 0; var any = false
         for (x in cand) {
             if (x.r.isEmpty()) continue
@@ -234,8 +270,8 @@ class SumireLmTyped private constructor(
         for ((ri, cd) in cands.withIndex()) {
             f.clear(); val ct = toks[ri]; val seq = pre + ct
             val st = nfkcC(cd.surface)
-            for (b in blocks) when (b.getValue("type")) {
-                "lm" -> if (b["tok"] == "char") {
+            for (b in parsedBlocks) when (b.type) {
+                "lm" -> if (b.tokChar) {
                     val x = (cch + st.codePoints().toArray().map { it.toLong() }).toLongArray(); lm(b, x, cch.size, f, cache)
                 } else lm(b, seq.map { it.id }.toLongArray(), pre.size, f, cache)
                 "frame" -> frame(b, seq, pre.size, f, cache)

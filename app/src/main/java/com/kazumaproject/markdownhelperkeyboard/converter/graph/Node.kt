@@ -132,6 +132,21 @@ data class Node(
     /** 出自ビット（NodeProvenance）。記録のみ、既定ではコストに効かない。 */
     var provenance: Int = NodeProvenance.NONE,
 ) {
+    /** FindPath の後方探索が割り当てる一時 ID（探索のたびに上書き。equals/hashCode には含めない）。 */
+    var searchId: Int = -1
+    /** 文節区切り探索用の一時 ID（同上）。 */
+    var searchSplitId: Int = -1
+
+    /** LatticeLmCost 用キャッシュ（表記は不変なので語とハッシュは使い回せる）。 */
+    var lmWordCache: String? = null
+    var lmWordHash: Int = 0
+    var lmWordHashValid: Boolean = false
+    /** 文脈語キャッシュ（表と oovSplit が同じ間だけ有効）。 */
+    var lmContextCache: String? = null
+    var lmContextCacheTable: Any? = null
+    var lmContextCacheOovSplit: Int = Int.MIN_VALUE
+    var lmContextHash: Int = 0
+
     override fun toString(): String {
         return this.tango
     }

@@ -26,7 +26,6 @@ import com.kazumaproject.markdownhelperkeyboard.converter.trace.CandidateTrace
 import com.kazumaproject.markdownhelperkeyboard.converter.trace.ForwardDpTrace
 import com.kazumaproject.markdownhelperkeyboard.converter.trace.PenaltyTrace
 import timber.log.Timber
-import java.util.IdentityHashMap
 import java.util.PriorityQueue
 
 class FindPath(
@@ -48,6 +47,24 @@ class FindPath(
 
     @Volatile
     private var forwardDpCache: ForwardDpCache? = null
+
+    /**
+     * 後方探索スクラッチの再利用（打鍵ごとの確保・テーブル成長を避ける）。変換は単一スレッド
+     * 実行器＋セッション mutex で直列だが、念のためスレッドごとに分け、再入時は新規を使う。
+     * 中身は begin() が毎回初期化するので結果は変わらない。
+     */
+    private val scratchLocal = ThreadLocal<BackwardSearchScratch>()
+    private val scratchInUse = ThreadLocal<Boolean>()
+
+    private fun acquireScratch(): BackwardSearchScratch {
+        if (scratchInUse.get() == true) return BackwardSearchScratch()
+        scratchInUse.set(true)
+        return scratchLocal.get() ?: BackwardSearchScratch().also { scratchLocal.set(it) }
+    }
+
+    private fun releaseScratch(scratch: BackwardSearchScratch) {
+        if (scratch === scratchLocal.get()) scratchInUse.set(false)
+    }
 
     internal class PathQueueElement {
         lateinit var node: Node
@@ -252,15 +269,13 @@ class FindPath(
      */
     internal class BackwardSearchScratch {
         val queue = PathPriorityQueue()
-        val nodeIds = IdentityHashMap<Node, Int>()
-        val splitNodeIds = IdentityHashMap<Node, Int>()
         private val splitNodeIdByKey = HashMap<SplitNodeSemanticKey, Int>()
         val bestBackwardCostByState = StateCostTable()
         val bestSplitCostsByState = KBestStateCostTable(MAX_BUNSETSU_SPLIT_PATTERNS)
         val expansionCache = ExpansionCache()
         val charPathArena = CharPathArena()
 
-        private val queueElementPool = ArrayList<PathQueueElement>()
+        private val queueElementPool = ArrayList<PathQueueElement>(4096)
         private var queueElementCount = 0
         var requiredSuffixNodeCount: Int = 0
             private set
@@ -286,9 +301,9 @@ class FindPath(
             expansionCacheHitCount = 0
             expansionCacheMissCount = 0
             if (!preserveNodeIds) {
-                nodeIds.clear()
                 expansionCache.reset()
-                queueElementPool.clear()
+                // queueElementPool は保持する: 要素は set() で全フィールド上書きされ、
+                // insertionOrder も add() で振り直されるため、再利用しても結果は変わらない。
             } else {
                 // Expansion keys include the predecessor-list identity. A one-character append
                 // replaces the restored frontier list, while older pruned lists retain their
@@ -302,17 +317,19 @@ class FindPath(
                 boundaryMode = boundaryMode,
             )
             requiredSuffixNodeCount = ngramRuleScorer.requiredSuffixNodeCount
-            if (!nodeIds.containsKey(BOS)) nodeIds[BOS] = nodeIds.size
+            // ID はノード自体に持たせる（IdentityHashMap 引きをホットパスから外す）。
+            // 割り当て順は従来（BOS 先頭、グラフ走査順）と同じなので ID の値も同じ。
+            var nextId = 0
+            BOS.searchId = nextId++
             graph.values.forEach { nodes ->
                 nodes.forEach { node ->
-                    if (!nodeIds.containsKey(node)) nodeIds[node] = nodeIds.size
+                    if (node !== BOS) node.searchId = nextId++
                 }
             }
         }
 
         fun reset() {
             queue.clear()
-            nodeIds.clear()
             bestBackwardCostByState.clear()
             bestSplitCostsByState.clear()
             expansionCache.reset()
@@ -374,7 +391,6 @@ class FindPath(
             graph: MutableMap<Int, MutableList<Node>>,
             ngramRuleScorer: NgramRuleScorer,
         ) {
-            splitNodeIds.clear()
             splitNodeIdByKey.clear()
             fun register(node: Node) {
                 val firstYomi = node.yomiUsed.firstOrNull()
@@ -390,7 +406,7 @@ class FindPath(
                     startsWithAsciiAlphabet = firstYomi != null &&
                         (firstYomi in 'a'..'z' || firstYomi in 'A'..'Z'),
                 )
-                splitNodeIds[node] = splitNodeIdByKey.getOrPut(key) { splitNodeIdByKey.size }
+                node.searchSplitId = splitNodeIdByKey.getOrPut(key) { splitNodeIdByKey.size }
             }
             register(BOS)
             graph.values.forEach { nodes -> nodes.forEach(::register) }
@@ -1169,7 +1185,8 @@ class FindPath(
         val foundStrings = HashSet<String>()
         val ngramRuleScorer = ngramRuleScorerProvider()
 
-        val searchScratch = BackwardSearchScratch()
+        val searchScratch = acquireScratch()
+        try {
         searchScratch.begin(
             graph = graph,
             preserveNodeIds = false,
@@ -1251,6 +1268,9 @@ class FindPath(
         }
 
         return resultFinal
+        } finally {
+            releaseScratch(searchScratch)
+        }
     }
 
     private fun forwardDp(
@@ -1395,21 +1415,20 @@ class FindPath(
         scratch: BackwardSearchScratch,
     ): ExpansionList {
         val currentNode = element.node
-        val nodeIds = scratch.nodeIds
-        val currentNodeId = nodeIds.getValue(currentNode)
+        val currentNodeId = currentNode.searchId
         val suffixCount = scratch.requiredSuffixNodeCount
         val nextNode1Id = if (suffixCount >= 1) {
-            element.next?.node?.let(nodeIds::getValue) ?: -1
+            element.next?.node?.searchId ?: -1
         } else {
             -1
         }
         val nextNode2Id = if (suffixCount >= 2) {
-            element.next?.next?.node?.let(nodeIds::getValue) ?: -1
+            element.next?.next?.node?.searchId ?: -1
         } else {
             -1
         }
         val nextNode3Id = if (suffixCount >= 3) {
-            element.next?.next?.next?.node?.let(nodeIds::getValue) ?: -1
+            element.next?.next?.next?.node?.searchId ?: -1
         } else {
             -1
         }
@@ -1493,13 +1512,12 @@ class FindPath(
         ) DIGIT_OUTPUT_PENALTY else 0
         val backwardCost = element.backwardCost + localCost - digitLicense
         val sourceMask = element.sourceMask or previousNode.candidateSource.toMask()
-        val nodeIds = scratch.nodeIds
         if (
             !scratch.bestBackwardCostByState.putIfLower(
-                nodeIdentity = nodeIds.getValue(previousNode),
-                nextIdentity1 = nodeIds.getValue(element.node),
-                nextIdentity2 = element.next?.node?.let(nodeIds::getValue) ?: -1,
-                nextIdentity3 = element.next?.next?.node?.let(nodeIds::getValue) ?: -1,
+                nodeIdentity = previousNode.searchId,
+                nextIdentity1 = element.node.searchId,
+                nextIdentity2 = element.next?.node?.searchId ?: -1,
+                nextIdentity3 = element.next?.next?.node?.searchId ?: -1,
                 outputPathId = outputPathId,
                 sourceMask = sourceMask,
                 cost = backwardCost,
@@ -1526,12 +1544,11 @@ class FindPath(
         scratch: BackwardSearchScratch,
     ): Boolean {
         val next = element.next ?: return true // The initial EOS element is not in the state table.
-        val nodeIds = scratch.nodeIds
         return scratch.bestBackwardCostByState.containsExactCost(
-            nodeIdentity = nodeIds.getValue(element.node),
-            nextIdentity1 = nodeIds.getValue(next.node),
-            nextIdentity2 = next.next?.node?.let(nodeIds::getValue) ?: -1,
-            nextIdentity3 = next.next?.next?.node?.let(nodeIds::getValue) ?: -1,
+            nodeIdentity = element.node.searchId,
+            nextIdentity1 = next.node.searchId,
+            nextIdentity2 = next.next?.node?.searchId ?: -1,
+            nextIdentity3 = next.next?.next?.node?.searchId ?: -1,
             outputPathId = element.outputPathId,
             sourceMask = element.sourceMask,
             cost = element.backwardCost,
@@ -1783,7 +1800,8 @@ class FindPath(
             systemNgramSafetyCandidateCount
         }
 
-        val searchScratch = BackwardSearchScratch()
+        val searchScratch = acquireScratch()
+        try {
         searchScratch.begin(
             graph = graph,
             preserveNodeIds = false,
@@ -1958,6 +1976,9 @@ class FindPath(
             splitPatternByCandidateString = splitPatternByCandidateString,
             systemNgramMatchedCandidates = systemNgramMatchedCandidates,
         )
+        } finally {
+            releaseScratch(searchScratch)
+        }
     }
 
     fun backwardAStarWithBunsetsuWithLog(
@@ -2321,23 +2342,22 @@ class FindPath(
             val element = queue.poll() ?: break
             val currentNode = element.node
             if (currentNode.tango != "EOS") {
-                val nodeIds = scratch.splitNodeIds
                 val suffixCount = scratch.requiredSuffixNodeCount
                 if (
                     !scratch.bestSplitCostsByState.contains(
-                        nodeIdentity = nodeIds.getValue(currentNode),
+                        nodeIdentity = currentNode.searchSplitId,
                         nextIdentity1 = if (suffixCount >= 1) {
-                            element.next?.node?.let(nodeIds::getValue) ?: -1
+                            element.next?.node?.searchId ?: -1
                         } else {
                             -1
                         },
                         nextIdentity2 = if (suffixCount >= 2) {
-                            element.next?.next?.node?.let(nodeIds::getValue) ?: -1
+                            element.next?.next?.node?.searchId ?: -1
                         } else {
                             -1
                         },
                         nextIdentity3 = if (suffixCount >= 3) {
-                            element.next?.next?.next?.node?.let(nodeIds::getValue) ?: -1
+                            element.next?.next?.next?.node?.searchId ?: -1
                         } else {
                             -1
                         },
@@ -2430,19 +2450,18 @@ class FindPath(
         } else {
             element.outputPathId
         }
-        val nodeIds = scratch.splitNodeIds
         val suffixCount = scratch.requiredSuffixNodeCount
         if (
             !scratch.bestSplitCostsByState.putIfAmongLowest(
-                nodeIdentity = nodeIds.getValue(previousNode),
-                nextIdentity1 = if (suffixCount >= 1) nodeIds.getValue(currentNode) else -1,
+                nodeIdentity = previousNode.searchSplitId,
+                nextIdentity1 = if (suffixCount >= 1) currentNode.searchSplitId else -1,
                 nextIdentity2 = if (suffixCount >= 2) {
-                    element.next?.node?.let(nodeIds::getValue) ?: -1
+                    element.next?.node?.searchId ?: -1
                 } else {
                     -1
                 },
                 nextIdentity3 = if (suffixCount >= 3) {
-                    element.next?.next?.node?.let(nodeIds::getValue) ?: -1
+                    element.next?.next?.node?.searchId ?: -1
                 } else {
                     -1
                 },
