@@ -263,6 +263,28 @@ object AdaptiveKeyShape {
         Cardinal.TOP_RIGHT -> -35.0; Cardinal.TAP -> 0.0
     }
 
+    /**
+     * 2段階フリックの内部スロットを、実際の指の動きの方向へ読み替える。
+     *
+     * 割り当て表の2段目は「1段目の方向を含む斜めスロット」で符号化されている。
+     * 例: RIGHT + BOTTOM_RIGHT は「右へフリックしてから右下へ」ではなく
+     * 「右へフリックしてから下へ曲げる」操作で、2段目の実方向は BOTTOM。
+     * 同方向の組（RIGHT + RIGHT、斜め同士も含む）は曲げていないので
+     * 1段階フリックであり、null を返す。
+     */
+    fun actualSecondDirection(first: Cardinal, slot: Cardinal): Cardinal? = when {
+        first == slot -> null
+        first == Cardinal.RIGHT && slot == Cardinal.BOTTOM_RIGHT -> Cardinal.BOTTOM
+        first == Cardinal.RIGHT && slot == Cardinal.TOP_RIGHT -> Cardinal.TOP
+        first == Cardinal.LEFT && slot == Cardinal.BOTTOM_LEFT -> Cardinal.BOTTOM
+        first == Cardinal.LEFT && slot == Cardinal.TOP_LEFT -> Cardinal.TOP
+        first == Cardinal.TOP && slot == Cardinal.TOP_RIGHT -> Cardinal.RIGHT
+        first == Cardinal.TOP && slot == Cardinal.TOP_LEFT -> Cardinal.LEFT
+        first == Cardinal.BOTTOM && slot == Cardinal.BOTTOM_RIGHT -> Cardinal.RIGHT
+        first == Cardinal.BOTTOM && slot == Cardinal.BOTTOM_LEFT -> Cardinal.LEFT
+        else -> slot
+    }
+
     val CARDINAL_DIRECTIONS: Set<Cardinal> = setOf(
         Cardinal.LEFT, Cardinal.TOP, Cardinal.RIGHT, Cardinal.BOTTOM,
     )

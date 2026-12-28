@@ -45,6 +45,7 @@ class KeyShapeCalibration(
         val label: String,
         val tapOutput: String = "",
         val firstOutputs: Map<AdaptiveKeyShape.Cardinal, String> = emptyMap(),
+        /** 実操作の方向の組（例: 右→下）。内部スロット表記ではない。 */
         val twoStepOutputs: Map<
             Pair<AdaptiveKeyShape.Cardinal, AdaptiveKeyShape.Cardinal>, String,
             > = emptyMap(),
@@ -124,7 +125,11 @@ class KeyShapeCalibration(
          * 実レイアウトから提示列を作る（最大32回）。
          * - タップ: キーボード全体に散らばった代表キー（領域モデルの材料）
          * - 1段階: 実際に割り当てのある方向だけ、方向の偏りを避けて選ぶ
-         * - 2段階: 実際に割り当てのある組み合わせだけ（同方向の2段目も含む）
+         * - 2段階: 実際に割り当てのある組み合わせだけ（実操作の方向で提示する）
+         *
+         * 選ぶキーは学習のために散らばらせるが、提示順はバラバラにしない。
+         * 左上から右下へキーごとにまとめ、同じキーでは
+         * タップ→1段階→2段階の順に確認する。
          */
         fun promptsFor(
             targets: List<CalibrationTarget>,
@@ -201,7 +206,61 @@ class KeyShapeCalibration(
                     .map { prompt(it, it.tapOutput, AdaptiveKeyShape.Cardinal.TAP) }
                 result = result + extra
             }
-            return result.take(maxPrompts.coerceAtLeast(1))
+            return sortForDisplay(result).take(maxPrompts.coerceAtLeast(1))
+        }
+
+        /**
+         * 提示順を目で追える形にする: 行ごとに左→右、同じキーは連続させ、
+         * キー内はタップ→1段階→2段階、方向は時計回り。
+         * 選択（散らばり・方向の多様性）自体は変えない。
+         */
+        private fun sortForDisplay(prompts: List<Prompt>): List<Prompt> {
+            if (prompts.size <= 1) return prompts
+            val rowOf = IntArray(prompts.size)
+            var row = 0
+            var anchorY: Double? = null
+            var anchorHeight = 0.0
+            for ((index, prompt) in prompts.withIndex()
+                .sortedBy { it.value.normalizedCenterY }) {
+                val anchor = anchorY
+                if (anchor == null) {
+                    anchorY = prompt.normalizedCenterY
+                    anchorHeight = prompt.normalizedHeight
+                } else if (prompt.normalizedCenterY - anchor >
+                    maxOf(0.04, minOf(anchorHeight, prompt.normalizedHeight) * 0.6)
+                ) {
+                    row++
+                    anchorY = prompt.normalizedCenterY
+                    anchorHeight = prompt.normalizedHeight
+                }
+                rowOf[index] = row
+            }
+            fun kindOrder(prompt: Prompt): Int = when {
+                prompt.isTwoStep -> 2
+                prompt.direction == AdaptiveKeyShape.Cardinal.TAP -> 0
+                else -> 1
+            }
+            fun directionOrder(dir: AdaptiveKeyShape.Cardinal?): Int = when (dir) {
+                AdaptiveKeyShape.Cardinal.TOP -> 0
+                AdaptiveKeyShape.Cardinal.TOP_RIGHT -> 1
+                AdaptiveKeyShape.Cardinal.RIGHT -> 2
+                AdaptiveKeyShape.Cardinal.BOTTOM_RIGHT -> 3
+                AdaptiveKeyShape.Cardinal.BOTTOM -> 4
+                AdaptiveKeyShape.Cardinal.BOTTOM_LEFT -> 5
+                AdaptiveKeyShape.Cardinal.LEFT -> 6
+                AdaptiveKeyShape.Cardinal.TOP_LEFT -> 7
+                else -> 8
+            }
+            return prompts.withIndex().sortedWith(
+                compareBy(
+                    { rowOf[it.index] },
+                    { it.value.normalizedCenterX },
+                    { it.value.normalizedCenterY },
+                    { kindOrder(it.value) },
+                    { directionOrder(it.value.direction) },
+                    { directionOrder(it.value.secondDirection) },
+                ),
+            ).map { it.value }
         }
 
         /** 空間的に散らばる代表キーを farthest-point sampling で選ぶ。 */

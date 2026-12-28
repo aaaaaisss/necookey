@@ -1,5 +1,7 @@
 package com.kazumaproject.custom_keyboard.view
 
+import com.kazumaproject.custom_keyboard.view.AdaptiveKeyShape.Cardinal
+
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -31,11 +33,11 @@ class KeyShapeCalibrationTest {
                     AdaptiveKeyShape.Cardinal.RIGHT to "え",
                     AdaptiveKeyShape.Cardinal.BOTTOM to "お",
                 ),
+                // 実操作の方向（内部スロットではない）。右→下で「ぜ」の型。
                 twoStepOutputs = mapOf(
                     (AdaptiveKeyShape.Cardinal.LEFT to AdaptiveKeyShape.Cardinal.TOP) to "き",
-                    // 同方向の2段目も実割り当てなら提示する
-                    (AdaptiveKeyShape.Cardinal.RIGHT to AdaptiveKeyShape.Cardinal.RIGHT) to "く",
-                    (AdaptiveKeyShape.Cardinal.TOP_LEFT to AdaptiveKeyShape.Cardinal.BOTTOM) to "け",
+                    (AdaptiveKeyShape.Cardinal.RIGHT to AdaptiveKeyShape.Cardinal.BOTTOM) to "ぜ",
+                    (AdaptiveKeyShape.Cardinal.TOP to AdaptiveKeyShape.Cardinal.RIGHT) to "け",
                 ),
                 normalizedCenterX = 0.125 + col * 0.25,
                 normalizedCenterY = 0.17 + row * 0.33,
@@ -77,12 +79,65 @@ class KeyShapeCalibrationTest {
             assertEquals(expected, prompt.outputLabel)
             assertEquals(target.label, prompt.label)
         }
-        // 2段階提示があり、斜め・同方向の組み合わせも候補になる
+        // 2段階提示は実操作の方向（右→下）で、斜めスロット表記にならない
         assertTrue(prompts.any { it.isTwoStep })
+        assertTrue(
+            prompts.filter { it.isTwoStep }.all {
+                it.secondDirection in AdaptiveKeyShape.CARDINAL_DIRECTIONS
+            },
+        )
         // タップ代表は空間的に散らばる（1か所に固まらない）
         val taps = prompts.filter { it.direction == AdaptiveKeyShape.Cardinal.TAP }
         assertTrue(taps.map { it.normalizedCenterX }.distinct().size >= 3)
         assertTrue(taps.map { it.normalizedCenterY }.distinct().size >= 2)
+    }
+
+    @Test
+    fun twoStepSlotDecodesToActualGesture() {
+        // 右フリック→下フリック（内部スロットは RIGHT + BOTTOM_RIGHT）
+        assertEquals(Cardinal.BOTTOM, AdaptiveKeyShape.actualSecondDirection(Cardinal.RIGHT, Cardinal.BOTTOM_RIGHT))
+        assertEquals(Cardinal.TOP, AdaptiveKeyShape.actualSecondDirection(Cardinal.RIGHT, Cardinal.TOP_RIGHT))
+        assertEquals(Cardinal.BOTTOM, AdaptiveKeyShape.actualSecondDirection(Cardinal.LEFT, Cardinal.BOTTOM_LEFT))
+        assertEquals(Cardinal.TOP, AdaptiveKeyShape.actualSecondDirection(Cardinal.LEFT, Cardinal.TOP_LEFT))
+        assertEquals(Cardinal.RIGHT, AdaptiveKeyShape.actualSecondDirection(Cardinal.TOP, Cardinal.TOP_RIGHT))
+        assertEquals(Cardinal.LEFT, AdaptiveKeyShape.actualSecondDirection(Cardinal.TOP, Cardinal.TOP_LEFT))
+        assertEquals(Cardinal.RIGHT, AdaptiveKeyShape.actualSecondDirection(Cardinal.BOTTOM, Cardinal.BOTTOM_RIGHT))
+        assertEquals(Cardinal.LEFT, AdaptiveKeyShape.actualSecondDirection(Cardinal.BOTTOM, Cardinal.BOTTOM_LEFT))
+        // 同方向は曲げていないので1段階フリック
+        assertEquals(null, AdaptiveKeyShape.actualSecondDirection(Cardinal.RIGHT, Cardinal.RIGHT))
+        assertEquals(null, AdaptiveKeyShape.actualSecondDirection(Cardinal.BOTTOM_RIGHT, Cardinal.BOTTOM_RIGHT))
+    }
+
+    @Test
+    fun promptsAreGroupedByKeyInReadingOrder() {
+        val prompts = KeyShapeCalibration.promptsFor(customTargets())
+        // 同じキーは連続する（バラバラに飛ばない）
+        val seen = mutableSetOf<String>()
+        var previousKey: String? = null
+        for (prompt in prompts) {
+            if (prompt.keyId != previousKey) {
+                assertFalse("key revisited: ${prompt.keyId}", prompt.keyId in seen)
+                seen += prompt.keyId
+                previousKey = prompt.keyId
+            }
+        }
+        // キーの初出順は左上→右下（行優先）
+        val firstOccurrence = prompts.distinctBy { it.keyId }
+        val positions = firstOccurrence.map {
+            (it.normalizedCenterY * 10).toInt() to it.normalizedCenterX
+        }
+        assertEquals(positions.sortedWith(compareBy({ it.first }, { it.second })), positions)
+        // 同じキー内はタップ→1段階→2段階
+        for ((_, keyPrompts) in prompts.groupBy { it.keyId }) {
+            val kinds = keyPrompts.map {
+                when {
+                    it.isTwoStep -> 2
+                    it.direction == AdaptiveKeyShape.Cardinal.TAP -> 0
+                    else -> 1
+                }
+            }
+            assertEquals(kinds.sorted(), kinds)
+        }
     }
 
     @Test

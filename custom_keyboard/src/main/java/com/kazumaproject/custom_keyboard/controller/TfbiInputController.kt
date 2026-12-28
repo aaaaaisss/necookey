@@ -612,17 +612,33 @@ class TfbiInputController(
         }
 
         if (AdaptiveKeyShape.mode == AdaptiveKeyShape.Mode.STEALTH) {
-            val candidates = enabledDirections.mapNotNull { it.toAdaptiveCardinal() }.toSet()
+            // 2段目の有効方向は内部スロット（例: 右→下 は DOWN_RIGHT）なので、
+            // 適応判定には実際の指の動き（下）へ読み替えて渡し、結果をスロットへ戻す。
+            // セットアップで学んだ実方向のオフセットがそのまま効く。
+            val firstCardinal = firstFlickDirection.toAdaptiveCardinal()
+            val actualToSlot = LinkedHashMap<AdaptiveKeyShape.Cardinal, TfbiFlickDirection>()
+            for (slot in enabledDirections) {
+                val slotCardinal = slot.toAdaptiveCardinal() ?: continue
+                val actual = if (stage == AdaptiveKeyShape.FlickStage.SECOND &&
+                    firstCardinal != null
+                ) {
+                    AdaptiveKeyShape.actualSecondDirection(firstCardinal, slotCardinal)
+                        ?: firstCardinal
+                } else {
+                    slotCardinal
+                }
+                actualToSlot.putIfAbsent(actual, slot)
+            }
             val classified = AdaptiveKeyShape.classifyCardinal(
                 dx.toDouble(), dy.toDouble(), threshold.toDouble(),
                 keyId = adaptiveKeyId,
                 stage = stage,
-                candidates = candidates,
+                candidates = actualToSlot.keys,
                 keyTypeName = adaptiveKeyTypeName,
                 legacyKeyId = adaptiveLegacyKeyId,
             )
-            val result = classified.toTfbiDirection()
-            if (result != TfbiFlickDirection.TAP && result in enabledDirections) return result
+            val result = actualToSlot[classified]
+            if (result != null && result in enabledDirections) return result
         }
 
         val centerAngles = mapOf(
@@ -677,14 +693,3 @@ private fun TfbiFlickDirection.toAdaptiveCardinal(): AdaptiveKeyShape.Cardinal? 
     TfbiFlickDirection.TAP -> null
 }
 
-private fun AdaptiveKeyShape.Cardinal.toTfbiDirection(): TfbiFlickDirection = when (this) {
-    AdaptiveKeyShape.Cardinal.TOP -> TfbiFlickDirection.UP
-    AdaptiveKeyShape.Cardinal.BOTTOM -> TfbiFlickDirection.DOWN
-    AdaptiveKeyShape.Cardinal.LEFT -> TfbiFlickDirection.LEFT
-    AdaptiveKeyShape.Cardinal.RIGHT -> TfbiFlickDirection.RIGHT
-    AdaptiveKeyShape.Cardinal.TOP_RIGHT -> TfbiFlickDirection.UP_RIGHT
-    AdaptiveKeyShape.Cardinal.BOTTOM_RIGHT -> TfbiFlickDirection.DOWN_RIGHT
-    AdaptiveKeyShape.Cardinal.BOTTOM_LEFT -> TfbiFlickDirection.DOWN_LEFT
-    AdaptiveKeyShape.Cardinal.TOP_LEFT -> TfbiFlickDirection.UP_LEFT
-    AdaptiveKeyShape.Cardinal.TAP -> TfbiFlickDirection.TAP
-}

@@ -2159,13 +2159,11 @@ class FlickKeyboardView @JvmOverloads constructor(
                 val output = flickOutput(direction)
                 if (output.isNotBlank()) firstOutputs[cardinal] = output
             }
-            // 2段階キーは1段目だけでも入力できる（2段目=同方向／タップの出力）。
+            // 2段階キーは1段目だけでも入力できる（2段目=タップの出力）。
             if (twoStepMap != null) {
                 for ((first, secondMap) in twoStepMap) {
                     val cardinal = tfbiCardinal(first) ?: continue
-                    val output = secondMap[first]
-                        ?: secondMap[TfbiFlickDirection.TAP]
-                        ?: ""
+                    val output = secondMap[TfbiFlickDirection.TAP] ?: ""
                     if (output.isNotBlank()) firstOutputs.putIfAbsent(cardinal, output)
                 }
             }
@@ -2176,9 +2174,18 @@ class FlickKeyboardView @JvmOverloads constructor(
                 for ((first, secondMap) in twoStepMap) {
                     val firstCardinal = tfbiCardinal(first) ?: continue
                     for ((second, output) in secondMap) {
-                        val secondCardinal = tfbiCardinal(second) ?: continue
-                        if (output.isNotBlank()) {
-                            twoStepOutputs[firstCardinal to secondCardinal] = output
+                        val slotCardinal = tfbiCardinal(second) ?: continue
+                        if (output.isBlank()) continue
+                        // 割り当て表の2段目は内部スロットで、実操作とは違う。
+                        // RIGHT + DOWN_RIGHT は「右→右下」ではなく「右→下」。
+                        // 同方向の組は曲げていない1段階フリックとして扱う。
+                        val actualSecond = AdaptiveKeyShape.actualSecondDirection(
+                            firstCardinal, slotCardinal,
+                        )
+                        if (actualSecond == null) {
+                            firstOutputs.putIfAbsent(firstCardinal, output)
+                        } else {
+                            twoStepOutputs[firstCardinal to actualSecond] = output
                         }
                     }
                 }

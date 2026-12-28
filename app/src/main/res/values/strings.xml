@@ -580,7 +580,7 @@
     <string name="freeze_log_copied">フリーズ記録をコピーしました</string>
     <string name="freeze_log_cleared">フリーズ記録を消去しました</string>
     <string name="st_adaptive_key_shape_summary">普段のキーボード（あなたの配置・割り当てそのもの）でセットアップし、押すキーは青く表示、フリック方向はポップアップで案内します。代表キーから全体のずれを学ぶので、配置を変えても位置の癖は残ります。</string>
-    <string name="st_adaptive_key_shape_calibration_intro_real">普段使っている「%1$s」をそのまま表示します。青く光るキーを押してください。フリックの方向は画面のポップアップに出ます。いつもの持ち方・いつもの指で、%2$d回だけです。</string>
+    <string name="st_adaptive_key_shape_calibration_intro_real">普段使っている「%1$s」をそのまま表示します。左上から順に、同じキーはまとめて確認します。青く光るキーを押し、フリックの方向は画面のポップアップを見てください。いつもの持ち方・いつもの指で、%2$d回だけです。</string>
     <string name="st_adaptive_key_shape_calibration_loading">普段のキーボードを読み込んでいます…</string>
     <string name="st_adaptive_key_shape_calibration_default_layout">標準キーボード</string>
     <string name="st_adaptive_key_shape_calibration_no_targets">このキーボードには文字を入力できるキーが見つかりませんでした。配置を確認してからもう一度開いてください。</string>
