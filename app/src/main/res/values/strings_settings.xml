@@ -182,6 +182,10 @@
     <string name="st_adaptive_key_shape_learning_summary">打鍵と打ち直しから判定範囲を少しずつ学びます</string>
     <string name="st_adaptive_key_shape_calibration">キー判定のセットアップ（キャリブレーション）</string>
     <string name="st_adaptive_key_shape_calibration_summary">光ったキーを打って、指のずれに合わせます</string>
+    <string name="st_adaptive_key_shape_reset">キー判定の学習をリセット</string>
+    <string name="st_adaptive_key_shape_reset_summary">判定がおかしくなったら、学習した形を消して標準に戻します</string>
+    <string name="st_adaptive_key_shape_reset_confirm">学習したキー判定の形を消して、標準の判定に戻しますか？</string>
+    <string name="st_adaptive_key_shape_reset_done">キー判定の学習をリセットしました</string>
     <string name="st_adaptive_key_shape_calibration_done">セットアップ完了（%1$dキー、平均ずれ %2$s）</string>
     <string name="st_adaptive_key_shape_calibration_failed">セットアップを採用しませんでした（%1$s）。もう一度やり直してください</string>
     <string name="st_adaptive_key_shape_calibration_intro">下のキー配列で、青く光ったキーを指示どおりにタップ／フリック（2段階フリック含む）してください。いつも打つときと同じ指・同じ持ち方でどうぞ</string>

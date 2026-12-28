@@ -200,4 +200,93 @@ class AdaptiveKeyShapeTest {
         AdaptiveKeyShape.deserialize(text)
         assertTrue(AdaptiveKeyShape.effectiveShape(unseenRight).centerDx > 0.05)
 }
+
+    @Test
+    fun twoStepTotalDisplacementDoesNotPoisonDirectionLearning() {
+        // 右→下の2段階フリックは合計移動が斜めになる。意図方向が不明な
+        // 日常学習でこれを繰り返しても、方向セクターが潰れてはいけない。
+        AdaptiveKeyShape.onlineLearning = true
+        repeat(300) {
+            AdaptiveKeyShape.learnFromGesture(
+                "か", 0.0, 0.0, flickDxNorm = 0.5, flickDyNorm = 0.5,
+            )
+        }
+        AdaptiveKeyShape.applyPending()
+        assertEquals(
+            AdaptiveKeyShape.Cardinal.RIGHT,
+            AdaptiveKeyShape.classifyCardinal(0.5, 0.0, 0.25, keyId = "か"),
+        )
+        assertEquals(
+            AdaptiveKeyShape.Cardinal.BOTTOM,
+            AdaptiveKeyShape.classifyCardinal(0.0, 0.5, 0.25, keyId = "か"),
+        )
+        assertTrue(
+            AdaptiveKeyShape.summary()
+                .contains("guard_rejected_unknown_direction=300"),
+        )
+    }
+
+    @Test
+    fun runawayProfileStillLeavesEveryDirectionAndKeyCenterReachable() {
+        // 旧学習で暴走したプロファイルを読み込んでも安全範囲へ戻る。
+        AdaptiveKeyShape.deserialize(
+            """
+            adaptive_key_shape v2 tilt=35.0
+            region 0.3 0.5 0.5 0.3 0.5 0.5 0.65 100
+            key あ 0.3 0.3 0.65 35.0 100
+            key か -0.3 -0.3 1.45 -35.0 100
+            dir か|FIRST|RIGHT 40.0
+            dir か|FIRST|BOTTOM -40.0
+            stagedir FIRST|RIGHT 35.0
+            typedir NORMAL|FIRST|RIGHT 35.0
+            """.trimIndent(),
+        )
+        // 基本角へフリックすれば必ずその方向になる（「が」が打てない状態の再発防止）。
+        assertEquals(
+            AdaptiveKeyShape.Cardinal.RIGHT,
+            AdaptiveKeyShape.classifyCardinal(
+                0.5, 0.0, 0.25, keyId = "か", keyTypeName = "NORMAL",
+            ),
+        )
+        assertEquals(
+            AdaptiveKeyShape.Cardinal.BOTTOM,
+            AdaptiveKeyShape.classifyCardinal(
+                0.0, 0.5, 0.25, keyId = "か", keyTypeName = "NORMAL",
+            ),
+        )
+        // キー中心そのものも隣キーに奪われない。
+        assertEquals("あ", AdaptiveKeyShape.decide(50.0, 50.0, twoKeys()).winnerKeyId)
+        assertEquals("か", AdaptiveKeyShape.decide(150.0, 50.0, twoKeys()).winnerKeyId)
+    }
+
+    @Test
+    fun explicitDirectionLearningIsCappedAndPendingUntilSessionBoundary() {
+        AdaptiveKeyShape.onlineLearning = true
+        repeat(300) {
+            AdaptiveKeyShape.learnFromGesture(
+                "か", 0.0, 0.0,
+                flickDxNorm = 0.42, flickDyNorm = 0.24, // 右から約30°
+                firstDirection = AdaptiveKeyShape.Cardinal.RIGHT,
+            )
+        }
+        // セッション境界までは判定に反映されない（自己強化の遮断）。
+        assertEquals(
+            AdaptiveKeyShape.Cardinal.BOTTOM,
+            AdaptiveKeyShape.classifyCardinal(0.32, 0.38, 0.25, keyId = "か"),
+        )
+        AdaptiveKeyShape.applyPending()
+        assertEquals(
+            AdaptiveKeyShape.Cardinal.RIGHT,
+            AdaptiveKeyShape.classifyCardinal(0.32, 0.38, 0.25, keyId = "か"),
+        )
+        // 反映後も総量上限で、基本角の右・下は到達可能なまま。
+        assertEquals(
+            AdaptiveKeyShape.Cardinal.RIGHT,
+            AdaptiveKeyShape.classifyCardinal(0.5, 0.0, 0.25, keyId = "か"),
+        )
+        assertEquals(
+            AdaptiveKeyShape.Cardinal.BOTTOM,
+            AdaptiveKeyShape.classifyCardinal(0.0, 0.5, 0.25, keyId = "か"),
+        )
+    }
 }

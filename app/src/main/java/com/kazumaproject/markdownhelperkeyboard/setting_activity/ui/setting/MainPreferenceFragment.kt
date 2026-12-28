@@ -449,6 +449,26 @@ class MainPreferenceFragment : AsyncPreferenceFragment() {
                 )
                 true
             }
+        findPreference<Preference>("adaptive_key_shape_reset_preference")
+            ?.setOnPreferenceClickListener {
+                MaterialAlertDialogBuilder(requireContext())
+                    .setMessage(R.string.st_adaptive_key_shape_reset_confirm)
+                    .setPositiveButton(android.R.string.ok) { _, _ ->
+                        // プロファイルを消し、メモリ上の学習も標準へ戻す。
+                        // IME側はファイル消失を検知して同じくリセットする。
+                        runCatching {
+                            java.io.File(
+                                requireContext().filesDir,
+                                "adaptive_key_shape_profile.txt",
+                            ).delete()
+                        }
+                        com.kazumaproject.custom_keyboard.view.AdaptiveKeyShape.reset()
+                        toast(getString(R.string.st_adaptive_key_shape_reset_done))
+                    }
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .show()
+                true
+            }
     }
 
     // ---- AI の印（S9）のモデル ----

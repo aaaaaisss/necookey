@@ -15167,6 +15167,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
     }
 
     private var adaptiveKeyShapeLoaded = false
+    private var adaptiveKeyShapeProfileStamp = 0L
 
     /**
      * キー判定の適応（既定オフ）の設定反映とプロファイル読み込み。
@@ -15186,15 +15187,28 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             }
             aks.onlineLearning =
                 prefs.getBoolean("necookey_adaptive_key_shape_learning", false)
+            val profileFile = File(filesDir, "adaptive_key_shape_profile.txt")
             if (!adaptiveKeyShapeLoaded) {
                 adaptiveKeyShapeLoaded = true
-                val file = File(filesDir, "adaptive_key_shape_profile.txt")
-                if (file.isFile) aks.deserialize(file.readText())
+                if (profileFile.isFile) {
+                    aks.deserialize(profileFile.readText())
+                    adaptiveKeyShapeProfileStamp = profileFile.lastModified()
+                }
+            } else if (!profileFile.isFile && adaptiveKeyShapeProfileStamp != 0L) {
+                // 設定画面でリセットされた（ファイル消失）。古い学習を書き戻さない。
+                aks.reset()
+                adaptiveKeyShapeProfileStamp = 0L
+            } else if (profileFile.isFile &&
+                profileFile.lastModified() != adaptiveKeyShapeProfileStamp
+            ) {
+                // セットアップ／リセットなど外部で書き換わったプロファイルを取り込む。
+                aks.deserialize(profileFile.readText())
+                adaptiveKeyShapeProfileStamp = profileFile.lastModified()
             }
             if (aks.mode != com.kazumaproject.custom_keyboard.view.AdaptiveKeyShape.Mode.OFF || aks.onlineLearning) {
                 aks.applyPending()
-                File(filesDir, "adaptive_key_shape_profile.txt")
-                    .writeText(aks.serialize() + "\n")
+                profileFile.writeText(aks.serialize() + "\n")
+                adaptiveKeyShapeProfileStamp = profileFile.lastModified()
                 val dir = getExternalFilesDir(null) ?: filesDir
                 File(dir, "adaptive_key_shape.txt").writeText(aks.summary() + "\n")
             }

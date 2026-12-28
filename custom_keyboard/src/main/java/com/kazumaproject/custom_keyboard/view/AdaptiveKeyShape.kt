@@ -105,9 +105,9 @@ object AdaptiveKeyShape {
         val samples: Int = 0,
     ) {
         fun predictDx(x: Double, y: Double): Double =
-            (dx[0] + dx[1] * (x - 0.5) + dx[2] * (y - 0.5)).coerceIn(-0.35, 0.35)
+            (dx[0] + dx[1] * (x - 0.5) + dx[2] * (y - 0.5)).coerceIn(-MAX_CENTER_OFFSET, MAX_CENTER_OFFSET)
         fun predictDy(x: Double, y: Double): Double =
-            (dy[0] + dy[1] * (x - 0.5) + dy[2] * (y - 0.5)).coerceIn(-0.35, 0.35)
+            (dy[0] + dy[1] * (x - 0.5) + dy[2] * (y - 0.5)).coerceIn(-MAX_CENTER_OFFSET, MAX_CENTER_OFFSET)
     }
 
     private var regionalModel = RegionalModel()
@@ -122,6 +122,29 @@ object AdaptiveKeyShape {
     private var correctionsDetected = 0
     private var correctionsLearned = 0
     private var calibrations = 0
+    // 暴走ガードの集計（影モードでも見える。数字のみ）。
+    private var guardRejectedUnknownDirection = 0
+    private var guardRejectedAngle = 0
+    private var guardClampedOffset = 0
+
+    /**
+     * 方向中心の総オフセット上限（度）。
+     * 隣り合う方向中心の最小間隔は35°（主軸と斜め）なので、総量を12°に
+     * 抑えれば、どの方向も「基本角へフリックすれば必ずその方向になる」
+     * 到達可能性が保たれる。旧プロファイルの過大な値も判定時にここで止まる。
+     */
+    private const val MAX_DIR_OFFSET_TOTAL_DEG = 12.0
+    /** 実効中心ずれの上限（キー寸法比）。キー中心そのものが隣キーに奪われない範囲。 */
+    private const val MAX_CENTER_OFFSET = 0.22
+    private const val MIN_SIZE_WEIGHT = 0.85
+    private const val MAX_SIZE_WEIGHT = 1.20
+
+    // 方向学習も形状と同じく pending に溜め、セッション境界でだけ反映する。
+    // 打鍵のたびに即反映すると、誤判定が次の判定をさらに寄せる自己強化になる。
+    private var pendingDirOffsetDeg: HashMap<Cardinal, Double>? = null
+    private var pendingKeyDirOffsetDeg: HashMap<String, Double>? = null
+    private var pendingStageDirOffsetDeg: HashMap<String, Double>? = null
+    private var pendingTypeDirOffsetDeg: HashMap<String, Double>? = null
 
     fun reset() = synchronized(lock) {
         shapes.clear(); pendingShapes.clear(); dirOffsetDeg.clear(); keyDirOffsetDeg.clear()
@@ -130,6 +153,9 @@ object AdaptiveKeyShape {
         shadowGestures = 0; shadowWouldChangeKey = 0; shadowWouldChangeDir = 0
         shadowMarginSum = 0.0; learnedGestures = 0; correctionGestures = 0; calibrations = 0
         correctionsDetected = 0; correctionsLearned = 0
+        guardRejectedUnknownDirection = 0; guardRejectedAngle = 0; guardClampedOffset = 0
+        pendingDirOffsetDeg = null; pendingKeyDirOffsetDeg = null
+        pendingStageDirOffsetDeg = null; pendingTypeDirOffsetDeg = null
     }
 
     fun shapeOf(keyId: String): KeyShape = synchronized(lock) {
@@ -157,10 +183,12 @@ object AdaptiveKeyShape {
             candidate.normalizedCenterX, candidate.normalizedCenterY,
         )
         KeyShape(
-            centerDx = (baseDx + (residual?.centerDx ?: 0.0)).coerceIn(-0.4, 0.4),
-            centerDy = (baseDy + (residual?.centerDy ?: 0.0)).coerceIn(-0.4, 0.4),
+            centerDx = (baseDx + (residual?.centerDx ?: 0.0))
+                .coerceIn(-MAX_CENTER_OFFSET, MAX_CENTER_OFFSET),
+            centerDy = (baseDy + (residual?.centerDy ?: 0.0))
+                .coerceIn(-MAX_CENTER_OFFSET, MAX_CENTER_OFFSET),
             sizeWeight = ((residual?.sizeWeight ?: regionalModel.sizeWeight))
-                .coerceIn(0.65, 1.45),
+                .coerceIn(MIN_SIZE_WEIGHT, MAX_SIZE_WEIGHT),
             tiltDeg = residual?.tiltDeg ?: 0.0,
             samples = residual?.samples ?: regionalModel.samples,
         )
@@ -184,7 +212,7 @@ object AdaptiveKeyShape {
             val bx = cx + cos(tilt) * halfLen
             val by = cy + sin(tilt) * halfLen
             val d = distanceToSegment(x, y, ax, ay, bx, by)
-            c.keyId to d / s.sizeWeight.coerceIn(0.65, 1.45)
+            c.keyId to d / s.sizeWeight.coerceIn(MIN_SIZE_WEIGHT, MAX_SIZE_WEIGHT)
         }.sortedBy { it.second }
         val margin = if (scored.size > 1) scored[1].second - scored[0].second else Double.MAX_VALUE
         return Decision(scored[0].first, scored.getOrNull(1)?.first, margin)
@@ -248,9 +276,13 @@ object AdaptiveKeyShape {
                     ?: if (stage == FlickStage.SECOND) {
                         stageDirOffsetDeg["${FlickStage.FIRST.name}|${dir.name}"]
                     } else null
-                (individual ?: 0.0) + typeOffset + (stageOffset ?: 0.0) +
+                val raw = (individual ?: 0.0) + typeOffset + (stageOffset ?: 0.0) +
                     (dirOffsetDeg[dir] ?: 0.0)
-            }.coerceIn(-45.0, 45.0)
+                if (kotlin.math.abs(raw) > MAX_DIR_OFFSET_TOTAL_DEG) {
+                    guardClampedOffset++
+                }
+                raw.coerceIn(-MAX_DIR_OFFSET_TOTAL_DEG, MAX_DIR_OFFSET_TOTAL_DEG)
+            }
             cos(Math.toRadians(angle - (baseAngleDeg(dir) + offset)))
         } ?: Cardinal.TAP
     }
@@ -375,14 +407,14 @@ object AdaptiveKeyShape {
                 val shape = pendingShapes.getOrPut(keyId) {
                     shapes[keyId]?.copy() ?: KeyShape()
                 }
-                shape.centerDx = (residualDx * shrink).coerceIn(-0.25, 0.25)
-                shape.centerDy = (residualDy * shrink).coerceIn(-0.25, 0.25)
+                shape.centerDx = (residualDx * shrink).coerceIn(-0.18, 0.18)
+                shape.centerDy = (residualDy * shrink).coerceIn(-0.18, 0.18)
                 val meanDx = list.map { it.dxNorm }.average()
                 val meanDy = list.map { it.dyNorm }.average()
                 val spread = list.map {
                     hypot(it.dxNorm - meanDx, it.dyNorm - meanDy)
                 }.average()
-                shape.sizeWeight = (0.9 + spread * 0.7).coerceIn(0.75, 1.35)
+                shape.sizeWeight = (0.9 + spread * 0.7).coerceIn(MIN_SIZE_WEIGHT, MAX_SIZE_WEIGHT)
                 shape.samples += list.size
                 if (list.size >= 4 && hypot(meanDx, meanDy) > 0.05) {
                     shape.tiltDeg = (Math.toDegrees(atan2(meanDy, meanDx)) * 0.15)
@@ -458,7 +490,7 @@ object AdaptiveKeyShape {
         return RegionalModel(
             dx = solve(bx),
             dy = solve(by),
-            sizeWeight = (0.92 + spread * 0.6).coerceIn(0.8, 1.3),
+            sizeWeight = (0.92 + spread * 0.6).coerceIn(MIN_SIZE_WEIGHT, MAX_SIZE_WEIGHT),
             samples = samples.size,
         )
     }
@@ -474,17 +506,29 @@ object AdaptiveKeyShape {
         var diff = angle - baseAngleDeg(dir)
         while (diff > 180) diff -= 360
         while (diff < -180) diff += 360
-        if (kotlin.math.abs(diff) > 60) return
-        fun update(map: HashMap<String, Double>, key: String, w: Double) {
+        // 基本角から30°以上ずれたサンプルは、別方向・2段階フリックの
+        // 合計移動など「意図した方向」の証拠にならないので教師にしない。
+        if (kotlin.math.abs(diff) > 30) {
+            guardRejectedAngle++
+            return
+        }
+        fun update(map: HashMap<String, Double>, key: String, w: Double, cap: Double) {
             val prev = map[key] ?: 0.0
-            map[key] = (prev * (1 - w) + diff * w).coerceIn(-35.0, 35.0)
+            map[key] = (prev * (1 - w) + diff * w).coerceIn(-cap, cap)
         }
-        // 階層の合計が過大にならないよう、上の階層ほど弱く・下ほど強くする。
-        update(stageDirOffsetDeg, "${stage.name}|${dir.name}", weight * 0.35)
+        // 階層ごとの上限も小さくし、合計は判定時の総量上限でさらに止める。
+        // 反映は pending 経由（セッション境界）で、打鍵中の自己強化を断つ。
+        val pendingStage = pendingStageDirOffsetDeg
+            ?: HashMap(stageDirOffsetDeg).also { pendingStageDirOffsetDeg = it }
+        val pendingType = pendingTypeDirOffsetDeg
+            ?: HashMap(typeDirOffsetDeg).also { pendingTypeDirOffsetDeg = it }
+        val pendingKey = pendingKeyDirOffsetDeg
+            ?: HashMap(keyDirOffsetDeg).also { pendingKeyDirOffsetDeg = it }
+        update(pendingStage, "${stage.name}|${dir.name}", weight * 0.35, cap = 6.0)
         if (!keyTypeName.isNullOrBlank()) {
-            update(typeDirOffsetDeg, "$keyTypeName|${stage.name}|${dir.name}", weight * 0.5)
+            update(pendingType, "$keyTypeName|${stage.name}|${dir.name}", weight * 0.5, cap = 8.0)
         }
-        update(keyDirOffsetDeg, "$keyId|${stage.name}|${dir.name}", weight)
+        update(pendingKey, "$keyId|${stage.name}|${dir.name}", weight, cap = 12.0)
     }
 
     // ---- 日常入力からの継続学習 ----
@@ -517,18 +561,24 @@ object AdaptiveKeyShape {
             // 領域モデルで説明できる分を除いた残差だけを個別キーへ学習する。
             val residualDx = dxNorm - regionalModel.predictDx(normalizedCenterX, normalizedCenterY)
             val residualDy = dyNorm - regionalModel.predictDy(normalizedCenterX, normalizedCenterY)
-            s.centerDx = ((s.centerDx * (1 - alpha) + residualDx * alpha) * 0.999)
-                .coerceIn(-0.3, 0.3)
-            s.centerDy = ((s.centerDy * (1 - alpha) + residualDy * alpha) * 0.999)
-                .coerceIn(-0.3, 0.3)
+            s.centerDx = ((s.centerDx * (1 - alpha) + residualDx * alpha) * 0.995)
+                .coerceIn(-0.2, 0.2)
+            s.centerDy = ((s.centerDy * (1 - alpha) + residualDy * alpha) * 0.995)
+                .coerceIn(-0.2, 0.2)
             s.samples++
             if (hypot(flickDxNorm, flickDyNorm) >= 0.25) {
+                // 意図した方向が明示された場合だけ方向を学ぶ。
+                // 開始→終了の合計移動だけでは、2段階フリック（右→下など）の
+                // 斜め移動を1方向の癖と誤学習し、方向セクターが潰れる。
                 val dir = firstDirection?.takeIf { it != Cardinal.TAP }
-                    ?: fixedCardinal(flickDxNorm, flickDyNorm, 0.25)
-                learnDirectionOffsetLocked(
-                    keyId, dir, FlickStage.FIRST, flickDxNorm, flickDyNorm, weight = alpha,
-                    keyTypeName = keyTypeName,
-                )
+                if (dir == null) {
+                    guardRejectedUnknownDirection++
+                } else {
+                    learnDirectionOffsetLocked(
+                        keyId, dir, FlickStage.FIRST, flickDxNorm, flickDyNorm,
+                        weight = alpha, keyTypeName = keyTypeName,
+                    )
+                }
             }
             // 2段階フリックの2段目も段階別に学習する（呼び出し側が渡した場合のみ）。
             if (secondDirection != null && secondDirection != Cardinal.TAP &&
@@ -571,8 +621,8 @@ object AdaptiveKeyShape {
             val residualDy = dy - regionalModel.predictDy(
                 teacher.normalizedCenterX, teacher.normalizedCenterY,
             )
-            s.centerDx = (s.centerDx * (1 - alpha) + residualDx * alpha).coerceIn(-0.3, 0.3)
-            s.centerDy = (s.centerDy * (1 - alpha) + residualDy * alpha).coerceIn(-0.3, 0.3)
+            s.centerDx = (s.centerDx * (1 - alpha) + residualDx * alpha).coerceIn(-0.2, 0.2)
+            s.centerDy = (s.centerDy * (1 - alpha) + residualDy * alpha).coerceIn(-0.2, 0.2)
             s.samples++
             if (teacher.sameKeyDirectionFix &&
                 teacher.intendedDirection != Cardinal.TAP &&
@@ -593,6 +643,14 @@ object AdaptiveKeyShape {
     fun applyPending() = synchronized(lock) {
         for ((k, v) in pendingShapes) shapes[k] = v.copy()
         pendingShapes.clear()
+        pendingDirOffsetDeg?.let { dirOffsetDeg.clear(); dirOffsetDeg.putAll(it) }
+        pendingKeyDirOffsetDeg?.let { keyDirOffsetDeg.clear(); keyDirOffsetDeg.putAll(it) }
+        pendingStageDirOffsetDeg?.let {
+            stageDirOffsetDeg.clear(); stageDirOffsetDeg.putAll(it)
+        }
+        pendingTypeDirOffsetDeg?.let { typeDirOffsetDeg.clear(); typeDirOffsetDeg.putAll(it) }
+        pendingDirOffsetDeg = null; pendingKeyDirOffsetDeg = null
+        pendingStageDirOffsetDeg = null; pendingTypeDirOffsetDeg = null
     }
 
     // ---- 永続化（パラメータのみ、文字列・順序・時刻なし） ----
@@ -619,16 +677,20 @@ object AdaptiveKeyShape {
     fun deserialize(text: String) = synchronized(lock) {
         shapes.clear(); pendingShapes.clear(); keyDirOffsetDeg.clear()
         stageDirOffsetDeg.clear(); typeDirOffsetDeg.clear(); regionalModel = RegionalModel()
+        pendingDirOffsetDeg = null; pendingKeyDirOffsetDeg = null
+        pendingStageDirOffsetDeg = null; pendingTypeDirOffsetDeg = null
         for (line in text.lineSequence()) {
             val parts = line.split(' ')
             when {
                 line.startsWith("adaptive_key_shape") ->
                     globalTiltDeg = line.substringAfter("tilt=", "0").toDoubleOrNull() ?: 0.0
+                // 旧プロファイルが暴走していても、読み込み時点で安全範囲へ戻す。
                 parts.size == 7 && parts[0] == "key" -> shapes[parts[1]] = KeyShape(
-                    centerDx = parts[2].toDoubleOrNull() ?: 0.0,
-                    centerDy = parts[3].toDoubleOrNull() ?: 0.0,
-                    sizeWeight = (parts[4].toDoubleOrNull() ?: 1.0).coerceIn(0.65, 1.45),
-                    tiltDeg = (parts[5].toDoubleOrNull() ?: 0.0).coerceIn(-35.0, 35.0),
+                    centerDx = (parts[2].toDoubleOrNull() ?: 0.0).coerceIn(-0.2, 0.2),
+                    centerDy = (parts[3].toDoubleOrNull() ?: 0.0).coerceIn(-0.2, 0.2),
+                    sizeWeight = (parts[4].toDoubleOrNull() ?: 1.0)
+                        .coerceIn(MIN_SIZE_WEIGHT, MAX_SIZE_WEIGHT),
+                    tiltDeg = (parts[5].toDoubleOrNull() ?: 0.0).coerceIn(-20.0, 20.0),
                     samples = parts[6].toIntOrNull() ?: 0,
                 )
                 parts.size == 9 && parts[0] == "region" -> regionalModel = RegionalModel(
@@ -642,15 +704,16 @@ object AdaptiveKeyShape {
                         (parts[5].toDoubleOrNull() ?: 0.0).coerceIn(-0.5, 0.5),
                         (parts[6].toDoubleOrNull() ?: 0.0).coerceIn(-0.5, 0.5),
                     ),
-                    sizeWeight = (parts[7].toDoubleOrNull() ?: 1.0).coerceIn(0.8, 1.3),
+                    sizeWeight = (parts[7].toDoubleOrNull() ?: 1.0)
+                        .coerceIn(MIN_SIZE_WEIGHT, MAX_SIZE_WEIGHT),
                     samples = parts[8].toIntOrNull() ?: 0,
                 )
                 parts.size == 3 && parts[0] == "stagedir" ->
                     stageDirOffsetDeg[parts[1]] =
-                        (parts[2].toDoubleOrNull() ?: 0.0).coerceIn(-35.0, 35.0)
+                        (parts[2].toDoubleOrNull() ?: 0.0).coerceIn(-6.0, 6.0)
                 parts.size == 3 && parts[0] == "typedir" ->
                     typeDirOffsetDeg[parts[1]] =
-                        (parts[2].toDoubleOrNull() ?: 0.0).coerceIn(-35.0, 35.0)
+                        (parts[2].toDoubleOrNull() ?: 0.0).coerceIn(-8.0, 8.0)
                 parts.size == 3 && parts[0] == "dir" -> {
                     // 旧形式 "keyId|CARDINAL" は1段目として読み替える。
                     val rawKey = parts[1]
@@ -661,7 +724,7 @@ object AdaptiveKeyShape {
                         rawKey
                     }
                     keyDirOffsetDeg[key] =
-                        (parts[2].toDoubleOrNull() ?: 0.0).coerceIn(-40.0, 40.0)
+                        (parts[2].toDoubleOrNull() ?: 0.0).coerceIn(-12.0, 12.0)
                 }
             }
         }
@@ -690,6 +753,19 @@ object AdaptiveKeyShape {
         sb.appendLine(
             "dir_offsets_first=${keyDirOffsetDeg.keys.count { "|FIRST|" in it }} " +
                 "dir_offsets_second=${keyDirOffsetDeg.keys.count { "|SECOND|" in it }}"
+        )
+        val maxCenter = shapes.values.maxOfOrNull {
+            hypot(it.centerDx, it.centerDy)
+        } ?: 0.0
+        val maxDir = (keyDirOffsetDeg.values + typeDirOffsetDeg.values +
+            stageDirOffsetDeg.values).maxOfOrNull { kotlin.math.abs(it) } ?: 0.0
+        sb.appendLine(
+            "guard_rejected_unknown_direction=$guardRejectedUnknownDirection " +
+                "guard_rejected_angle=$guardRejectedAngle " +
+                "guard_clamped_offset=$guardClampedOffset " +
+                "max_center_offset=${"%.3f".format(maxCenter)} " +
+                "max_dir_offset_deg=${"%.1f".format(maxDir)} " +
+                "pending_dir=${pendingKeyDirOffsetDeg?.size ?: 0}"
         )
         sb.appendLine(
             "learned=$learnedGestures corrections=$correctionGestures calibrations=$calibrations " +

@@ -188,6 +188,10 @@
                 android:summary="@string/st_adaptive_key_shape_calibration_summary"
                 android:title="@string/st_adaptive_key_shape_calibration" />
             <Preference
+                android:key="adaptive_key_shape_reset_preference"
+                android:summary="@string/st_adaptive_key_shape_reset_summary"
+                android:title="@string/st_adaptive_key_shape_reset" />
+            <Preference
                 android:key="s9_model_import_preference"
                 android:title="@string/st_s9_model_import" />
             <Preference
