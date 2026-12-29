@@ -4,7 +4,8 @@ import android.graphics.Path
 
 /**
  * 適応キー形状のセル（power diagram の凸多角形）を、等間隔の狭い隙間と
- * 角丸のあるキーとして描くための Path。
+ * 角丸のあるキーとして描くための Path。2026-12-29 からはセルに収まる軸平行の
+ * 角丸長方形で描く（多角形のままの描画は長方形が取れないときの予備）。
  *
  * セル同士は境界を共有するので、各セルを [insetPx] だけ内側へ縮めれば
  * 隣との隙間はどこも 2×[insetPx] で等しくなる。角は二次曲線で丸める。
@@ -17,6 +18,19 @@ internal fun roundedCellPath(
     reuse: Path = Path(),
 ): Path {
     val inset = AdaptiveKeyShape.insetConvexPolygon(polygon, insetPx.toDouble())
+    // 2026-12-29 ユーザー要望: セルの形のまま描くと斜めの辺・鋭い角で尖って見えるので、
+    // セルに収まる軸平行の角丸長方形で描く（判定はセルのまま、見た目だけ通常キーと同じ形）。
+    AdaptiveKeyShape.inscribedAxisRect(inset)?.let { r ->
+        reuse.reset()
+        val w = (r.right - r.left).toFloat()
+        val h = (r.bottom - r.top).toFloat()
+        val radius = minOf(cornerRadiusPx, w / 2f, h / 2f)
+        reuse.addRoundRect(
+            r.left.toFloat(), r.top.toFloat(), r.right.toFloat(), r.bottom.toFloat(),
+            radius, radius, Path.Direction.CW,
+        )
+        return reuse
+    }
     // 二次曲線（制御点=頂点）は同じ切り取り量でも円弧より角が残る。
     // 直角では実効半径が切り取り量の約 0.85 倍になるので、その分だけ
     // 切り取り量を増やして、通常キーの角丸半径と見た目を揃える。

@@ -20,6 +20,22 @@ object S9ContextFeeding {
     const val PREF_PARTNER_CONTEXT = "necookey_s9_partner_context"
     const val PREF_CONTEXT_GATE = "necookey_s9_context_gate"
 
+    /**
+     * 文脈ありのときだけ S9 の表記を出力に採る（2026-12-29、Hark、既定オフ）。
+     * 影評価で文脈あり（最小対、左+画面）は S9 の方が強く、文脈なし（big）は弱かったため、
+     * 相手文が渡った（[Strength.STRONG_PARTNER]）文で、印ゲートを通り、さらに
+     * 判別器 p ≥ [AUTO_ADOPT_MIN_PROB] か文全体 margin ≥ [AUTO_ADOPT_MIN_MARGIN] の区間だけ
+     * チップの表記を S9 に替える（元の表記はチップ候補の 2 番目、印タップ受け入れと同じ形）。
+     */
+    const val PREF_AUTO_ADOPT = "necookey_s9_auto_adopt"
+    const val AUTO_ADOPT_MIN_PROB = 0.75
+    const val AUTO_ADOPT_MIN_MARGIN = 2000.0
+
+    /** 自動採用してよい印か（純粋関数、テスト用に分ける）。 */
+    fun shouldAutoAdopt(strength: Strength, sentenceMargin: Double, prob: Double?): Boolean =
+        strength == Strength.STRONG_PARTNER &&
+            ((prob != null && prob >= AUTO_ADOPT_MIN_PROB) || sentenceMargin >= AUTO_ADOPT_MIN_MARGIN)
+
     /** S9Engine.mark が左文脈を takeLast する上限。組み立て側でもここに収める。 */
     const val MAX_LEFT_CHARS = 80
 

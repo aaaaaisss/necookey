@@ -1474,7 +1474,11 @@ class SystemTupleHashGen {
         StringBuilder out = new StringBuilder(s.length())
         for (int i = 0; i < s.length(); i++) {
             char c = s.charAt(i)
-            out.append(c >= 0x3041 && c <= 0x3096 ? (char) (c + 0x60) : c)
+            if (c >= 0x3041 && c <= 0x3096) {
+                out.append(Character.toChars(((int) c) + 0x60)[0])
+            } else {
+                out.append(c)
+            }
         }
         return out.toString()
     }
@@ -1490,11 +1494,11 @@ class SystemTupleHashGen {
     static int tupleHash(String yomi, String tango, int lid, int rid, int cost) {
         int h = (int) 0x811c9dc5L
         for (int i = 0; i < yomi.length(); i++) {
-            h = (h ^ yomi.charAt(i)) * 0x01000193
+            h = (h ^ ((int) yomi.charAt(i))) * 0x01000193
         }
         h = (h ^ 0x1f) * 0x01000193
         for (int i = 0; i < tango.length(); i++) {
-            h = (h ^ tango.charAt(i)) * 0x01000193
+            h = (h ^ ((int) tango.charAt(i))) * 0x01000193
         }
         h = (h ^ lid) * 0x01000193
         h = (h ^ rid) * 0x01000193

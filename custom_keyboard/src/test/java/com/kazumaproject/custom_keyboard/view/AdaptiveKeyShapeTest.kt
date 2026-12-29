@@ -469,4 +469,29 @@ class AdaptiveKeyShapeTest {
         assertTrue("plain=$plain morphed=$morphed", morphed < plain * 0.6)
     }
 
+    @Test
+    fun inscribedAxisRectStaysInsideSlantedCell() {
+        val P = AdaptiveKeyShape::Pt
+        // 斜めの辺を持つ凸四角形（実機で尖って見えたセルの形）。
+        val cell = listOf(P(0.0, 0.0), P(100.0, 8.0), P(92.0, 90.0), P(6.0, 100.0))
+        val r = AdaptiveKeyShape.inscribedAxisRect(cell)!!
+        assertTrue(r.left < r.right && r.top < r.bottom)
+        // 4 隅がセルの内側（凸なので全体が内側）。
+        val corners = listOf(P(r.left, r.top), P(r.right, r.top), P(r.right, r.bottom), P(r.left, r.bottom))
+        for (c in corners) {
+            for (i in cell.indices) {
+                val p = cell[i]
+                val q = cell[(i + 1) % cell.size]
+                val cross = (q.x - p.x) * (c.y - p.y) - (q.y - p.y) * (c.x - p.x)
+                assertTrue("corner $c edge $i cross=$cross", cross >= -1e-3)
+            }
+        }
+        // 小さくなりすぎない（セル面積の半分以上）。
+        assertTrue((r.right - r.left) * (r.bottom - r.top) > 0.5 * 90.0 * 90.0)
+        // 長方形のセルはそのまま。
+        val sq = AdaptiveKeyShape.inscribedAxisRect(listOf(P(0.0, 0.0), P(50.0, 0.0), P(50.0, 40.0), P(0.0, 40.0)))!!
+        assertEquals(0.0, sq.left, 1e-3)
+        assertEquals(50.0, sq.right, 1e-3)
+        assertEquals(40.0, sq.bottom, 1e-3)
+    }
 }

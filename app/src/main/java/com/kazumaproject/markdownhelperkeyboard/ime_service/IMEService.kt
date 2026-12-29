@@ -8473,14 +8473,24 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         launch {
             inputString.collect { string ->
                 // Hark案B影評価（既定オフ）: 読み変化の時刻だけ記録する。
-                notePauseBoundaryReading(string)
+                // 2026-12-29: ここで例外が出ると collect ごと止まり、以後どれだけ打っても文字が
+                // 出なくなる（アプリを閉じるまで直らない）。診断は入力を止めてはいけないので握りつぶす。
+                try {
+                    notePauseBoundaryReading(string)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    Timber.e(e, "Pause boundary diagnostics failed")
+                }
                 try {
                     measureDebugStage("IMEService.input.immediate") {
                         processInputString(string, mainView)
                     }
                 } catch (e: CancellationException) {
                     throw e
-                } catch (e: Exception) {
+                } catch (e: Throwable) {
+                    // Exception だけでなく Error（StackOverflow・OOM 以外の LinkageError 等）でも
+                    // collect を止めない。止まると以後の入力が全部無視される。
                     Timber.e(e, "Immediate input processing failed: input=[%s]", string)
                     if (string.isNotEmpty() && inputString.value == string) {
                         applyRawComposingFallback(string)
@@ -15764,6 +15774,9 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             val contextGateOn = runCatching {
                 s9Prefs.getBoolean(S9ContextFeeding.PREF_CONTEXT_GATE, false)
             }.getOrDefault(false)
+            val autoAdoptOn = runCatching {
+                s9Prefs.getBoolean(S9ContextFeeding.PREF_AUTO_ADOPT, false)
+            }.getOrDefault(false)
             val feeding = S9ContextFeeding.build(
                 editorLeft = left,
                 snapshots = if (partnerContextOn && screenContextAllowed()) {
@@ -15846,10 +15859,31 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             chipBarOpMutex.withLock {
                 val cur = chipBarState ?: return@withLock
                 if (cur.reading != input || inputString.value != input || cur.whole.primary?.output != path.output) return@withLock
-                val next = cur.copy(aiMarks = marks, aiSuggestions = suggestions)
+                var next = cur.copy(aiMarks = marks, aiSuggestions = suggestions)
+                // 文脈ありの自動採用（既定オフ）: 印のチップのうち条件を満たすものを
+                // 印タップと同じ形（aiAccept）で S9 の表記にする。選択はしない。
+                val model0 = chipBarModel
+                var adopted = 0
+                if (autoAdoptOn && model0 != null && marks.isNotEmpty()) {
+                    for (index in next.chips.indices) {
+                        val chip = next.chips[index]
+                        val mark = marks.firstOrNull { it.start >= chip.start && it.end <= chip.end } ?: continue
+                        val prob = decisions.firstOrNull { it.start == mark.start && it.end == mark.end }?.prob
+                        if (!S9ContextFeeding.shouldAutoAdopt(feeding.strength, top.margin, prob)) continue
+                        val accepted = runCatching { model0.aiAccept(next, index) }.getOrNull() ?: continue
+                        next = accepted.copy(selected = cur.selected, expanded = cur.expanded)
+                        adopted++
+                    }
+                }
                 chipBarState = next
                 mainLayoutBinding?.necookeyChipStrip?.let { strip ->
                     if (strip.visibility == View.VISIBLE) strip.setData(ChipBarPresenter.strip(next))
+                }
+                if (adopted > 0 && model0 != null) {
+                    Timber.d("s9 auto adopt: chips=%d", adopted)
+                    val row = withContext(Dispatchers.Default) { runCatching { model0.lowerRow(next) }.getOrNull() }
+                    if (row != null && chipBarState === next) applyChipBarState(input, next, row)
+                    return@withLock
                 }
                 // 選択中のチップがあれば下段（印は候補の1番目、繰り上げは2番目が S9 の表記）も更新
                 val model = chipBarModel
@@ -16021,6 +16055,49 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         return out
     }
 
+    /**
+     * 全文チェックの提示を受け入れたときの学習の付け替え（2026-12-29、Hark）。
+     * 確定時に学んだ「間違った表記」（区間に掛かる塊の 読み→表記）を学習辞書と確定履歴から消し、
+     * 区間の 読み→直した表記 を学習する。利用者のタップ（明示の直し）なので学習してよい。
+     * 学習オフ・プライベートモードでは何も書かない（消しもしない）。applySuggestion の前に呼ぶ。
+     */
+    private fun relearnFullTextSuggestion(suggestion: FullTextCheck.Suggestion) {
+        if (!isLearningWriteEnabled()) return
+        val wrong = ArrayList<Pair<String, String>>()
+        var pos = 0
+        for (chunk in fullTextTracker.snapshot()) {
+            val end = pos + chunk.reading.length
+            if (end > suggestion.start && pos < suggestion.end) wrong += chunk.reading to chunk.surface
+            pos = end
+        }
+        val reading = fullTextTracker.reading
+        if (suggestion.end > reading.length) return
+        val spanReading = reading.substring(suggestion.start, suggestion.end)
+        val currentSpan = suggestion.currentSurface
+        if (currentSpan != suggestion.proposedSurface) wrong += spanReading to currentSpan
+        ioScope.launch {
+            try {
+                for ((r, out) in wrong.distinct()) {
+                    if (out == suggestion.proposedSurface && r == spanReading) continue
+                    learnRepository.deleteByInputAndOutput(input = r, output = out)
+                    UserHistoryStage.forget(r, out)
+                }
+                learnRepository.upsertLearnedData(
+                    LearnEntity(
+                        input = spanReading,
+                        out = suggestion.proposedSurface,
+                        lastUsedAt = System.currentTimeMillis(),
+                    )
+                )
+                saveUserHistory()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.e(e, "Full text check relearn failed")
+            }
+        }
+    }
+
     /** 下段の提示タップ: 照合が合うときだけ該当区間を置換する。 */
     private fun applyFullTextSuggestion(candidate: Candidate) {
         val index = candidate.sourceId?.toInt() ?: return
@@ -16055,6 +16132,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             endBatchEdit()
         }
         Phase1Diagnostics.recordFullTextAccepted()
+        relearnFullTextSuggestion(suggestion)
         fullTextTracker.applySuggestion(suggestion)
         clearFullTextShown(countRejected = false)
         zeroQuerySuccessorCandidates =

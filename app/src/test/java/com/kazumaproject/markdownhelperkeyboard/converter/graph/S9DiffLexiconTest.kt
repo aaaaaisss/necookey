@@ -139,7 +139,11 @@ class S9DiffLexiconTest {
         S9DiffLexicon.installForTest(S9DiffLexicon.Kkl2.parse(sample()))
         val hits = S9DiffLexicon.prefixEntries("あい", maxReadingLength = 5)
         assertEquals(listOf("あいす" to "アイス"), hits.map { it.first to it.second.tango })
-        assertTrue(S9DiffLexicon.prefixEntries("かん", maxReadingLength = 5).isEmpty())
+        assertEquals(
+            listOf("かんじ" to "漢字"),
+            S9DiffLexicon.prefixEntries("かん", maxReadingLength = 5).map { it.first to it.second.tango },
+        )
+        assertTrue(S9DiffLexicon.prefixEntries("さ", maxReadingLength = 5).isEmpty())
         assertTrue(S9DiffLexicon.prefixEntries("あい", maxReadingLength = 2).isEmpty())
         assertEquals(listOf("愛", "相"), S9DiffLexicon.entriesFor("あい").map { it.tango })
     }

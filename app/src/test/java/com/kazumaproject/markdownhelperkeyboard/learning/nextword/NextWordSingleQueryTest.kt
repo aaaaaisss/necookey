@@ -72,6 +72,7 @@ class NextWordSingleQueryTest {
         override suspend fun deleteByReadingAndOutputPrefix(
             reading: String, readingUpperBound: String, output: String,
         ): Int = error("unused")
+        override suspend fun findByReadingAndOutputPrefixOf(reading: String, output: String): List<NextWordEntity> = error("unused")
         override suspend fun deleteAll() = error("unused")
         override suspend fun count(): Int = error("unused")
         override suspend fun recent(limit: Int): List<NextWordEntity> = error("unused")
