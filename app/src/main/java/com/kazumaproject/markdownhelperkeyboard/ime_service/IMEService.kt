@@ -14452,6 +14452,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         refreshNotationPreference()
         val historyPick = if (isLearnDictionaryMode == true) {
             UserHistoryStage.rewrite(insertString, conversion) { c -> chipSegmentation.segmentsByString[c.string].orEmpty() }
+                ?.takeUnless { conversion.firstOrNull()?.let { top -> historyDropsScreenWord(top.string, it.string) } == true }
         } else {
             null
         }
@@ -16837,6 +16838,21 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         else map + (pick.string to pick.conversionSegments)
 
     /** 並べ替えの 1 位に確定履歴の後段をかける（替えたら、その候補の区切りをチップ用の表にも足す）。 */
+    /**
+     * 確定履歴（表記好み学習を含む）が画面の語を消すか（2026-12-29 実機: 画面に「笑笑」があるのに、学習した「わらわら」に
+     * 3 回書き換えられた）。今の 1 位 [top] に画面文脈の語（漢字を含む 2 字以上の連続）があり、履歴の案 [pick] にその語が
+     * 無ければ真（＝履歴の書き換えをやめて画面の語を残す）。
+     */
+    private fun historyDropsScreenWord(top: String, pick: String): Boolean {
+        if (top == pick) return false
+        val lex = runCatching { screenContextLexicon() }.getOrNull() ?: return false
+        val runs = Regex("[\\p{IsHan}々]{1,}[\\p{IsHan}々ぁ-ゖァ-ヺー]*").findAll(top).map { it.value }
+        return runs.any { w ->
+            w !in pick && (lex.wordBonus(w, includePartnerKana = false) > 0 ||
+                w.length >= 2 && lex.wordBonus(w.takeWhile { c -> Character.UnicodeScript.of(c.code) == Character.UnicodeScript.HAN || c == '々' }, includePartnerKana = false) > 0)
+        }
+    }
+
     private fun historyAfterRerank(insertString: String, rerankTop: Candidate, conversion: List<Candidate>): Candidate {
         if (isLearnDictionaryMode != true) return rerankTop
         refreshNotationPreference()
@@ -16844,7 +16860,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         val segs = source?.segmentsByString.orEmpty()
         val pick = UserHistoryStage.rewrite(insertString, listOf(rerankTop) + conversion.filter { it.string != rerankTop.string }) { c ->
             segs[c.string].orEmpty()
-        } ?: return rerankTop
+        }?.takeUnless { historyDropsScreenWord(rerankTop.string, it.string) } ?: return rerankTop
         if (source != null && !segs.containsKey(pick.string) && pick.conversionSegments.isNotEmpty()) {
             chipBarSource = ChipBarSource(
                 input = source.input,
