@@ -16705,12 +16705,35 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         }
     }
 
+    /**
+     * 学習で出た表記を利用者が別の表記に選び直したら、その学習の項目を消す（2026-12-29 実機: 学習した「わらわら」を
+     * 「笑笑」に 3 回直しても、強化だけで弱める仕組みが無く 4 回目まで「わらわら」が出た）。消すのは選び直した
+     * チップの範囲で最初に出した表記が学習辞書にあるときだけ。
+     */
+    private fun demoteRejectedLearnedWords(state: ChipBarState) {
+        val primaryWords = state.whole.primary?.words ?: return
+        val rejected = state.chips.filter { it.origin == Chip.Origin.PICKED }.mapNotNull { chip ->
+            val inside = primaryWords.filter { it.start >= chip.start && it.end <= chip.end }
+            if (inside.isEmpty() || inside.first().start != chip.start || inside.last().end != chip.end) return@mapNotNull null
+            val shown = inside.joinToString("") { it.output }
+            if (shown == chip.output) null else state.reading.substring(chip.start, chip.end) to shown
+        }
+        if (rejected.isEmpty()) return
+        ioScope.launch {
+            for ((reading, shown) in rejected) {
+                runCatching { learnRepository.deleteByInputAndOutput(reading, shown) }
+                    .onSuccess { n -> if (n > 0) Timber.d("learn: dropped rejected learned word (%d)", n) }
+            }
+        }
+    }
+
     private fun recordChipBarLearning(state: ChipBarState) {
         if (currentInputModeForSession != InputMode.ModeJapanese || !isLearningWriteEnabled()) {
             conversionLearningSession.cancel()
             return
         }
         recordUserHistoryForChips(state)
+        demoteRejectedLearnedWords(state)
         captureLearningSessionLeftContext(state.reading)
         conversionLearningSession.beginIfNeeded(state.reading)
         ChipBarPresenter.learningSessionFragments(state, CHIP_LEARNING_CANDIDATE_SCORE)
