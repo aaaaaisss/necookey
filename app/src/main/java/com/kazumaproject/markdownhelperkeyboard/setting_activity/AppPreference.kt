@@ -10,6 +10,7 @@ import androidx.preference.PreferenceManager
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import com.kazumaproject.core.domain.skin.KeyboardSkinId
+import com.kazumaproject.core.ui.SpecialKeyColors
 import com.kazumaproject.core.data.clicked_symbol.SymbolMode
 import com.kazumaproject.core.domain.flick.FlickThresholdShape
 import com.kazumaproject.core.domain.flick.TfbiDiagonalRecognitionMode
@@ -297,11 +298,11 @@ object AppPreference {
     private val CUSTOM_THEME_BG_COLOR = Pair("custom_theme_bg_color_preference", Color.WHITE)
     private val CUSTOM_THEME_KEY_COLOR = Pair("custom_theme_key_color_preference", Color.LTGRAY)
     private val CUSTOM_THEME_SPECIAL_KEY_COLOR =
-        Pair("custom_theme_special_key_color_preference", Color.GRAY)
+        Pair("custom_theme_special_key_color_preference", SpecialKeyColors.BACKGROUND)
     private val CUSTOM_THEME_KEY_TEXT_COLOR =
         Pair("custom_theme_key_text_color_preference", Color.BLACK)
     private val CUSTOM_THEME_SPECIAL_KEY_TEXT_COLOR =
-        Pair("custom_theme_special_key_text_color_preference", Color.BLACK)
+        Pair("custom_theme_special_key_text_color_preference", SpecialKeyColors.TEXT)
     private val CUSTOM_THEME_CANDIDATE_TEXT_COLOR =
         Pair(CustomThemeColorPreferenceKeys.CANDIDATE_TEXT_COLOR, Color.BLACK)
     private val CUSTOM_THEME_CANDIDATE_ITEM_BG_COLOR =
@@ -315,9 +316,9 @@ object AppPreference {
             DEFAULT_CUSTOM_THEME_CANDIDATE_ITEM_PRESSED_BG_COLOR
         )
     private val CUSTOM_THEME_CANDIDATE_EMPTY_POPUP_BG_COLOR =
-        Pair(CustomThemeColorPreferenceKeys.CANDIDATE_EMPTY_POPUP_BG_COLOR, Color.GRAY)
+        Pair(CustomThemeColorPreferenceKeys.CANDIDATE_EMPTY_POPUP_BG_COLOR, SpecialKeyColors.BACKGROUND)
     private val CUSTOM_THEME_CANDIDATE_EMPTY_POPUP_TEXT_COLOR =
-        Pair(CustomThemeColorPreferenceKeys.CANDIDATE_EMPTY_POPUP_TEXT_COLOR, Color.BLACK)
+        Pair(CustomThemeColorPreferenceKeys.CANDIDATE_EMPTY_POPUP_TEXT_COLOR, SpecialKeyColors.TEXT)
     private val CUSTOM_THEME_SHORTCUT_ICON_COLOR =
         Pair(CustomThemeColorPreferenceKeys.SHORTCUT_ICON_COLOR, Color.BLACK)
 
@@ -439,7 +440,7 @@ object AppPreference {
 
 
     private val KEYBOARD_CORNER_RADIUS_DP_PREFERENCE =
-        Pair("keyboard_corner_radius_dp_preference", 32)
+        Pair("keyboard_corner_radius_dp_preference", 24)
 
     private val KEYBOARD_CORNER_TOP_LEFT_PREFERENCE =
         Pair("keyboard_corner_top_left_preference", true)
@@ -1857,7 +1858,7 @@ object AppPreference {
     }
 
     var custom_theme_shortcut_icon_color: Int
-        get() = getCustomThemeShortcutIconColor(custom_theme_special_key_text_color)
+        get() = getCustomThemeShortcutIconColor(custom_theme_key_text_color)
         set(value) = preferences.edit {
             it.putInt(CUSTOM_THEME_SHORTCUT_ICON_COLOR.first, value)
         }
@@ -2148,7 +2149,8 @@ object AppPreference {
             it.putInt(CLIPBOARD_UNPINNED_RETENTION_HOURS_PREFERENCE.first, value.coerceIn(1, 72))
         }
 
-    val keyboard_corner_round_preference: Boolean get() = false // S3: hardcoded, setting removed
+    // キーボードの角は丸くする（設定は無く常時オン）。半径・各角は下の既定値。
+    val keyboard_corner_round_preference: Boolean get() = true
 
     var keyboard_corner_radius_dp_preference: Int
         get() = preferences.getInt(

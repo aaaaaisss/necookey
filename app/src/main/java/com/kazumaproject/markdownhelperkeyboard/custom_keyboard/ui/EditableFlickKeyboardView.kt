@@ -24,6 +24,7 @@ import androidx.annotation.AttrRes
 import androidx.appcompat.widget.AppCompatImageButton
 import androidx.core.content.ContextCompat
 import com.kazumaproject.core.domain.extensions.isDarkThemeOn
+import com.kazumaproject.core.ui.SpecialKeyColors
 import com.kazumaproject.custom_keyboard.data.GridPlacement
 import com.kazumaproject.custom_keyboard.data.KeyData
 import com.kazumaproject.custom_keyboard.data.KeyIconResolver
@@ -589,6 +590,11 @@ class EditableFlickKeyboardView @JvmOverloads constructor(
                 scaleType = ImageView.ScaleType.CENTER_INSIDE
                 elevation = 2f
                 KeyIconResolver.setImage(this, keyData)
+                if (KeyVisualStyleResolver.usesSpecialSurface(keyData) &&
+                    KeyIconResolver.shouldTintIcon(keyData)
+                ) {
+                    setColorFilter(SpecialKeyColors.TEXT)
+                }
                 contentDescription = keyData.label
 
                 val originalBg = ContextCompat.getDrawable(
@@ -648,6 +654,7 @@ class EditableFlickKeyboardView @JvmOverloads constructor(
                 val originalBg = when {
                     KeyVisualStyleResolver.usesSpecialSurface(keyData) -> {
                         elevation = 2f
+                        setTextColor(SpecialKeyColors.TEXT)
                         setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
                         ContextCompat.getDrawable(
                             context,

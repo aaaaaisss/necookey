@@ -336,8 +336,9 @@ object AdaptiveKeyShape {
 
     /**
      * 見た目のキー形: 実効中心と判定半径から作る power diagram のセル。
-     * 隣キー同士が境界を共有するので、曲がった並びでも隙間・重なりが出ない
-     * （Panta-Morphe の「すき間なく広がる」形と同じ考え方）。
+     * 隣キー同士が境界を共有する（Panta-Morphe と同じ考え方）。描画時は
+     * [insetConvexPolygon] で等距離だけ縮めて角を丸め、等間隔の狭い
+     * 隙間と丸みのあるキーにする。
      * [bounds] はキーボード全体の矩形 (left, top, right, bottom)。
      * 学習が無いキーは通常の矩形セルに近い形になる。
      */
@@ -376,6 +377,102 @@ object AdaptiveKeyShape {
             if (poly.isEmpty()) break
         }
         return poly
+    }
+
+    /**
+     * 凸多角形を各辺から等距離だけ内側へ縮める（描画用）。
+     * power diagram のセル同士は境界を共有するので、両側を同じ距離だけ
+     * 縮めれば、隣キーとの間に等間隔の狭い隙間ができる。
+     * 縮めすぎて形が潰れる場合は元の多角形を返す（キーが消えないように）。
+     */
+    fun insetConvexPolygon(poly: List<Pt>, distance: Double): List<Pt> {
+        if (poly.size < 3 || distance <= 0.0) return poly
+        // 連続する重複点を落とす（clip の結果に混ざることがある）。
+        val pts = poly.filterIndexed { i, p ->
+            val prev = poly[(i + poly.size - 1) % poly.size]
+            hypot(p.x - prev.x, p.y - prev.y) > 1e-9
+        }
+        if (pts.size < 3) return poly
+        var signedArea = 0.0
+        for (i in pts.indices) {
+            val p = pts[i]
+            val q = pts[(i + 1) % pts.size]
+            signedArea += p.x * q.y - q.x * p.y
+        }
+        if (signedArea == 0.0) return poly
+        // 画面座標（y 下向き）で面積が正の並びでは内側は辺の左手側。
+        val side = if (signedArea > 0.0) 1.0 else -1.0
+        // 各辺を内側へ distance だけ平行移動した直線（点 + 方向）。
+        val linePoints = ArrayList<Pt>(pts.size)
+        val lineDirs = ArrayList<Pt>(pts.size)
+        for (i in pts.indices) {
+            val p = pts[i]
+            val q = pts[(i + 1) % pts.size]
+            val dx = q.x - p.x
+            val dy = q.y - p.y
+            val len = hypot(dx, dy)
+            if (len <= 1e-9) return poly
+            val nx = -dy / len * side
+            val ny = dx / len * side
+            linePoints += Pt(p.x + nx * distance, p.y + ny * distance)
+            lineDirs += Pt(dx / len, dy / len)
+        }
+        val out = ArrayList<Pt>(pts.size)
+        for (i in pts.indices) {
+            val prev = (i + pts.size - 1) % pts.size
+            val a = linePoints[prev]
+            val u = lineDirs[prev]
+            val b = linePoints[i]
+            val v = lineDirs[i]
+            val cross = u.x * v.y - u.y * v.x
+            if (kotlin.math.abs(cross) <= 1e-12) {
+                // 平行な隣辺（直線上の頂点）: 移動後の点をそのまま使う。
+                out += Pt(pts[i].x + (b.x - pts[i].x), pts[i].y + (b.y - pts[i].y))
+                continue
+            }
+            val t = ((b.x - a.x) * v.y - (b.y - a.y) * v.x) / cross
+            out += Pt(a.x + u.x * t, a.y + u.y * t)
+        }
+        var outArea = 0.0
+        for (i in out.indices) {
+            val p = out[i]
+            val q = out[(i + 1) % out.size]
+            outArea += p.x * q.y - q.x * p.y
+        }
+        // 向きが反転した・潰れたら縮めすぎなので元に戻す。
+        if (outArea == 0.0 || (outArea > 0.0) != (signedArea > 0.0)) return poly
+        return out
+    }
+
+    /** 角丸の1角: [start] から [control]（元の頂点）を制御点に [end] へ二次曲線でつなぐ。 */
+    data class RoundedCorner(val start: Pt, val control: Pt, val end: Pt)
+
+    /**
+     * 多角形の各頂点を角丸にするための切り取り点。
+     * 切り取り量は [radius] を上限に、隣の辺の半分を超えないよう抑える
+     * （短い辺でも曲線同士が重ならない）。
+     */
+    fun roundedPolygonCorners(poly: List<Pt>, radius: Double): List<RoundedCorner> {
+        if (poly.size < 3 || radius <= 0.0) return emptyList()
+        return poly.indices.map { i ->
+            val v = poly[i]
+            val prev = poly[(i + poly.size - 1) % poly.size]
+            val next = poly[(i + 1) % poly.size]
+            val prevLen = hypot(v.x - prev.x, v.y - prev.y)
+            val nextLen = hypot(next.x - v.x, next.y - v.y)
+            val trim = minOf(radius, prevLen / 2.0, nextLen / 2.0)
+            val start = if (prevLen > 1e-9) {
+                Pt(v.x - (v.x - prev.x) / prevLen * trim, v.y - (v.y - prev.y) / prevLen * trim)
+            } else {
+                v
+            }
+            val end = if (nextLen > 1e-9) {
+                Pt(v.x + (next.x - v.x) / nextLen * trim, v.y + (next.y - v.y) / nextLen * trim)
+            } else {
+                v
+            }
+            RoundedCorner(start, v, end)
+        }
     }
 
     /** Sutherland–Hodgman: n·p <= c の半平面で多角形を切る。 */

@@ -74,7 +74,7 @@
                 android:focusable="false"
                 android:text="登録"
                 android:textColor="@color/keyboard_enter_key_color"
-                app:backgroundTint="@color/enter_key_bg"
+                app:backgroundTint="@color/special_key_bg"
                 app:cornerRadius="@dimen/settings_chip_radius" />
         </LinearLayout>
     </LinearLayout>

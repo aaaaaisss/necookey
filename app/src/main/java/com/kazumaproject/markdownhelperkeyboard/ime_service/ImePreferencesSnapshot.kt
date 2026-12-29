@@ -404,7 +404,7 @@ data class ImePreferencesSnapshot(
                             appPreference.custom_theme_special_key_text_color
                         ),
                     customThemeShortcutIconColor = appPreference.getCustomThemeShortcutIconColor(
-                        appPreference.custom_theme_special_key_text_color
+                        appPreference.custom_theme_key_text_color
                     ),
                     liquidGlassThemePreference = appPreference.liquid_glass_preference,
                     liquidGlassBlurRadiousPreference = appPreference.liquid_glass_blur_radius,

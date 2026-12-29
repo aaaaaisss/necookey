@@ -35,6 +35,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.graphics.ColorUtils
 import com.google.android.material.R
 import com.kazumaproject.core.domain.skin.KeyboardSkinId
+import com.kazumaproject.core.ui.SpecialKeyColors
 import com.kazumaproject.core.ui.skin.KeyboardSkinRegistry
 import com.kazumaproject.core.ui.font.KeyboardFontAware
 import com.kazumaproject.core.ui.font.KeyboardFontApplicator
@@ -312,9 +313,9 @@ class FlickKeyboardView @JvmOverloads constructor(
     private var isDynamicColorEnabled: Boolean = false
     private var customBgColor: Int = Color.WHITE
     private var customKeyColor: Int = Color.LTGRAY
-    private var customSpecialKeyColor: Int = Color.GRAY
+    private var customSpecialKeyColor: Int = SpecialKeyColors.BACKGROUND
     private var customKeyTextColor: Int = Color.BLACK
-    private var customSpecialKeyTextColor: Int = Color.BLACK
+    private var customSpecialKeyTextColor: Int = SpecialKeyColors.TEXT
 
     private var liquidGlassKeyAlphaEnable: Int = 255
     private var customBorderEnable: Boolean = false
@@ -349,7 +350,8 @@ class FlickKeyboardView @JvmOverloads constructor(
 
     // ---- 見た目のキー形変形（既定オフ、AdaptiveKeyShape.visualMorph）----
     // Panta-Morphe のようにキー自体の形を指に合わせ、一歩強めてポップアップも変える。
-    // 形は判定と同じ実効形状から power diagram で作るので隙間・重なりが出ず、
+    // 形は判定と同じ実効形状から power diagram で作り、各セルを等距離だけ
+    // 内側へ縮めて角を丸めるので、等間隔の狭い隙間と丸みのあるキーになる。
     // 学習が進むほど見た目と判定が一緒に寄る。子の背景は隠して親が多角形を描き、
     // 文字・アイコンは子のまま（当たり判定・配置は変えない）。
     private val morphSavedBackgrounds = IdentityHashMap<View, Drawable?>()
@@ -414,19 +416,16 @@ class FlickKeyboardView @JvmOverloads constructor(
                 info to AdaptiveKeyShape.visualCellPolygon(self, all, bounds)
             }
         }
-        // 隙間なく満たす: セルを縮めず直線でそのまま塗る（縮小＋角丸めだと
-        // セル間に背景の溝ができて見づらい、という実機フィードバック）。
-        // 境界は細い区切り線だけで示す。塗りを全部終えてから線を引くので、
-        // 隣セルの塗りが線の半分を消すこともない。
-        fun polygonPath(polygon: List<AdaptiveKeyShape.Pt>): Path {
-            morphPath.reset()
-            morphPath.moveTo(polygon[0].x.toFloat(), polygon[0].y.toFloat())
-            for (i in 1 until polygon.size) {
-                morphPath.lineTo(polygon[i].x.toFloat(), polygon[i].y.toFloat())
-            }
-            morphPath.close()
-            return morphPath
-        }
+        // 隙間ゼロの直線タイルではなく、各セルを 2dp 内側へ縮めて角を
+        // 丸める。隣キーとの隙間はどこも 4dp で等間隔になり、通常キーの
+        // マージン（既定で片側 2dp）と揃う。塗りを全部終えてから線を引く。
+        fun polygonPath(polygon: List<AdaptiveKeyShape.Pt>): Path =
+            roundedCellPath(
+                polygon,
+                insetPx = dpToPx(2).toFloat(),
+                cornerRadiusPx = dpToPx(14).toFloat(),
+                reuse = morphPath,
+            )
         for ((info, polygon) in morphCache) {
             if (polygon.size < 3 || info.view.visibility != View.VISIBLE) continue
             val palette = resolveKeyVisualPalette(info.keyData)
@@ -1037,7 +1036,8 @@ class FlickKeyboardView @JvmOverloads constructor(
         val percent = keyWidthScalePercent.coerceIn(0, 200)
         val marginFactor = ((200f - percent) / 100f).coerceIn(0f, 2f)
         val marginDp = baseMarginDp * marginFactor
-        return dpToPx(marginDp.roundToInt())
+        // スケール最大でも隙間ゼロにはしない（角丸が見える狭い隙間を残す）。
+        return dpToPx(marginDp.roundToInt()).coerceAtLeast(dpToPx(1))
     }
 
     /**
@@ -1049,7 +1049,8 @@ class FlickKeyboardView @JvmOverloads constructor(
         val percent = keyHeightScalePercent.coerceIn(0, 200)
         val marginFactor = ((200f - percent) / 100f).coerceIn(0f, 2f)
         val marginDp = baseMarginDp * marginFactor
-        return dpToPx(marginDp.roundToInt())
+        // スケール最大でも隙間ゼロにはしない（角丸が見える狭い隙間を残す）。
+        return dpToPx(marginDp.roundToInt()).coerceAtLeast(dpToPx(1))
     }
 
     private fun createLayoutParams(
@@ -1073,16 +1074,10 @@ class FlickKeyboardView @JvmOverloads constructor(
             height = 0
 
             if (keyData != null) {
-                val baseHorizontalMarginDp: Int
-                val baseVerticalMarginDp: Int
-
-                if (keyData.isSpecialKey) {
-                    baseHorizontalMarginDp = 3
-                    baseVerticalMarginDp = 6
-                } else {
-                    baseHorizontalMarginDp = 4
-                    baseVerticalMarginDp = 6
-                }
+                // 縦横・特殊キーとも同じマージンにして、キー間の隙間を
+                // 等間隔にする（既定スケール160で片側2dp、隙間4dp）。
+                val baseHorizontalMarginDp = 4
+                val baseVerticalMarginDp = 4
 
                 setMargins(
                     getScaledHorizontalMarginPx(baseHorizontalMarginDp),
@@ -1144,6 +1139,13 @@ class FlickKeyboardView @JvmOverloads constructor(
             KeyIconResolver.shouldTintIcon(keyData)
         ) {
             button.setColorFilter(resolveKeyVisualPalette(keyData).textColor)
+        } else if (
+            themeMode != "custom" &&
+            KeyVisualStyleResolver.usesSpecialSurface(keyData) &&
+            KeyIconResolver.shouldTintIcon(keyData)
+        ) {
+            // Default theme special keys are dark gray; the icon must be white.
+            button.setColorFilter(SpecialKeyColors.TEXT)
         } else {
             button.clearColorFilter()
         }
@@ -1306,9 +1308,9 @@ class FlickKeyboardView @JvmOverloads constructor(
     }
 
     private fun getGuideTextColor(keyData: KeyData): Int {
-        return when (themeMode) {
-            "custom" -> resolveKeyVisualPalette(keyData).textColor
-
+        return when {
+            themeMode == "custom" -> resolveKeyVisualPalette(keyData).textColor
+            KeyVisualStyleResolver.usesSpecialSurface(keyData) -> SpecialKeyColors.TEXT
             else -> context.getColorFromAttr(R.attr.colorOnSurface)
         }
     }
@@ -1393,19 +1395,15 @@ class FlickKeyboardView @JvmOverloads constructor(
     }
 
     private fun createKeyView(keyData: KeyData): View {
-        val baseInsets = if (keyData.isSpecialKey) {
-            listOf(6, 12, 6, 6)
-        } else {
-            listOf(6, 9, 6, 9)
-        }
-
-        val leftInset = getScaledHorizontalInsetDp(baseInsets[0])
-        val topInset = getScaledVerticalInsetDp(baseInsets[1])
-        val rightInset = getScaledHorizontalInsetDp(baseInsets[2])
-        val bottomInset = getScaledVerticalInsetDp(baseInsets[3])
+        // 隙間はレイアウトマージン（縦横同値）だけで作る。背景側で
+        // 縦横違うインセットを足すと隙間が不揃いになるので足さない。
+        val leftInset = 0
+        val topInset = 0
+        val rightInset = 0
+        val bottomInset = 0
 
         val isDarkTheme = context.isDarkThemeOn()
-        val commonCornerRadius = dpToPx(8).toFloat()
+        val commonCornerRadius = dpToPx(12).toFloat()
         val visualPalette = resolveKeyVisualPalette(keyData)
 
         val keyView: View = if (shouldRenderKeyAsImage(keyData)) {
@@ -1487,6 +1485,10 @@ class FlickKeyboardView @JvmOverloads constructor(
                 elevation = 0f
 
                 applyButtonText(this, keyData)
+                if (themeMode != "custom" && visualPalette.usesSpecialSurface) {
+                    // Default theme special keys are dark gray; the label must be white.
+                    setTextColor(SpecialKeyColors.TEXT)
+                }
                 isPressed = keyData.isHiLighted
 
                 val originalBg: Drawable? =

@@ -198,7 +198,7 @@ class TfbiFlickPopupView(context: Context) : View(context), KeyboardFontAware {
 
     /**
      * 見た目の形変形（既定オフ）: 学習した方向中心へセル中心を寄せ、
-     * キーと同じ power diagram で隙間なく切り分ける。指が自然に寄る方向へ
+     * キーと同じ power diagram で切り分けて等間隔の隙間と角丸を付ける。指が自然に寄る方向へ
      * セル自体が寄るので、ポップアップの見た目とフリック判定が一致する。
      */
     private fun drawMorphCells(canvas: Canvas) {
@@ -238,31 +238,16 @@ class TfbiFlickPopupView(context: Context) : View(context), KeyboardFontAware {
         val bounds = doubleArrayOf(0.0, 0.0, width.toDouble(), height.toDouble())
         val skin = KeyboardSkinRegistry.find(skinId)
         val density = resources.displayMetrics.density
-        fun polygonPath(polygon: List<AdaptiveKeyShape.Pt>): Path {
-            val path = Path()
-            path.moveTo(polygon[0].x.toFloat(), polygon[0].y.toFloat())
-            for (i in 1 until polygon.size) {
-                path.lineTo(polygon[i].x.toFloat(), polygon[i].y.toFloat())
-            }
-            path.close()
-            return path
-        }
+        fun polygonPath(polygon: List<AdaptiveKeyShape.Pt>): Path =
+            roundedCellPath(polygon, insetPx = 1.5f * density, cornerRadiusPx = 12f * density)
         val cells = candidates.mapNotNull { (dir, self) ->
             val polygon = AdaptiveKeyShape.visualCellPolygon(
                 self, all, bounds, applyShape = false,
             )
             if (polygon.size < 3) null else Triple(dir, self, polygon)
         }
-        // 隙間なく満たす: セルを縮めず直線で塗り、外形だけ角丸に切り取る。
+        // 各セルを等距離だけ縮めて角を丸める（等間隔の狭い隙間＋丸み）。
         // 境界は細い区切り線だけ（太い枠線をセルごとに引くと二重線になる）。
-        canvas.save()
-        val outline = Path().apply {
-            addRoundRect(
-                RectF(0f, 0f, width.toFloat(), height.toFloat()),
-                14f * density, 14f * density, Path.Direction.CW,
-            )
-        }
-        canvas.clipPath(outline)
         val fill = Paint(Paint.ANTI_ALIAS_FLAG)
         for ((dir, _, polygon) in cells) {
             val selected = dir == highlightedDirection
@@ -284,11 +269,6 @@ class TfbiFlickPopupView(context: Context) : View(context), KeyboardFontAware {
         for ((_, _, polygon) in cells) {
             canvas.drawPath(polygonPath(polygon), separator)
         }
-        canvas.restore()
-        separator.color = ColorUtils.setAlphaComponent(
-            skin?.palette?.text ?: textPaint.color, 0x55,
-        )
-        canvas.drawPath(outline, separator)
         for ((dir, self, _) in cells) {
             val selected = dir == highlightedDirection
             textPaint.color = when {

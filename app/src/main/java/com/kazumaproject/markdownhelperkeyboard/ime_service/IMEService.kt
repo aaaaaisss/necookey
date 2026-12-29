@@ -104,6 +104,7 @@ import com.kazumaproject.android.flexbox.FlexDirection
 import com.kazumaproject.android.flexbox.FlexboxLayoutManager
 import com.kazumaproject.android.flexbox.JustifyContent
 import com.kazumaproject.core.domain.skin.KeyboardSkinId
+import com.kazumaproject.core.ui.SpecialKeyColors
 import com.kazumaproject.core.ui.skin.KeyboardSkinRegistry
 import com.kazumaproject.core.data.clicked_symbol.SymbolMode
 import com.kazumaproject.core.data.clipboard.ClipboardItem
@@ -575,8 +576,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
     private var flickGuideMaxCharactersPreference: Int? = 1
 
     private val inkRootLocation = IntArray(2)
-    private var isKeyboardRounded: Boolean? = false
-    private var keyboardCornerRadiusDp: Int = 32
+    private var isKeyboardRounded: Boolean? = true
+    private var keyboardCornerRadiusDp: Int = 24
     private var keyboardCornerTopLeft: Boolean = true
     private var keyboardCornerTopRight: Boolean = true
     private var keyboardCornerBottomLeft: Boolean = true
@@ -1274,14 +1275,14 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
     private var keyboardThemeMode: String? = "default"
     private var customThemeBgColor: Int? = Color.WHITE
     private var customThemeKeyColor: Int? = Color.LTGRAY
-    private var customThemeSpecialKeyColor: Int? = Color.GRAY
+    private var customThemeSpecialKeyColor: Int? = SpecialKeyColors.BACKGROUND
     private var customThemeKeyTextColor: Int? = Color.BLACK
-    private var customThemeSpecialKeyTextColor: Int? = Color.BLACK
+    private var customThemeSpecialKeyTextColor: Int? = SpecialKeyColors.TEXT
     private var customThemeCandidateTextColor: Int? = Color.BLACK
     private var customThemeCandidateItemBgColor: Int? = Color.TRANSPARENT
     private var customThemeCandidateItemPressedBgColor: Int? = Color.WHITE
-    private var customThemeCandidateEmptyPopupBgColor: Int? = Color.GRAY
-    private var customThemeCandidateEmptyPopupTextColor: Int? = Color.BLACK
+    private var customThemeCandidateEmptyPopupBgColor: Int? = SpecialKeyColors.BACKGROUND
+    private var customThemeCandidateEmptyPopupTextColor: Int? = SpecialKeyColors.TEXT
     private var customThemeShortcutIconColor: Int? = Color.BLACK
 
     private var liquidGlassThemePreference: Boolean? = false
@@ -2052,8 +2053,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             customThemeCandidateItemBgColor ?: Color.TRANSPARENT,
             customThemeCandidateTextColor ?: Color.BLACK,
             customThemeCandidateItemPressedBgColor ?: context.getColor(com.kazumaproject.core.R.color.qwety_key_bg_color),
-            customThemeSpecialKeyColor ?: Color.GRAY,
-            customThemeSpecialKeyTextColor ?: Color.BLACK,
+            customThemeSpecialKeyColor ?: SpecialKeyColors.BACKGROUND,
+            customThemeSpecialKeyTextColor ?: SpecialKeyColors.TEXT,
             customThemeShortcutIconColor ?: Color.BLACK,
         ) else null
         return com.kazumaproject.markdownhelperkeyboard.ime_service.composing_guide.CandidatePanelColors.resolve(
@@ -3527,8 +3528,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         } else if (keyboardThemeMode == "custom") {
             com.kazumaproject.markdownhelperkeyboard.ime_service.composing_guide.CupertinoClassicCandidateChrome.restoreTabs(tab)
             tab.setTabTextColors(customThemeKeyTextColor ?: Color.BLACK,
-                customThemeSpecialKeyTextColor ?: Color.BLACK)
-            tab.setSelectedTabIndicatorColor(customThemeSpecialKeyTextColor ?: Color.BLACK)
+                customThemeKeyTextColor ?: Color.BLACK)
+            tab.setSelectedTabIndicatorColor(customThemeKeyTextColor ?: Color.BLACK)
         } else {
             com.kazumaproject.markdownhelperkeyboard.ime_service.composing_guide.CupertinoClassicCandidateChrome.restoreTabs(tab)
             tab.setTabTextColors(original.text)
@@ -3598,9 +3599,12 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                     )
                     button.clearColorFilter()
                 } else if (custom) {
-                    button.setDrawableSolidColor(customThemeSpecialKeyColor ?: Color.GRAY)
-                    button.setColorFilter(customThemeKeyTextColor ?: Color.BLACK)
+                    button.setDrawableSolidColor(customThemeSpecialKeyColor ?: SpecialKeyColors.BACKGROUND)
+                    button.setColorFilter(customThemeSpecialKeyTextColor ?: SpecialKeyColors.TEXT)
                 } else {
+                    // Expand button uses the dark-gray special-key surface.
+                    button.imageTintList =
+                        android.content.res.ColorStateList.valueOf(SpecialKeyColors.TEXT)
                     button.clearColorFilter()
                 }
             }
@@ -3729,14 +3733,14 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                                     customThemeBgColor ?: Color.WHITE
                                 )
                                 suggestionVisibility.setDrawableSolidColor(
-                                    customThemeSpecialKeyColor ?: Color.GRAY
+                                    customThemeSpecialKeyColor ?: SpecialKeyColors.BACKGROUND
                                 )
                                 candidateTabLayout.setLayerTypeSolidColor(
                                     customThemeBgColor ?: Color.WHITE
                                 )
 
                                 suggestionVisibility.setColorFilter(
-                                    customThemeKeyTextColor ?: Color.BLACK
+                                    customThemeSpecialKeyTextColor ?: SpecialKeyColors.TEXT
                                 )
                             }
                         }
@@ -3756,8 +3760,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                     // PopupWindow, so it does not inherit the candidate-strip TextView color.
                     applyCandidateAppearance()
                     applySymbolKeyboardAppearance()
-                    mainView.root.outlineProvider = ViewOutlineProvider.BACKGROUND
-                    mainView.root.clipToOutline = keyboardSkinId != KeyboardSkinId.DEFAULT || isKeyboardRounded == true
+                    applyNormalKeyboardChrome(mainView)
                     applyKeyboardBackgroundIfNeeded(mainView)
                     ViewCompat.setOnApplyWindowInsetsListener(mainView.root) { _, windowInsets ->
                         val insets = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars())
@@ -6043,9 +6046,9 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             isDynamicColorEnabled = DynamicColors.isDynamicColorAvailable(),
             customBgColor = customThemeBgColor ?: Color.WHITE,
             customKeyColor = customThemeKeyColor ?: Color.WHITE,
-            customSpecialKeyColor = customThemeSpecialKeyColor ?: Color.GRAY,
+            customSpecialKeyColor = customThemeSpecialKeyColor ?: SpecialKeyColors.BACKGROUND,
             customKeyTextColor = customThemeKeyTextColor ?: Color.BLACK,
-            customSpecialKeyTextColor = customThemeSpecialKeyTextColor ?: Color.BLACK,
+            customSpecialKeyTextColor = customThemeSpecialKeyTextColor ?: SpecialKeyColors.TEXT,
             liquidGlassEnable = liquidGlassThemePreference ?: false,
             customBorderEnable = customKeyBorderEnablePreference ?: false,
             customBorderColor = customKeyBorderEnableColor ?: Color.BLACK,

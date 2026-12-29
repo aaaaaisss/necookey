@@ -4,9 +4,7 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
-import android.graphics.Path
 import android.graphics.PorterDuff
-import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
 import android.util.TypedValue
 import android.view.Gravity
@@ -280,7 +278,7 @@ class CrossFlickPopupView(context: Context) : FrameLayout(context), KeyboardFont
 
         gridPositions.forEach { (direction, pos) ->
             val action = map[direction]
-            // 見た目変形時は隙間なくタイルするのでマージンを付けない。
+            // 見た目変形時は背面タイル側で等間隔の隙間を作るのでマージンは付けない。
             val margin = if (AdaptiveKeyShape.visualMorph) {
                 0
             } else {
@@ -405,7 +403,7 @@ class CrossFlickPopupView(context: Context) : FrameLayout(context), KeyboardFont
     }
 
     /**
-     * 見た目の形変形（既定オフ）: セル自体は動かさず（動かすと隙間・重なりが出る）、
+     * 見た目の形変形（既定オフ）: セル自体は動かさず、
      * 文字だけを学習した方向中心へ寄せる。セルの形は [dispatchDraw] の
      * タイル描画が同じ方向オフセットで切り分ける。
      */
@@ -431,8 +429,8 @@ class CrossFlickPopupView(context: Context) : FrameLayout(context), KeyboardFont
 
     /**
      * 見た目変形時のセル形: 学習した方向中心へ寄せた中心から power diagram で
-     * 隙間なく切り分けて背面に塗る（キー・2段階ポップアップと同じ考え方）。
-     * 外形だけ角丸に切り取り、境界は細い区切り線だけにする。
+     * 切り分け、各セルを等距離だけ縮めて角を丸めて背面に塗る
+     * （キー・2段階ポップアップと同じ、等間隔の狭い隙間＋丸み）。
      */
     override fun dispatchDraw(canvas: Canvas) {
         if (AdaptiveKeyShape.visualMorph && cells.isNotEmpty() &&
@@ -461,29 +459,14 @@ class CrossFlickPopupView(context: Context) : FrameLayout(context), KeyboardFont
         if (candidates.isEmpty()) return
         val all = candidates.map { it.second }
         val bounds = doubleArrayOf(0.0, 0.0, width.toDouble(), height.toDouble())
-        fun polygonPath(polygon: List<AdaptiveKeyShape.Pt>): Path {
-            val path = Path()
-            path.moveTo(polygon[0].x.toFloat(), polygon[0].y.toFloat())
-            for (i in 1 until polygon.size) {
-                path.lineTo(polygon[i].x.toFloat(), polygon[i].y.toFloat())
-            }
-            path.close()
-            return path
-        }
+        fun polygonPath(polygon: List<AdaptiveKeyShape.Pt>): Path =
+            roundedCellPath(polygon, insetPx = 1.5f * density, cornerRadiusPx = 12f * density)
         val polygons = candidates.mapNotNull { (dir, self) ->
             val polygon = AdaptiveKeyShape.visualCellPolygon(
                 self, all, bounds, applyShape = false,
             )
             if (polygon.size < 3) null else dir to polygon
         }
-        canvas.save()
-        val outline = Path().apply {
-            addRoundRect(
-                RectF(0f, 0f, width.toFloat(), height.toFloat()),
-                14f * density, 14f * density, Path.Direction.CW,
-            )
-        }
-        canvas.clipPath(outline)
         val fill = Paint(Paint.ANTI_ALIAS_FLAG)
         for ((dir, polygon) in polygons) {
             fill.color = morphFillColors[dir] ?: Color.GRAY
@@ -499,10 +482,5 @@ class CrossFlickPopupView(context: Context) : FrameLayout(context), KeyboardFont
         for ((_, polygon) in polygons) {
             canvas.drawPath(polygonPath(polygon), separator)
         }
-        canvas.restore()
-        separator.color = ColorUtils.setAlphaComponent(
-            popupTextColor ?: colorTheme?.textColor ?: Color.BLACK, 0x55,
-        )
-        canvas.drawPath(outline, separator)
     }
 }

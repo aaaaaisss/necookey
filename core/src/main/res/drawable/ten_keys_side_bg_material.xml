@@ -4,24 +4,24 @@
     <!-- Disabled state -->
     <item android:state_enabled="false">
         <shape android:shape="rectangle">
-            <solid android:color="?attr/colorSecondaryContainer" />
-            <corners android:radius="8dp" />
+            <solid android:color="@color/special_key_bg" />
+            <corners android:radius="12dp" />
         </shape>
     </item>
 
     <!-- Pressed state -->
     <item android:state_pressed="true">
         <shape android:shape="rectangle">
-            <solid android:color="?attr/colorSecondaryVariant" />
-            <corners android:radius="8dp" />
+            <solid android:color="@color/special_key_pressed" />
+            <corners android:radius="12dp" />
         </shape>
     </item>
 
     <!-- Default (enabled but not pressed) state -->
     <item android:state_enabled="true" android:state_pressed="false">
         <shape android:shape="rectangle">
-            <solid android:color="?attr/colorSecondaryContainer" />
-            <corners android:radius="8dp" />
+            <solid android:color="@color/special_key_bg" />
+            <corners android:radius="12dp" />
         </shape>
     </item>
 

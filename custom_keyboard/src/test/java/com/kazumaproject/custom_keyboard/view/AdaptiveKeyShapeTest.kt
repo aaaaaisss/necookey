@@ -323,6 +323,46 @@ class AdaptiveKeyShapeTest {
     }
 
     @Test
+    fun insetCellsLeaveEqualGapAndRoundedCornersTrim() {
+        val keys = twoKeys()
+        val bounds = doubleArrayOf(0.0, 0.0, 200.0, 100.0)
+        val left = AdaptiveKeyShape.visualCellPolygon(keys[0], keys, bounds)
+        val right = AdaptiveKeyShape.visualCellPolygon(keys[1], keys, bounds)
+        // 両セルを 2 だけ縮めると、共有境界 x=100 の両側に 2 ずつ、
+        // 外周にも 2 の隙間ができ、どこも等間隔になる。
+        val leftInset = AdaptiveKeyShape.insetConvexPolygon(left, 2.0)
+        val rightInset = AdaptiveKeyShape.insetConvexPolygon(right, 2.0)
+        assertEquals(98.0, leftInset.maxOf { it.x }, 1e-6)
+        assertEquals(102.0, rightInset.minOf { it.x }, 1e-6)
+        assertEquals(2.0, leftInset.minOf { it.x }, 1e-6)
+        assertEquals(2.0, leftInset.minOf { it.y }, 1e-6)
+        assertEquals(98.0, leftInset.maxOf { it.y }, 1e-6)
+
+        // 角丸: 切り取り点は頂点から radius だけ辺上に戻り、
+        // 短い辺では辺の半分で止まる。
+        val corners = AdaptiveKeyShape.roundedPolygonCorners(leftInset, 14.0)
+        assertEquals(leftInset.size, corners.size)
+        for (corner in corners) {
+            val dStart = kotlin.math.hypot(
+                corner.start.x - corner.control.x, corner.start.y - corner.control.y,
+            )
+            val dEnd = kotlin.math.hypot(
+                corner.end.x - corner.control.x, corner.end.y - corner.control.y,
+            )
+            assertEquals(14.0, dStart, 1e-6)
+            assertEquals(14.0, dEnd, 1e-6)
+        }
+        val tiny = listOf(
+            AdaptiveKeyShape.Pt(0.0, 0.0), AdaptiveKeyShape.Pt(10.0, 0.0),
+            AdaptiveKeyShape.Pt(10.0, 10.0), AdaptiveKeyShape.Pt(0.0, 10.0),
+        )
+        val tinyCorners = AdaptiveKeyShape.roundedPolygonCorners(tiny, 14.0)
+        assertEquals(5.0, tinyCorners[0].end.x, 1e-6)
+        // 縮めすぎたら元の形に戻る（キーが消えない）。
+        assertEquals(tiny, AdaptiveKeyShape.insetConvexPolygon(tiny, 100.0))
+    }
+
+    @Test
     fun popupShiftFollowsLearnedDirectionOffset() {
         // 学習なしではずれなし。
         val none = AdaptiveKeyShape.popupDirectionShift(AdaptiveKeyShape.Cardinal.RIGHT)
