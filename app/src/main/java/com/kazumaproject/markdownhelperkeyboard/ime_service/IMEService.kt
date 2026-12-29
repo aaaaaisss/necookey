@@ -15395,16 +15395,22 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
     }
 
     /** 引き継ぎに再変換が要るとき（残りの先頭が 1 位経路の語の頭でない）。[fresh] のままなら差し替える。 */
+    private var chipCarryJob: Job? = null
+
     private fun carryChipEditsInBackground(
         input: String,
         previous: ChipBarState,
         fresh: ChipBarState,
         model: ChipBarModel,
     ) {
-        scope.launch {
+        // 2026-12-29 実機「候補を選んだまま打ち続けると重くなる・固まる」: 打鍵ごとにこの再変換を積み上げ、
+        // 各々が Default の糸で runBlocking（変換セッションの Mutex 待ち）していた。Default の糸を食い尽くすと
+        // 本体の変換も進まなくなる。前の分は取り消し、待つ処理は IO の糸で回す。
+        chipCarryJob?.cancel()
+        chipCarryJob = scope.launch {
             chipBarOpMutex.withLock {
                 if (chipBarState !== fresh || chipBarModel !== model || inputString.value != input) return@withLock
-                val carried = withContext(Dispatchers.Default) {
+                val carried = withContext(Dispatchers.IO) {
                     try {
                         model.carryOver(previous, fresh)
                     } catch (e: CancellationException) {
@@ -15478,7 +15484,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 val model = chipBarModel ?: return@withLock
                 val state = chipBarState?.takeIf { it.reading == input && inputString.value == input }
                     ?: return@withLock
-                val result = withContext(Dispatchers.Default) {
+                val result = withContext(Dispatchers.IO) {
                     try {
                         val next = op(model, state) ?: return@withContext null
                         next to model.lowerRow(next)
