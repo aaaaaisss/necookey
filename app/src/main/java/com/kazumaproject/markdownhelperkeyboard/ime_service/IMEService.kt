@@ -1467,6 +1467,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         )
 
     companion object {
+        private const val LIVE_COMPOSING_WATCHDOG_MS = 600L
         /** 確定履歴の保存をまとめる（h1213 N2）。false で従来どおり確定ごとに書く。 */
         @JvmStatic
         @Volatile
@@ -9923,8 +9924,27 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             )
         }
         requestCandidateRefresh(CandidateShowFlag.Updating, string)
+        if (shouldStartLiveConversion(string)) scheduleLiveComposingWatchdog(string)
         if (isLiveConversionEnable != true) {
             scheduleDefaultInputFinalize(string)
+        }
+    }
+
+    // 2026-12-29 実機「キーは反応するのに文字だけ入らない」: ライブ変換では生かなを書かず変換結果だけを書くので、
+    // 候補の更新が止まると何も出ない。打鍵から一定時間たっても入力欄に何も書かれていなければ生かなを書く。
+    @Volatile private var lastComposingWriteUptime: Long = 0L
+    private var liveComposingWatchdogJob: Job? = null
+    private var liveComposingStallCount: Int = 0
+
+    private fun scheduleLiveComposingWatchdog(string: String) {
+        liveComposingWatchdogJob?.cancel()
+        val startedAt = SystemClock.uptimeMillis()
+        liveComposingWatchdogJob = scope.launch {
+            delay(LIVE_COMPOSING_WATCHDOG_MS)
+            if (inputString.value != string || lastComposingWriteUptime >= startedAt) return@launch
+            liveComposingStallCount++
+            Timber.w("live composing stalled (%d): len=%d", liveComposingStallCount, string.length)
+            applyRawComposingFallback(string)
         }
     }
 
@@ -13837,6 +13857,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         @ColorInt backgroundColor: Int,
         @ColorInt textColor: Int? = null
     ) {
+        lastComposingWriteUptime = SystemClock.uptimeMillis()
         val inputLength = inputString.length
         val tailLength = stringInTail.get().length
         applyPreEditComposingSpans(
@@ -13908,6 +13929,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         @ColorInt backgroundColor: Int,
         @ColorInt textColor: Int? = null
     ) {
+        lastComposingWriteUptime = SystemClock.uptimeMillis()
         // stringInTail が空でなければ、下線の終了位置を延長する
         val underlineEnd = if (stringInTail.get().isNotEmpty()) {
             inputString.length + stringInTail.get().length
@@ -15732,9 +15754,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         // 学習・ユーザー辞書が1位の文は印を付けない。ただし影評価中は走らせて
         // 保護の発火を診断で見えるようにする（表示の印は保護範囲で除外する）。
         // ここで早期returnしていたため protected が構造的に0だった（2026-12-28）。
-        if (primary != null && (primary.type == CANDIDATE_TYPE_LEARNED_DICTIONARY || primary.type == CANDIDATE_TYPE_USER_DICTIONARY) &&
-            !S9Discriminator.shadowEnabled
-        ) return
+        // 2026-12-29: 文のどこかに学習・ユーザー辞書の語があるだけで文全体の印を止めていた（例: ユーザー辞書の語が
+        // 1 位の文では、ほかの区間の同音誤りにも印が付かない）。守るのはその語の区間だけ（s9ProtectedSpans）でよい。
         val state = chipBarState?.takeIf { it.reading == input } ?: return
         val path = state.whole.primary ?: return
         val left = chipBarEditorLeftContext
@@ -16309,6 +16330,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
 
     /** 入力欄の composing をチップの表記にする（チップごとに下線、選択チップは変換中の色、ほかは変換後の色）。 */
     private fun applyChipComposingText(state: ChipBarState) {
+        lastComposingWriteUptime = SystemClock.uptimeMillis()
         val model = chipBarModel ?: return
         val view = model.composing(state)
         val text = view.text

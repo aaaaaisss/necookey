@@ -539,7 +539,7 @@ class GraphBuilder {
 
             // 2b. 文脈のカタカナ語（画面・入力欄・最近の確定にあるカタカナ 3 字以上の語、読み = ひらがな）。一時辞書、期限は文脈と同じ。
             if (lexicon != null) {
-                for (w in lexicon.katakanaAt(str, i)) {
+                for (w in lexicon.katakanaAt(str, i) + lexicon.hiraganaAt(str, i)) {
                     val endIndex = i + w.reading.length
                     if (endIndex <= reusablePrefixLength) continue
                     val cost = (ContextLexicon.KATAKANA_NODE_COST - ContextLexicon.bonusOf(w.layers)).coerceAtLeast(0)

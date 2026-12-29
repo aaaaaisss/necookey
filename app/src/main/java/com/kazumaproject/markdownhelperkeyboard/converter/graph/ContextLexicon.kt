@@ -88,7 +88,44 @@ class ContextLexicon private constructor(
     /** 表記 [tango] がひらがなだけで、画面のひらがなの語（[hiraganaWordsOf]）と一致するときの加点（漢字の語と同じ大きさ）。 */
     fun hiraganaBonus(tango: String): Int {
         if (hiragana.isEmpty() || tango.length < MIN_HIRAGANA || !tango.all(::isHiraganaOrBar)) return 0
-        return hiragana[tango]?.let { bonusOf(it) } ?: 0
+        hiragana[tango]?.let { return bonusOf(it) }
+        // 2026-12-29 実機: 画面の「おなかぽよぽよ」は助詞の切れ目が無く 1 語として拾われ、「ぽよぽよ」と打っても
+        // 一致せずカタカナに負けた。4 字以上なら、画面のかなの語の頭か尻に丸ごと現れるときも同じ加点にする。
+        if (tango.length < MIN_HIRAGANA_EDGE) return 0
+        return hiraganaEdges[tango]?.let { bonusOf(it) } ?: 0
+    }
+
+    /**
+     * 読み [str] の位置 [start] から始まる画面のかなの語（[MIN_HIRAGANA_EDGE] 字以上）。表記 = 読み。
+     * 2026-12-29 実機: 画面の「いきたいとこ」は辞書の 1 語ではなく いき|たい|とこ に割れるので、語ごとの加点
+     * （[hiraganaBonus]）では一致せず漢字に負けた。カタカナ語と同じく、かなの句を丸ごと 1 つのノードとして足す。
+     */
+    fun hiraganaAt(str: String, start: Int): List<KanaWord> {
+        val list = hiraganaByFirst[str[start]] ?: return emptyList()
+        return list.filter { str.startsWith(it.reading, start) }
+    }
+
+    private val hiraganaByFirst: Map<Char, List<KanaWord>> by lazy {
+        val out = HashMap<Char, MutableList<KanaWord>>()
+        for ((w, layers) in hiragana) {
+            if (w.length < MIN_HIRAGANA_EDGE) continue
+            out.getOrPut(w[0]) { ArrayList() }.add(KanaWord(w, w, layers))
+        }
+        out
+    }
+
+    /** 画面のかなの語の頭・尻（[MIN_HIRAGANA_EDGE] 字以上、語そのものより短いもの）→ 層のビット。 */
+    private val hiraganaEdges: Map<String, Int> by lazy {
+        val out = HashMap<String, Int>()
+        for ((w, layers) in hiragana) {
+            for (n in MIN_HIRAGANA_EDGE until w.length) {
+                val head = w.substring(0, n)
+                val tail = w.substring(w.length - n)
+                out[head] = (out[head] ?: 0) or layers
+                out[tail] = (out[tail] ?: 0) or layers
+            }
+        }
+        out
     }
 
     /**
@@ -157,6 +194,7 @@ class ContextLexicon private constructor(
         const val MAX_SUBSTRING = 8
 
         /** ひらがなの語の長さ（2 字の語は助詞・助動詞や あめ/かう のような同音が多いので入れない）。 */
+        const val MIN_HIRAGANA_EDGE = 4
         const val MIN_HIRAGANA = 3
         const val MAX_HIRAGANA = 8
         /** 1 回の作り直しで入れるひらがなの語の上限。 */

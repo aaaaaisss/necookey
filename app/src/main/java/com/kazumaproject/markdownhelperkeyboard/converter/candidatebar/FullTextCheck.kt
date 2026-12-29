@@ -72,6 +72,7 @@ object FullTextCheck {
     fun acceptsReading(reading: String): Boolean =
         reading.isNotEmpty() && reading.all { c ->
             c in 'ぁ'..'ん' || c in 'ァ'..'ヶ' || c == 'ー' || c == '・' ||
+                c in '0'..'9' || c in '０'..'９' ||
                 c in "、。！？!?…"
         }
 
