@@ -123,6 +123,20 @@ class KeyShapeCalibration(
     fun finish(): AdaptiveKeyShape.CalibrationResult =
         AdaptiveKeyShape.calibrate(samples)
 
+    /** 合否の理由。フィードバック文の出し分けに使う。 */
+    enum class GestureReject {
+        NONE, TOO_SMALL, WRONG_DIRECTION, FIRST_DIRECTION, SECOND_DIRECTION, TAP_MOVED,
+    }
+
+    data class GestureVerdict(
+        val accepted: Boolean,
+        val reject: GestureReject,
+        val flickDxNorm: Double = 0.0,
+        val flickDyNorm: Double = 0.0,
+        val secondDxNorm: Double = 0.0,
+        val secondDyNorm: Double = 0.0,
+    )
+
     companion object {
         /**
          * 実レイアウトから提示列を作る（最大32回）。
@@ -229,20 +243,6 @@ class KeyShapeCalibration(
                 }
             }.take(maxPrompts.coerceAtLeast(1))
         }
-
-        /** 合否の理由。フィードバック文の出し分けに使う。 */
-        enum class GestureReject {
-            NONE, TOO_SMALL, WRONG_DIRECTION, FIRST_DIRECTION, SECOND_DIRECTION, TAP_MOVED,
-        }
-
-        data class GestureVerdict(
-            val accepted: Boolean,
-            val reject: GestureReject,
-            val flickDxNorm: Double = 0.0,
-            val flickDyNorm: Double = 0.0,
-            val secondDxNorm: Double = 0.0,
-            val secondDyNorm: Double = 0.0,
-        )
 
         /**
          * 提示に対する実際の指の経路の合否。
