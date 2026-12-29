@@ -139,7 +139,7 @@
                 android:summary="@string/st_s9_marks_summary"
                 android:title="@string/st_s9_marks" />
             <SwitchPreferenceCompat
-                android:defaultValue="false"
+                android:defaultValue="true"
                 android:key="necookey_s9_partner_context"
                 android:summary="@string/st_s9_partner_context_summary"
                 android:title="@string/st_s9_partner_context" />
