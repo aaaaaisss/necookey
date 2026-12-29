@@ -15,7 +15,8 @@ STRIP=${STRIP:-llvm-strip}
 OUT=${OUT:-$(pwd)/out}; mkdir -p $OUT
 T="--target=aarch64-linux-android24 --sysroot=$SYS"
 CXXF="$T -std=c++17 -O3 -ffp-contract=fast -fno-math-errno -fPIC -fvisibility=hidden -ffunction-sections -fdata-sections -I$SRC -DNDEBUG"
-[ -n "$SKIPENG" ] || { for f in engine glide glide_nn; do $CXX $CXXF -c $SRC/$f.cpp -o $OUT/$f.o & done; }
+# engine.cpp は s9_judge.cpp が取り込む（判定口がラティスの中身に触るため）。engine.o はそれで作る。
+[ -n "$SKIPENG" ] || { $CXX $CXXF -c s9_judge.cpp -o $OUT/engine.o & for f in glide glide_nn; do $CXX $CXXF -c $SRC/$f.cpp -o $OUT/$f.o & done; }
 $CXX $CXXF -c s9_jni.cpp -o $OUT/s9_jni.o
 wait
 $CXX $T -fuse-ld=lld -shared -o $OUT/libs9.so $OUT/s9_jni.o $OUT/engine.o $OUT/glide.o $OUT/glide_nn.o \

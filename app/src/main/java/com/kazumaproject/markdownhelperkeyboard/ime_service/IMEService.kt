@@ -206,6 +206,7 @@ import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.CANDIDATE
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.CANDIDATE_TYPE_CHIP_UNDO
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.CANDIDATE_TYPE_CHIP_ADD_WORD
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.CANDIDATE_TYPE_CHIP_FULL_ALTERNATIVE
+import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.Chip
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.ChipBarModel
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.ChipBarPresenter
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.ChipBarState
@@ -15395,6 +15396,9 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
     }
 
     /** 引き継ぎに再変換が要るとき（残りの先頭が 1 位経路の語の頭でない）。[fresh] のままなら差し替える。 */
+    /** S9 の判定（古典の文の誤りだけを見て直す）。既定オン。 */
+    private val PREF_S9_JUDGE = "necookey_s9_judge"
+
     private var chipCarryJob: Job? = null
 
     private fun carryChipEditsInBackground(
@@ -15837,7 +15841,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             }
             // 表示の印は保護区間を除外。判別器は除外前・印ゲート前の食い違い全部で評価する
             // （除外後だけ評価していたため protected が構造的に0だった）。
-            val marks = AiMarks.compute(input, path.words, top, minMargin = feeding.minMargin) { w ->
+            val gateMarks = AiMarks.compute(input, path.words, top, minMargin = feeding.minMargin) { w ->
                 (w.start to w.end) in protectedSpans
             }
             // 下段の並び（2026-12-29）: 印ゲート未満でも判別器 p≥0.3・非保護の S9 表記を
@@ -15863,6 +15867,26 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                     ""
                 },
             )
+            // S9 の判定（2026-12-29）: 古典の文を S9 のラティスでたどり、語ごとの margin で
+            // 「許容できない誤り」を見る。大きい範囲は印、とても大きい範囲は自動で S9 の表記に置き換える。
+            // 保護区間（学習・ユーザー辞書・確定履歴）は判定しない。AI の候補文には引っ張らせない（古典が 1 位のまま）。
+            val judgeOn = runCatching { s9Prefs.getBoolean(PREF_S9_JUDGE, true) }.getOrDefault(true)
+            val judged = if (judgeOn) S9Engine.judge(applicationContext, feeding.leftContext, input, path.output) else null
+            val judgedSpans = if (judged == null) {
+                emptyList()
+            } else {
+                AiMarks.judgedSpans(AiMarks.allDifferingSpans(input, path.words, top), judged).filter { (d, _) ->
+                    path.words.none { w -> w.start < d.end && w.end > d.start && (w.start to w.end) in protectedSpans }
+                }
+            }
+            val judgeAutoSpans = judgedSpans.filter { it.second >= AiMarks.JUDGE_AUTO_MARGIN }
+                .mapTo(HashSet()) { it.first.start to it.first.end }
+            val marks = gateMarks + judgedSpans
+                .filter { (d, m) -> m >= AiMarks.JUDGE_MARK_MARGIN && gateMarks.none { it.start == d.start && it.end == d.end } }
+                .map { it.first }
+            if (judgedSpans.isNotEmpty()) {
+                Timber.d("s9 judge: spans=%d marks=%d auto=%d", judgedSpans.size, marks.size, judgeAutoSpans.size)
+            }
             val suggestions = AiMarks.suggestionsFrom(decisions, marks)
             // S9判別器の影統合（2026-12-27、既定オフ）: 記録の母集団は従来どおり
             // 印ゲートを通った食い違い（保護除外前）だけに絞る（診断の分母を変えない）。
@@ -15891,12 +15915,15 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 // 印タップと同じ形（aiAccept）で S9 の表記にする。選択はしない。
                 val model0 = chipBarModel
                 var adopted = 0
-                if (autoAdoptOn && model0 != null && marks.isNotEmpty()) {
+                if ((autoAdoptOn || judgeAutoSpans.isNotEmpty()) && model0 != null && marks.isNotEmpty()) {
                     for (index in next.chips.indices) {
                         val chip = next.chips[index]
+                        // 利用者が選んだ・区切りを変えたチップは自動では変えない
+                        if (chip.origin == Chip.Origin.PICKED || chip.origin == Chip.Origin.RESIZED) continue
                         val mark = marks.firstOrNull { it.start >= chip.start && it.end <= chip.end } ?: continue
                         val prob = decisions.firstOrNull { it.start == mark.start && it.end == mark.end }?.prob
-                        if (!S9ContextFeeding.shouldAutoAdopt(feeding.strength, top.margin, prob)) continue
+                        val byJudge = (mark.start to mark.end) in judgeAutoSpans
+                        if (!byJudge && !(autoAdoptOn && S9ContextFeeding.shouldAutoAdopt(feeding.strength, top.margin, prob))) continue
                         val accepted = runCatching { model0.aiAccept(next, index) }.getOrNull() ?: continue
                         // 自動採用は機械の選択なので「ユーザーが直したチップ」（PICKED）にしない。
                         // PICKED のままだと打ち足しで引き継がれ、途中の読みの表記が残り続ける（2026-12-29 実機）。

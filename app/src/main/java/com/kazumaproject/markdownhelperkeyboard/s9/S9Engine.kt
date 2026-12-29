@@ -35,7 +35,13 @@ object S9Native {
      * 表記に ':' や ',' が入っても衝突しない。旧形式 "margin\n..."（カンマなし）も [S9Engine.parse] が読む。失敗で null。
      */
     @JvmStatic external fun nativeMark(handle: Long, leftContext: String, reading: String, k: Int): String?
+
+    /** 判定口（native/s9/s9_judge.cpp）: "end:margin\u001fend:margin..."。古典の文がたどれなければ null。 */
+    @JvmStatic external fun nativeJudge(handle: Long, leftContext: String, reading: String, text: String): String?
 }
+
+/** S9 の判定: 古典の文の語（読みの範囲）ごとの margin（その語を通る最良経路 − 全体の最良経路。0 なら S9 も同じ語）。 */
+data class JudgeWord(val start: Int, val end: Int, val margin: Double)
 
 /**
  * S9 の印（2026-12-15「古典の上に AI の印」、[com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.AiMarks]）。
@@ -134,6 +140,50 @@ object S9Engine {
         } finally {
             if (!future.isDone) future.cancel(false)
         }
+    }
+
+    /**
+     * 古典の文 [text] を S9 に判定させる（[JudgeWord] の並び）。AI の候補文は作らず、古典の文だけから出る。
+     * 印と同じ専用スレッドで走らせる（[mark] の直後に呼ぶので世代は進めない）。失敗・たどれない・ライブラリが古い（関数が無い）は null。
+     */
+    suspend fun judge(context: Context, leftContext: String, reading: String, text: String): List<JudgeWord>? {
+        if (state != State.READY || !acceptsReading(reading) || text.isEmpty()) return null
+        val ctx = leftContext.takeLast(80)
+        val gen = generation.get()
+        val future: Future<List<JudgeWord>?> = executor.submit<List<JudgeWord>?> {
+            if (gen != generation.get() || state != State.READY) {
+                null
+            } else {
+                try {
+                    S9Native.nativeJudge(handle, ctx, reading, text)?.let { parseJudge(it, reading.length) }
+                } catch (e: UnsatisfiedLinkError) {
+                    null
+                }
+            }
+        }
+        return try {
+            runInterruptible(Dispatchers.IO) { future.get() }
+        } catch (e: ExecutionException) {
+            Timber.w(e.cause, "S9: judge failed")
+            null
+        } finally {
+            if (!future.isDone) future.cancel(false)
+        }
+    }
+
+    internal fun parseJudge(raw: String, readingLength: Int): List<JudgeWord>? {
+        val out = ArrayList<JudgeWord>()
+        var start = 0
+        for (w in raw.split('\u001f')) {
+            val c = w.indexOf(':')
+            if (c <= 0) return null
+            val end = w.substring(0, c).toIntOrNull() ?: return null
+            val margin = w.substring(c + 1).toDoubleOrNull()?.takeIf { it.isFinite() } ?: return null
+            if (end <= start || end > readingLength) return null
+            out += JudgeWord(start, end, margin)
+            start = end
+        }
+        return if (out.isEmpty() || start != readingLength) null else out
     }
 
     private fun markNow(context: Context, ctx: String, reading: String, key: String): AiTop? {

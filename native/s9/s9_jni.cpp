@@ -174,6 +174,18 @@ extern "C" __attribute__((visibility("default"))) int s9_mark_spans(void* hp, co
     return n;
 }
 
+// 判定口（s9_judge.cpp）。古典の文 text を S9 のラティスでたどり、語ごとの margin を出す。
+extern "C" int s9_judge_engine(kkc_engine* e, const uint16_t* ctx, int nctx, const uint16_t* kana, int nk,
+                               const uint16_t* text, int nt, int32_t* ends, double* margins, int cap);
+
+extern "C" __attribute__((visibility("default"))) int s9_judge(void* hp, const uint16_t* ctx, int nctx, const uint16_t* kana, int nk,
+                                                               const uint16_t* text, int nt, int32_t* ends, double* margins, int cap) {
+    auto* h = static_cast<Handle*>(hp);
+    if (!h || !h->e) return -1;
+    std::lock_guard<std::mutex> lk(h->mu);
+    return s9_judge_engine(h->e, ctx, nctx, kana, nk, text, nt, ends, margins, cap);
+}
+
 extern "C" {
 
 JNIEXPORT jlong JNICALL Java_com_kazumaproject_markdownhelperkeyboard_s9_S9Native_nativeOpen(
@@ -263,6 +275,28 @@ JNIEXPORT jstring JNICALL Java_com_kazumaproject_markdownhelperkeyboard_s9_S9Nat
         o.push_back(u':');
         for (int c = 0; c < lens[size_t(i)]; c++) o.push_back(char16_t(text[t + size_t(c)]));
         t += size_t(lens[size_t(i)]);
+    }
+    return env->NewString(reinterpret_cast<const jchar*>(o.data()), jsize(o.size()));
+}
+
+// Judge mode: "end:margin\x1fend:margin..." for the words of [text] traced on S9's lattice, null when the text
+// cannot be traced (a word S9's dictionary lacks) or on failure.
+JNIEXPORT jstring JNICALL Java_com_kazumaproject_markdownhelperkeyboard_s9_S9Native_nativeJudge(
+    JNIEnv* env, jclass, jlong hp, jstring jctx, jstring jkana, jstring jtext) {
+    if (!hp) return nullptr;
+    std::vector<uint16_t> ctx = jstr16(env, jctx), kana = jstr16(env, jkana), text = jstr16(env, jtext);
+    if (kana.empty() || text.empty()) return nullptr;
+    std::vector<int32_t> ends(512);
+    std::vector<double> margins(512);
+    const int n = s9_judge(reinterpret_cast<void*>(hp), ctx.data(), int(ctx.size()), kana.data(), int(kana.size()),
+                           text.data(), int(text.size()), ends.data(), margins.data(), int(ends.size()));
+    if (n <= 0) return nullptr;
+    std::u16string o;
+    char b[64];
+    for (int i = 0; i < n; i++) {
+        if (i) o.push_back(u'\x1f');
+        snprintf(b, sizeof b, "%d:%.3f", ends[size_t(i)], margins[size_t(i)]);
+        for (const char* q = b; *q; q++) o.push_back(char16_t(*q));
     }
     return env->NewString(reinterpret_cast<const jchar*>(o.data()), jsize(o.size()));
 }

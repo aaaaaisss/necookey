@@ -30,6 +30,21 @@ object AiMarks {
      */
     const val DEFAULT_MIN_MARGIN = 500.0
 
+    /**
+     * S9 の判定（古典の文の語ごとの margin、[com.kazumaproject.markdownhelperkeyboard.s9.JudgeWord]）で
+     * これ以上なら印を付ける／自動で S9 の表記に置き換える。オフライン 651 文（work/judge_compare、2026-12-29）:
+     * 4,700 以上の自動置き換えで壊し 0・直し 48。印は 1,000 から（14軒 1,886 など）。
+     */
+    const val JUDGE_MARK_MARGIN = 1000.0
+    const val JUDGE_AUTO_MARGIN = 4700.0
+
+    /** 食い違う範囲 [spans] のうち、古典の語の判定 margin（範囲に重なる語の最大）を付けて返す。判定が無い範囲は除く。 */
+    fun judgedSpans(spans: List<AiMark>, judged: List<com.kazumaproject.markdownhelperkeyboard.s9.JudgeWord>): List<Pair<AiMark, Double>> =
+        spans.mapNotNull { d ->
+            val m = judged.filter { it.start < d.end && it.end > d.start }.maxOfOrNull { it.margin } ?: return@mapNotNull null
+            d to m
+        }
+
     /** これより短い読み（かなの字数）では S9 を走らせない。 */
     const val MIN_READING_KANA = 4
 
