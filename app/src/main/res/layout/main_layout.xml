@@ -4,7 +4,8 @@
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:layout_gravity="bottom"
-    android:background="@color/keyboard_bg">
+    android:background="@drawable/keyboard_root_material"
+    android:clipToOutline="true">
 
     <FrameLayout
         android:id="@+id/keyboard_background_container"
@@ -20,7 +21,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginBottom="@dimen/keyboard_height"
-        android:background="@color/keyboard_bg">
+        android:background="@drawable/keyboard_root_material">
 
         <ProgressBar
             android:id="@+id/suggestion_progressbar"

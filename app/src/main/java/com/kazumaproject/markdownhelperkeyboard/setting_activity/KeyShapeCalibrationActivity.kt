@@ -754,7 +754,7 @@ class KeyShapeCalibrationActivity : AppCompatActivity() {
                 (current.leftPx + current.widthPx).toFloat(),
                 (current.topPx + current.heightPx).toFloat(),
             )
-            val radius = 24f
+            val radius = 16f * resources.displayMetrics.density
             canvas.drawRoundRect(rect, radius, radius, fillPaint)
             canvas.drawRoundRect(rect, radius, radius, strokePaint)
         }

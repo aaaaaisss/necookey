@@ -27,36 +27,33 @@ import org.robolectric.annotation.Config
 class ProductionConnectionMatrixRegressionTest {
 
     @Test
-    fun dictionaryBinaryReaderLoadsAndCachesExactCompactConnectionMatrix() {
+    fun dictionaryBinaryReaderReturnsDummyMatrixWhenS9LexiconIsMissing() {
+        // 辞書共通化: 接続行列は APK に無く、読み込み済み S9 辞書から取る。
+        // 未読み込みの端末では一定コストの表を返し、クラッシュしない。
         val reader = productionDictionaryReader()
-
         val first = reader.loadConnectionMatrix(DictionaryFileKey.CONNECTION_ID)
         val second = reader.loadConnectionMatrix(DictionaryFileKey.CONNECTION_ID)
 
         assertSame(first, second)
+        assertEquals(2672, first.matrixSize)
         assertEquals(first.matrixSize * first.matrixSize, first.entryCount)
-        assertFalse(first.javaClass.name.contains("ShortArrayCostTable"))
+        assertEquals(0, first.cost(0, 1851))
+        assertFalse(
+            com.kazumaproject.markdownhelperkeyboard.converter.graph.S9DiffLexicon.isReady,
+        )
     }
 
     @Test
-    fun productionConnectionMatrixKeepsCandidateOrderAndBunsetsuResults() = runBlocking {
+    fun conversionDoesNotCrashWithDummyMatrixAndEmptySystemDictionary() = runBlocking {
+        // S9 未読み込み相当: 空の system 辞書 + 一定コスト行列でも、かな候補は出る。
         val productionMatrix = productionDictionaryReader().loadConnectionMatrix(DictionaryFileKey.CONNECTION_ID)
-        val productionEngine = TestEngineFactory.create(connectionMatrix = productionMatrix)
-        val referenceEngine = TestEngineFactory.create()
+        val engine = TestEngineFactory.create(connectionMatrix = productionMatrix)
         val userDictionaryRepository = mock<UserDictionaryRepository>()
         whenever(userDictionaryRepository.commonPrefixSearchInUserDict(any())).thenReturn(emptyList())
 
         regressionInputs.forEach { input ->
-            val expected = referenceEngine.convertForRegression(input, userDictionaryRepository)
-            val actual = productionEngine.convertForRegression(input, userDictionaryRepository)
-
-            assertEquals("candidates changed for $input", expected.candidates, actual.candidates)
-            assertEquals("splitPatterns changed for $input", expected.splitPatterns, actual.splitPatterns)
-            assertEquals(
-                "splitPatternByCandidateString changed for $input",
-                expected.splitPatternByCandidateString,
-                actual.splitPatternByCandidateString,
-            )
+            val result = engine.convertForRegression(input, userDictionaryRepository)
+            assertFalse("no candidates for $input", result.candidates.isEmpty())
         }
     }
 

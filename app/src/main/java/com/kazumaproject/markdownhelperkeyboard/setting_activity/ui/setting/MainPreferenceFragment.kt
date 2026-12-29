@@ -483,6 +483,10 @@ class MainPreferenceFragment : AsyncPreferenceFragment() {
         findPreference<Preference>("s9_model_delete_preference")?.setOnPreferenceClickListener {
             val context = requireContext().applicationContext
             com.kazumaproject.markdownhelperkeyboard.s9.S9Engine.delete(context)
+            // 主辞書（古典変換）側にも削除を反映する（ファイル削除は非同期なので少し待ってから）。
+            view?.postDelayed({
+                com.kazumaproject.markdownhelperkeyboard.converter.graph.S9DiffLexicon.refresh(context)
+            }, 300)
             toast(getString(R.string.st_s9_model_deleted))
             view?.postDelayed({ if (isAdded) refreshS9ModelSummary() }, 300)
             true
@@ -500,7 +504,9 @@ class MainPreferenceFragment : AsyncPreferenceFragment() {
                 val d = e.modelDir(context)
                 val any = java.io.File(d, e.LEX).isFile || java.io.File(d, e.MODEL).isFile
                 val b = e.installedBytes(context)
-                Triple(b, b == null && any, e.bundled(context))
+                // 辞書（kkc_lex）だけでも古典変換はできる。partial 表示は辞書が無い場合に限る。
+                val lexOnly = b == null && java.io.File(d, e.LEX).isFile
+                Triple(if (lexOnly) java.io.File(d, e.LEX).length() else b, b == null && any && !lexOnly, e.bundled(context))
             }
             if (!isAdded) return@launch
             pref.summary = when {
@@ -529,7 +535,11 @@ class MainPreferenceFragment : AsyncPreferenceFragment() {
             }
             s9Importing = false
             if (!isAdded) return@launch
-            result.onSuccess { toast(getString(R.string.st_s9_model_done)) }.onFailure { e ->
+            result.onSuccess {
+                // 主辞書（古典変換）側にも読み込みを即反映する。
+                com.kazumaproject.markdownhelperkeyboard.converter.graph.S9DiffLexicon.refresh(context)
+                toast(getString(R.string.st_s9_model_done))
+            }.onFailure { e ->
                 Timber.w(e, "s9 model import failed")
                 toast(
                     if (e is com.kazumaproject.markdownhelperkeyboard.s9.S9Engine.InvalidModelException) getString(R.string.st_s9_model_invalid)

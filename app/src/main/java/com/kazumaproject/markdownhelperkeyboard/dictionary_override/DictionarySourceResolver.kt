@@ -3,6 +3,7 @@ package com.kazumaproject.markdownhelperkeyboard.dictionary_override
 import android.content.Context
 import android.content.res.AssetFileDescriptor
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.io.File
 import java.io.InputStream
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -30,6 +31,16 @@ class DictionarySourceResolver @Inject constructor(
         context.assets.open(DictionaryFileSpecs.get(key).bundledAssetPath)
 
     fun openBundledAsset(assetPath: String): InputStream = context.assets.open(assetPath)
+
+    /** 読み込み済み S9 辞書の場所（S9Engine.DIR / LEX と同じ）。 */
+    fun s9LexiconFile(): File = File(File(context.filesDir, "s9"), "kkc_lex.bin")
+
+    /** 同梱資産があるか（補助辞書は APK から外してあるので、無い場合は Missing として扱う）。 */
+    fun bundledAssetExists(assetPath: String): Boolean {
+        val dir = assetPath.substringBeforeLast('/', "")
+        val name = assetPath.substringAfterLast('/')
+        return runCatching { context.assets.list(dir)?.contains(name) == true }.getOrDefault(false)
+    }
 
     fun openBundledAssetFileDescriptor(assetPath: String): AssetFileDescriptor =
         context.assets.openFd(assetPath)
@@ -91,6 +102,13 @@ class DictionarySourceResolver @Inject constructor(
             return DictionaryCategoryLoadState.Disabled
         }
         if (hasInvalid) return DictionaryCategoryLoadState.Invalid
+        // APK に同梱していない補助辞書（wiki・地名・人名・neologd・web）は、外部辞書が
+        // 無ければ Missing。設定でオンにされていても読みに行って落ちないようにする。
+        if (category.isOptionalMozcUt() && !validAll &&
+            specs.none { bundledAssetExists(it.bundledAssetPath) }
+        ) {
+            return DictionaryCategoryLoadState.Missing
+        }
         if (hasAny && (!hasAll || !validAll)) return DictionaryCategoryLoadState.Partial
         if (validAll && store.isExternalEnabledForCategory(category)) return DictionaryCategoryLoadState.User
         if (category.isDisableableBundledDictionary()) {

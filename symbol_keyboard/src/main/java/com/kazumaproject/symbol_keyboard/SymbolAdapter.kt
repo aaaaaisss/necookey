@@ -178,7 +178,7 @@ class SymbolAdapter :
         val mask = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             setColor(Color.WHITE) // 色は実際には表示されず、マスク領域として機能します
-            cornerRadius = dpToPx(8f) // 例: 8dpの角丸
+            cornerRadius = dpToPx(16f) // キー共通の16dp角丸
         }
 
         // contentをnullにすると通常時は透明背景、タップ時のみrippleColorが表示されます

@@ -65,6 +65,29 @@ class ZeroQuerySuccessorPolicyTest {
     }
 
     @Test
+    fun kanaSuccessorChainCollapsesToOne() {
+        // 確定直後の下段でも長さ違いの連なりは並ばず、最短の塊1件だけ残る。
+        val now = System.currentTimeMillis()
+        val plan = ZeroQuerySuccessorPolicy.plan(
+            leftContext = "自作AIは",
+            learned = listOf(
+                learned("これから", "これから", count = 3, lastUsedAt = now),
+                learned("これからしばらくは", "これからしばらくは", count = 3, lastUsedAt = now),
+                learned(
+                    "これからしばらくはじょうほうしゅうしゅう",
+                    "これからしばらくは情報収集", count = 3, lastUsedAt = now,
+                ),
+                learned(
+                    "これからしばらくはじょうほうしゅうしゅうしてにつめる",
+                    "これからしばらくは情報収集して煮詰める", count = 3, lastUsedAt = now,
+                ),
+            ),
+            now = now,
+        )
+        assertEquals(listOf("これから"), plan.filter { it.learned }.map { it.surface })
+    }
+
+    @Test
     fun echoOfJustCommittedTextIsDropped() {
         val plan = ZeroQuerySuccessorPolicy.plan(
             leftContext = "ありがとうございます",

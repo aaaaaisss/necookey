@@ -1,8 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Outer keyboard frame: R24 = 8dp edge gap + 16dp key radius (concentric). -->
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
     <item>
         <shape android:shape="rectangle">
             <solid android:color="@color/keyboard_bg" />
+            <corners android:radius="24dp" />
         </shape>
     </item>
 </layer-list>

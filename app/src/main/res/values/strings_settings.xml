@@ -170,9 +170,7 @@
     <string name="st_s9_partner_context_summary">画面の相手の文をAIの文脈に使います</string>
     <string name="st_s9_context_gate">文脈でAIの印の基準を分ける</string>
     <string name="st_s9_context_gate_summary">文脈が弱いときは印を絞ります</string>
-    <string name="st_s9_diff_edges">AI辞書の語も変換に使う</string>
-    <string name="st_s9_diff_edges_summary">読み込み済みAI辞書の語を変換候補に足します</string>
-    <string name="st_phase1_diagnostics">第1期の実機確認ログ（開発用）</string>
+        <string name="st_phase1_diagnostics">第1期の実機確認ログ（開発用）</string>
     <string name="st_phase1_diagnostics_summary">開発用。件数と遅延だけ集計して保存します</string>
     <string name="st_phase1_diagnostics_view">実機確認ログを見る・コピー</string>
     <string name="st_phase1_diagnostics_view_summary">保存済みの集計（数字のみ）を表示してコピーできます</string>
@@ -215,9 +213,9 @@
     <string name="st_adaptive_key_shape_dir_right">右</string>
     <string name="st_adaptive_key_shape_dir_bottom">下</string>
     <string name="st_s9_model_import">AI のモデルを読み込む</string>
-    <string name="st_s9_model_not_loaded">未読み込み: kkc_lex_v6.bin と kkc_model_s9v5.bin を選択（計約105MB、1つずつ可）</string>
+    <string name="st_s9_model_not_loaded">未読み込み: 変換辞書が無いため漢字変換できません。kkc_lex_v6.bin と kkc_model_s9v5.bin を選択（計約105MB、1つずつ可）</string>
     <string name="st_s9_model_loaded">読み込み済み（%1$s）</string>
-    <string name="st_s9_model_partial">片方だけ読み込み済み: もう 1 つのファイルを選んでください</string>
+    <string name="st_s9_model_partial">片方だけ読み込み済み: 辞書（kkc_lex）が無いと漢字変換できません。もう 1 つのファイルを選んでください</string>
     <string name="st_s9_model_bundled">アプリに同梱（初回に端末へ写します）</string>
     <string name="st_s9_model_importing">読み込み中…</string>
     <string name="st_s9_model_done">AI のモデルを読み込みました</string>

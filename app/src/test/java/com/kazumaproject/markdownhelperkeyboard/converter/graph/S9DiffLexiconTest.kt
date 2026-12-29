@@ -8,7 +8,7 @@ import org.junit.Test
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
-/** S9DiffLexicon: 合成 KKL2 の二分探索・コスト上限・壊れた辞書の拒否・既定オフ。 */
+/** S9DiffLexicon（主辞書）: 合成 KKL2 の二分探索・前方一致・接続行列・コスト上限・壊れた辞書の拒否・未読み込み状態。 */
 class S9DiffLexiconTest {
     @After
     fun tearDown() {
@@ -20,6 +20,7 @@ class S9DiffLexiconTest {
         data: List<Pair<String, List<Triple<String, Int, Int>>>>,
         ver: Int = 1,
         nconn: Int = 2672,
+        connValues: Map<Pair<Int, Int>, Int> = emptyMap(),
     ): ByteBuffer {
         val readings = data.map { it.first }
         val entries = data.flatMap { it.second }
@@ -68,6 +69,10 @@ class S9DiffLexiconTest {
             buf.putInt(at + 12, cost)
             sOff += tango.length
         }
+        val connAt = align(4 + 13 * 4 + 16)
+        for ((pos, value) in connValues) {
+            buf.putShort(connAt + (pos.first * nconn + pos.second) * 2, value.toShort())
+        }
         readingBlob.forEachIndexed { i, c -> buf.putShort(readingBlobAt + i * 2, c.code.toShort()) }
         surfaceBlob.forEachIndexed { i, c -> buf.putShort(surfaceBlobAt + i * 2, c.code.toShort()) }
         return buf
@@ -106,6 +111,55 @@ class S9DiffLexiconTest {
         assertTrue(S9DiffLexicon.at("漢字かんじ", 0).isEmpty())
         S9DiffLexicon.installForTest(null)
         assertTrue(S9DiffLexicon.at("あいす", 0).isEmpty())
+    }
+
+    @Test
+    fun connectionMatrixComesFromKkl2() {
+        val lex = S9DiffLexicon.Kkl2.parse(
+            buildKkl2(
+                listOf("あい" to listOf(Triple("愛", 1851, 4000))),
+                connValues = mapOf((0 to 1851) to 1234, (1851 to 0) to 567, (2671 to 2671) to 15281),
+            ),
+        )!!
+        val matrix = lex.connectionMatrix
+        assertEquals(2672, matrix.matrixSize)
+        assertEquals(2672 * 2672, matrix.entryCount)
+        assertEquals(1234, matrix.cost(0, 1851))
+        assertEquals(567, matrix.cost(1851, 0))
+        assertEquals(15281, matrix.cost(2671, 2671))
+        assertEquals(0, matrix.cost(10, 20))
+        // 範囲外は落とさず 0
+        assertEquals(0, matrix.cost(-1, 0))
+        assertEquals(0, matrix.cost(0, 9999))
+    }
+
+    @Test
+    fun prefixEntriesFindsLongerReadingsOnly() {
+        S9DiffLexicon.installForTest(S9DiffLexicon.Kkl2.parse(sample()))
+        val hits = S9DiffLexicon.prefixEntries("あい", maxReadingLength = 5)
+        assertEquals(listOf("あいす" to "アイス"), hits.map { it.first to it.second.tango })
+        assertTrue(S9DiffLexicon.prefixEntries("かん", maxReadingLength = 5).isEmpty())
+        assertTrue(S9DiffLexicon.prefixEntries("あい", maxReadingLength = 2).isEmpty())
+        assertEquals(listOf("愛", "相"), S9DiffLexicon.entriesFor("あい").map { it.tango })
+    }
+
+    @Test
+    fun missingOrInvalidLexiconDoesNotCrashAndUsesDummyMatrix() {
+        val missing = java.io.File.createTempFile("s9-missing", ".bin").apply { delete() }
+        S9DiffLexicon.refresh(missing)
+        assertEquals(S9DiffLexicon.Status.MISSING, S9DiffLexicon.status)
+        assertTrue(!S9DiffLexicon.isReady)
+        assertTrue(S9DiffLexicon.at("あいす", 0).isEmpty())
+        assertEquals(2672, S9DiffLexicon.connectionMatrixOrDummy().matrixSize)
+        assertEquals(0, S9DiffLexicon.connectionMatrixOrDummy().cost(0, 1851))
+
+        val invalid = java.io.File.createTempFile("s9-invalid", ".bin").apply {
+            writeBytes(ByteArray(1024))
+            deleteOnExit()
+        }
+        S9DiffLexicon.refresh(invalid)
+        assertEquals(S9DiffLexicon.Status.INVALID, S9DiffLexicon.status)
+        assertTrue(!S9DiffLexicon.isReady)
     }
 
     @Test

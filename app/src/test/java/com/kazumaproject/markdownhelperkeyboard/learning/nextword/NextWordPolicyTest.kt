@@ -26,6 +26,46 @@ class NextWordPolicyTest {
     }
 
     @Test
+    fun fragmentChunksAreNotLearnedAsNextWords() {
+        // 文の断片の塊は溜めず、文節の塊は覚える。次の左文脈としては使う。
+        val pairs = NextWordPolicy.pairs(
+            precedingBunsetsu = "自作AIは",
+            bunsetsu = listOf(
+                "これから" to "これから",
+                "これからしばらくはじょうほうしゅうしゅう" to "これからしばらくは情報収集",
+                "につめる" to "煮詰める",
+            ),
+            timestamp = 1L,
+        )
+        assertEquals(
+            listOf("これから", "煮詰める"),
+            pairs.map { it.output },
+        )
+        assertEquals("ばらくは情報収集", pairs[1].context)
+    }
+
+    @Test
+    fun rankCollapsesContainedChainBeforeLimit() {
+        val now = 100L * 86_400_000L
+        fun entry(output: String, count: Int) = NextWordEntity(
+            context = "自作AIは", reading = output, output = output,
+            usageCount = count, lastUsedAt = now,
+        )
+        val ranked = NextWordPolicy.rank(
+            listOf(
+                entry("これから", 3),
+                entry("これからしばらくは", 3),
+                entry("これからしばらくは情報収集", 3),
+                entry("煮詰める", 1),
+            ),
+            now,
+            limit = 2,
+        )
+        // 連鎖が枠を食わず、別の後続語まで届く。
+        assertEquals(listOf("これから", "煮詰める"), ranked.map { it.output })
+    }
+
+    @Test
     fun readingsOverThePredictionCapAreNotLearned() {
         val long = "あ".repeat(NextWordPolicy.MAX_READING_LENGTH + 1)
         assertTrue(NextWordPolicy.pairs("前", listOf(long to "長"), 1L).isEmpty())

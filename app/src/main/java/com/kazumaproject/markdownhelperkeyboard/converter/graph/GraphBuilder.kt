@@ -387,6 +387,33 @@ class GraphBuilder {
                 succinctBitVector = bitVector,
             ).results
 
+        // 読み完全一致の system 辞書引き（方言・連用形・長音などの語幹引き）。
+        // 辞書共通化後は S9 辞書が主辞書なのでそちらを引く。S9 未読み込みで端末辞書トライが
+        // 渡されている場合（テスト・評価）だけ従来のトライ引きに落ちる。
+        fun systemEntries(reading: String): List<S9DiffLexicon.Entry> {
+            if (S9DiffLexicon.isReady) return S9DiffLexicon.entriesFor(reading)
+            val idx = yomiTrie.getNodeIndex(reading, succinctBitVectorLBSYomi)
+            if (idx <= 0) return emptyList()
+            val termId = yomiTrie.getTermId(idx, succinctBitVectorIsLeafYomi)
+            if (termId < 0) return emptyList()
+            val out = ArrayList<S9DiffLexicon.Entry>()
+            tokenArray.forEachDictionaryByYomiTermId(termId, succinctBitVectorTokenArray) { posTableIndex, wordCost, tokenNodeId ->
+                out.add(
+                    S9DiffLexicon.Entry(
+                        tango = when (tokenNodeId) {
+                            -2 -> reading
+                            -1 -> reading.hiraToKata()
+                            else -> tangoTrie.getLetter(tokenNodeId, succinctBitVector = succinctBitVectorTangoLBS)
+                        },
+                        l = tokenArray.leftIds[posTableIndex.toInt()],
+                        r = tokenArray.rightIds[posTableIndex.toInt()],
+                        cost = wordCost.toInt(),
+                    ),
+                )
+            }
+            return out
+        }
+
         val graph: MutableMap<Int, MutableList<Node>> = if (reusable != null) {
             IncrementalGraph(reusablePrefixLength, signature).apply {
                 reusable.graph.forEach { (endIndex, nodes) ->
@@ -667,9 +694,10 @@ class GraphBuilder {
                 }
             }
 
-            // 3.0005 読み込み済み S9 辞書の辺を罰つきで足す（S9DiffLexicon.kt、既定オフ）。
-            // 端末辞書と一致する辺は重複統合で罰の分だけ負けて捨てられ、差分辺だけが残る。
-            // 誤り表・コスト下限・活用コストはシステム辞書と同じものを掛ける（端末側で落とした語を復活させない）。
+            // 3.0005 主辞書（読み込み済み S9 辞書、S9DiffLexicon.kt）の辺。
+            // 辞書共通化で端末 system 辞書は APK に無く、上の 3. は空トライで何も出さない
+            // （テストで端末辞書トライを渡した場合だけ 3. が働き、ここは重複統合で安い方が残る）。
+            // 誤り表・コスト下限・活用コストは従来のシステム辞書と同じものを掛ける。
             if (S9DiffLexicon.enabled) {
                 for (hit in S9DiffLexicon.at(str, i)) {
                     val endIndex = i + hit.yomiLength
@@ -765,36 +793,22 @@ class GraphBuilder {
                     for (m in e + RenyouMotionNodes.MIN_MOTION_LEN..minOf(e + RenyouMotionNodes.MAX_MOTION_LEN, str.length)) {
                         if (m <= reusablePrefixLength) continue
                         val my = str.substring(e, m)
-                        val midx = yomiTrie.getNodeIndex(my, succinctBitVectorLBSYomi)
-                        if (midx <= 0) continue
-                        val mTerm = yomiTrie.getTermId(midx, succinctBitVectorIsLeafYomi)
-                        if (mTerm < 0) continue
-                        tokenArray.forEachDictionaryByYomiTermId(mTerm, succinctBitVectorTokenArray) { posTableIndex, wordCost, tokenNodeId ->
-                            if (tokenNodeId >= 0) {
-                                val leftId = tokenArray.leftIds[posTableIndex.toInt()]
-                                if (leftId.toInt() in 577..856) {
-                                    val t = tangoTrie.getLetter(tokenNodeId, succinctBitVector = succinctBitVectorTangoLBS)
-                                    if (RenyouMotionNodes.isMotionVerb(leftId, t)) {
-                                        val rightId = tokenArray.rightIds[posTableIndex.toInt()]
-                                        (motions ?: ArrayList<Node>(4).also { motions = it }).add(
-                                            Node(l = leftId, r = rightId, score = wordCost.toInt(), f = 0, tango = t, yomiUsed = my, len = my.length.toShort(), sPos = e)
-                                        )
-                                    }
-                                }
+                        for (entry in systemEntries(my)) {
+                            val leftId = entry.l
+                            if (leftId.toInt() in 577..856 && RenyouMotionNodes.isMotionVerb(leftId, entry.tango)) {
+                                (motions ?: ArrayList<Node>(4).also { motions = it }).add(
+                                    Node(l = leftId, r = entry.r, score = entry.cost, f = 0, tango = entry.tango, yomiUsed = my, len = my.length.toShort(), sPos = e)
+                                )
                             }
                         }
                     }
                     val ms = motions ?: continue
                     val stemYomi = str.substring(i, e)
-                    val idx = yomiTrie.getNodeIndex(stemYomi, succinctBitVectorLBSYomi)
-                    if (idx <= 0) continue
-                    val termId = yomiTrie.getTermId(idx, succinctBitVectorIsLeafYomi)
-                    if (termId < 0) continue
-                    tokenArray.forEachDictionaryByYomiTermId(termId, succinctBitVectorTokenArray) { posTableIndex, wordCost, tokenNodeId ->
-                        val leftId = tokenArray.leftIds[posTableIndex.toInt()]
-                        if (tokenNodeId >= 0 && RenyouMotionNodes.isRenyouStem(leftId)) {
-                            val stemTango = tangoTrie.getLetter(tokenNodeId, succinctBitVector = succinctBitVectorTangoLBS)
-                            val stemCost = wordCost.toInt() + VerbInflectionCost.delta(leftId, stemYomi, stemTango)
+                    for (entry in systemEntries(stemYomi)) {
+                        val leftId = entry.l
+                        if (RenyouMotionNodes.isRenyouStem(leftId)) {
+                            val stemTango = entry.tango
+                            val stemCost = entry.cost + VerbInflectionCost.delta(leftId, stemYomi, stemTango)
                             for (mv in ms) {
                                 val end = e + mv.len
                                 val yomi = stemYomi + mv.yomiUsed
@@ -820,20 +834,12 @@ class GraphBuilder {
                 if (e <= i) continue
                 if (e - i > DialectInflectionNodes.MAX_STEM_LEN) break
                 val stemYomi = str.substring(i, e)
-                val idx = yomiTrie.getNodeIndex(stemYomi, succinctBitVectorLBSYomi)
-                if (idx <= 0) continue
-                val termId = yomiTrie.getTermId(idx, succinctBitVectorIsLeafYomi)
-                if (termId < 0) continue
-                tokenArray.forEachDictionaryByYomiTermId(termId, succinctBitVectorTokenArray) { posTableIndex, wordCost, tokenNodeId ->
-                    val leftId = tokenArray.leftIds[posTableIndex.toInt()]
+                for (entry in systemEntries(stemYomi)) {
+                    val leftId = entry.l
                     val stemClass = DialectInflectionNodes.stemClass(leftId)
                     if (stemClass != 0) {
-                        val stemTango = when (tokenNodeId) {
-                            -2 -> stemYomi
-                            -1 -> stemYomi.hiraToKata()
-                            else -> tangoTrie.getLetter(tokenNodeId, succinctBitVector = succinctBitVectorTangoLBS)
-                        }
-                        val stemCost = wordCost.toInt() + VerbInflectionCost.delta(leftId, stemYomi, stemTango)
+                        val stemTango = entry.tango
+                        val stemCost = entry.cost + VerbInflectionCost.delta(leftId, stemYomi, stemTango)
                         for (sfx in DialectInflectionNodes.suffixesAt(str, e, stemClass)) {
                             val sfxEnd = e + sfx.reading.length
                             if (sfxEnd <= reusablePrefixLength) continue
@@ -861,25 +867,17 @@ class GraphBuilder {
                 for (lk in UOnbinPastNodes.lookups(stemYomi)) {
                     val endings = UOnbinPastNodes.endingsAt(str, e, lk.contracted)
                     if (endings.isEmpty()) continue
-                    val idx = yomiTrie.getNodeIndex(lk.dictYomi, succinctBitVectorLBSYomi)
-                    if (idx <= 0) continue
-                    val termId = yomiTrie.getTermId(idx, succinctBitVectorIsLeafYomi)
-                    if (termId < 0) continue
-                    tokenArray.forEachDictionaryByYomiTermId(termId, succinctBitVectorTokenArray) { posTableIndex, wordCost, tokenNodeId ->
-                        val baseLeft = tokenArray.leftIds[posTableIndex.toInt()]
+                    for (entry in systemEntries(lk.dictYomi)) {
+                        val baseLeft = entry.l
                         val taLeft = UOnbinPastNodes.taId(baseLeft)
                         if (taLeft != null) {
-                            val baseTango = when (tokenNodeId) {
-                                -2 -> lk.dictYomi
-                                -1 -> lk.dictYomi.hiraToKata()
-                                else -> tangoTrie.getLetter(tokenNodeId, succinctBitVector = succinctBitVectorTangoLBS)
-                            }
+                            val baseTango = entry.tango
                             for (en in endings) {
                                 val end = e + en.reading.length
                                 if (end <= reusablePrefixLength) continue
                                 val tango = UOnbinPastNodes.surface(baseTango, stemYomi, lk, en) ?: continue
                                 val yomi = stemYomi + en.reading
-                                val c = wordCost.toInt() + uOnbinCost + UOnbinPastNodes.extraCost(lk)
+                                val c = entry.cost + uOnbinCost + UOnbinPastNodes.extraCost(lk)
                                 addOrUpdateNode(
                                     graph, end,
                                     Node(
@@ -901,13 +899,9 @@ class GraphBuilder {
                     if (e <= reusablePrefixLength) continue
                     val yomi = str.substring(i, e)
                     if (!DroppedUStemNodes.mayBe(yomi)) continue
-                    val idx = yomiTrie.getNodeIndex(yomi + "う", succinctBitVectorLBSYomi)
-                    if (idx <= 0) continue
-                    val termId = yomiTrie.getTermId(idx, succinctBitVectorIsLeafYomi)
-                    if (termId < 0) continue
                     var best = Int.MAX_VALUE
-                    tokenArray.forEachDictionaryByYomiTermId(termId, succinctBitVectorTokenArray) { posTableIndex, wordCost, _ ->
-                        if (tokenArray.leftIds[posTableIndex.toInt()] == DroppedUStemNodes.KEIDOU && wordCost < best) best = wordCost.toInt()
+                    for (entry in systemEntries(yomi + "う")) {
+                        if (entry.l == DroppedUStemNodes.KEIDOU && entry.cost < best) best = entry.cost
                     }
                     if (best == Int.MAX_VALUE) continue
                     val c = best + DroppedUStemNodes.cost
@@ -946,17 +940,11 @@ class GraphBuilder {
                     val yomi = str.substring(i, e)
                     if (yomi[0] == 'ー' || yomi.indexOf('ー') < 0) continue
                     for (alt in LongVowelNodes.variants(yomi)) {
-                        val idx = yomiTrie.getNodeIndex(alt, succinctBitVectorLBSYomi)
-                        if (idx <= 0) continue
-                        val termId = yomiTrie.getTermId(idx, succinctBitVectorIsLeafYomi)
-                        if (termId < 0) continue
-                        tokenArray.forEachDictionaryByYomiTermId(termId, succinctBitVectorTokenArray) { posTableIndex, wordCost, tokenNodeId ->
-                            val hira = tokenNodeId == -2 || (tokenNodeId >= 0 &&
-                                tangoTrie.getLetter(tokenNodeId, succinctBitVector = succinctBitVectorTangoLBS) == alt)
-                            if (hira) {
-                                val l = tokenArray.leftIds[posTableIndex.toInt()]
-                                val r = tokenArray.rightIds[posTableIndex.toInt()]
-                                val c = wordCost.toInt() + LongVowelNodes.penalty
+                        for (entry in systemEntries(alt)) {
+                            if (entry.tango == alt) {
+                                val l = entry.l
+                                val r = entry.r
+                                val c = entry.cost + LongVowelNodes.penalty
                                 addOrUpdateNode(
                                     graph, e,
                                     Node(
@@ -993,13 +981,9 @@ class GraphBuilder {
                     var sum = 0
                     var ok = true
                     for (part in entry.parts) {
-                        val idx = yomiTrie.getNodeIndex(part.yomi, succinctBitVectorLBSYomi)
-                        val termId = if (idx > 0) yomiTrie.getTermId(idx, succinctBitVectorIsLeafYomi) else -1
                         var best = Int.MAX_VALUE
-                        if (termId >= 0) {
-                            tokenArray.forEachDictionaryByYomiTermId(termId, succinctBitVectorTokenArray) { posTableIndex, wordCost, _ ->
-                                if (tokenArray.leftIds[posTableIndex.toInt()] == part.posId && wordCost < best) best = wordCost.toInt()
-                            }
+                        for (dictEntry in systemEntries(part.yomi)) {
+                            if (dictEntry.l == part.posId && dictEntry.cost < best) best = dictEntry.cost
                         }
                         if (best == Int.MAX_VALUE) { ok = false; break }
                         sum += best
@@ -1413,15 +1397,25 @@ class GraphBuilder {
                     if (c == null) emptyList() else {
                         val mod = str.substring(0, p) + c + str.substring(p + 1)
                         val out = ArrayList<ScreenNames.Piece>()
-                        val res = yomiTrie.commonPrefixSearchWithProgress(str = mod, start = p, succinctBitVector = succinctBitVectorLBSYomi).results
-                        for (r in res) {
-                            if (r.nodeIndex <= 0 || r.yomi.length > 4) continue
-                            val termId = yomiTrie.getTermId(r.nodeIndex, succinctBitVectorIsLeafYomi)
-                            tokenArray.forEachDictionaryByYomiTermId(termId, succinctBitVectorTokenArray) { posTableIndex, _, tokenNodeId ->
-                                if (tokenNodeId < 0) return@forEachDictionaryByYomiTermId
-                                val tango = tangoTrie.getLetter(tokenNodeId, succinctBitVector = succinctBitVectorTangoLBS)
+                        if (S9DiffLexicon.isReady) {
+                            for (hit in S9DiffLexicon.at(mod, p)) {
+                                if (hit.yomiLength > 4) continue
+                                val tango = hit.entry.tango
                                 if (tango.length == 1 && ScreenNames.isKanji(tango[0])) {
-                                    out += ScreenNames.Piece(tango, r.yomi.length, tokenArray.leftIds[posTableIndex.toInt()])
+                                    out += ScreenNames.Piece(tango, hit.yomiLength, hit.entry.l)
+                                }
+                            }
+                        } else {
+                            val res = yomiTrie.commonPrefixSearchWithProgress(str = mod, start = p, succinctBitVector = succinctBitVectorLBSYomi).results
+                            for (r in res) {
+                                if (r.nodeIndex <= 0 || r.yomi.length > 4) continue
+                                val termId = yomiTrie.getTermId(r.nodeIndex, succinctBitVectorIsLeafYomi)
+                                tokenArray.forEachDictionaryByYomiTermId(termId, succinctBitVectorTokenArray) { posTableIndex, _, tokenNodeId ->
+                                    if (tokenNodeId < 0) return@forEachDictionaryByYomiTermId
+                                    val tango = tangoTrie.getLetter(tokenNodeId, succinctBitVector = succinctBitVectorTangoLBS)
+                                    if (tango.length == 1 && ScreenNames.isKanji(tango[0])) {
+                                        out += ScreenNames.Piece(tango, r.yomi.length, tokenArray.leftIds[posTableIndex.toInt()])
+                                    }
                                 }
                             }
                         }

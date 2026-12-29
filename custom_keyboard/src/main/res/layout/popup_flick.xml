@@ -6,6 +6,6 @@
     android:background="@drawable/popup_background"
     android:gravity="center"
     android:padding="8dp"
-    android:textColor="@color/keyboard_icon_color"
+    android:textColor="@color/normal_key_text"
     android:textSize="16sp"
     android:textStyle="bold" />

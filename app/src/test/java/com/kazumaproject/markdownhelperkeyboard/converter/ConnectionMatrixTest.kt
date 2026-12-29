@@ -33,7 +33,7 @@ class ConnectionMatrixTest {
     }
 
     @Test
-    fun bundledConnectionMatrixMatchesRawBinaryForEveryEntry() {
+    fun rawConnectionIdsMatchShortArrayTableForEveryEntry() {
         val costTable = loadBundledConnectionMatrix()
         assertEquals(costTable.matrixSize * costTable.matrixSize, costTable.entryCount)
 
@@ -63,7 +63,7 @@ class ConnectionMatrixTest {
     }
 
     @Test
-    fun bundledConnectionMatrixMatchesFixedAndRandomPositions() {
+    fun rawConnectionIdsMatchFixedAndRandomPositions() {
         val costTable = loadBundledConnectionMatrix()
         val values = readBundledConnectionIds()
         val matrixSize = costTable.matrixSize
@@ -86,6 +86,15 @@ class ConnectionMatrixTest {
             val index = rid * matrixSize + lid
             assertEquals(values[index].toInt(), costTable.cost(rid, lid))
         }
+    }
+
+    @Test
+    fun constantTableIsTheMissingLexiconFallback() {
+        val table = ConnectionMatrix.constant(2672, 0)
+        assertEquals(2672, table.matrixSize)
+        assertEquals(2672 * 2672, table.entryCount)
+        assertEquals(0, table.cost(0, 1851))
+        assertEquals(0, table.cost(2671, 2671))
     }
 
     @Test
@@ -124,8 +133,10 @@ class ConnectionMatrixTest {
         assertTrue(error.message.orEmpty().contains("more than 1 entries"))
     }
 
+    // 辞書共通化後は接続行列を APK に同梱しない（S9 辞書内の行列を使う）。
+    // ここでは dictionary-src の生行列が従来どおり読めることだけ確かめる。
     private fun loadBundledConnectionMatrix(): ConnectionMatrix.CostTable =
-        FileInputStream(findCompactConnectionMatrix()).use(ConnectionMatrix::fromCompactInputStream)
+        ConnectionMatrix.fromShortArray(readBundledConnectionIds())
 
     private fun readBundledConnectionIds(): ShortArray =
         openBundledConnectionIdRaw { raw, byteSize ->
@@ -171,9 +182,4 @@ class ConnectionMatrixTest {
             File("src/main/assets"),
         ).firstOrNull { it.exists() } ?: error("Missing assets directory")
 
-    private fun findCompactConnectionMatrix(): File =
-        listOf(
-            File("app/build/generated/compactConnectionMatrix/assets/connection/connection.compact"),
-            File("build/generated/compactConnectionMatrix/assets/connection/connection.compact"),
-        ).firstOrNull { it.isFile } ?: error("Missing generated compact connection matrix")
 }

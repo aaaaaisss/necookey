@@ -23,8 +23,9 @@ import android.widget.TextView
 import androidx.annotation.AttrRes
 import androidx.appcompat.widget.AppCompatImageButton
 import androidx.core.content.ContextCompat
+import com.kazumaproject.core.ui.KeyboardCornerRadius
 import com.kazumaproject.core.ui.NormalKeyColors
-import com.kazumaproject.core.ui.SpecialKeyColors
+import com.kazumaproject.core.ui.createKeyBackgroundDrawable
 import com.kazumaproject.custom_keyboard.data.GridPlacement
 import com.kazumaproject.custom_keyboard.data.KeyData
 import com.kazumaproject.custom_keyboard.data.KeyIconResolver
@@ -275,7 +276,7 @@ class EditableFlickKeyboardView @JvmOverloads constructor(
             text = ""
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
-                cornerRadius = dpToPx(4).toFloat()
+                cornerRadius = dpToPx(KeyboardCornerRadius.KEY_DP).toFloat()
                 setColor(Color.argb(28, 96, 125, 139))
                 setStroke(dpToPx(1), Color.argb(150, 96, 125, 139), dpToPx(4).toFloat(), dpToPx(3).toFloat())
             }
@@ -314,7 +315,7 @@ class EditableFlickKeyboardView @JvmOverloads constructor(
             imageTintList = ColorStateList.valueOf(context.getColorFromAttr(MaterialR.attr.colorOnSurface))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
-                cornerRadius = dpToPx(8).toFloat()
+                cornerRadius = dpToPx(KeyboardCornerRadius.KEY_DP).toFloat()
                 setColor(Color.argb(22, 33, 150, 243))
                 setStroke(dpToPx(1), Color.argb(150, 33, 150, 243))
             }
@@ -347,6 +348,7 @@ class EditableFlickKeyboardView @JvmOverloads constructor(
                 view.alpha = 0.76f
                 view.foreground = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dpToPx(KeyboardCornerRadius.KEY_DP).toFloat()
                     setColor(Color.TRANSPARENT)
                     setStroke(dpToPx(2), Color.rgb(0, 150, 136))
                 }
@@ -355,6 +357,7 @@ class EditableFlickKeyboardView @JvmOverloads constructor(
                 view.alpha = 0.86f
                 view.foreground = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dpToPx(KeyboardCornerRadius.KEY_DP).toFloat()
                     setColor(Color.TRANSPARENT)
                     setStroke(dpToPx(2), Color.rgb(255, 152, 0))
                 }
@@ -362,6 +365,7 @@ class EditableFlickKeyboardView @JvmOverloads constructor(
             selectedItemId != null && item.matchesSelectedItemId(selectedItemId) -> {
                 view.foreground = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dpToPx(KeyboardCornerRadius.KEY_DP).toFloat()
                     setColor(Color.TRANSPARENT)
                     setStroke(dpToPx(2), Color.rgb(33, 150, 243))
                 }
@@ -588,26 +592,23 @@ class EditableFlickKeyboardView @JvmOverloads constructor(
                 adjustViewBounds = false
                 scaleType = ImageView.ScaleType.CENTER_INSIDE
                 elevation = 2f
+                backgroundTintList = null
+                stateListAnimator = null
                 KeyIconResolver.setImage(this, keyData)
-                if (KeyVisualStyleResolver.usesSpecialSurface(keyData) &&
-                    KeyIconResolver.shouldTintIcon(keyData)
-                ) {
-                    setColorFilter(SpecialKeyColors.TEXT)
+                if (KeyIconResolver.shouldTintIcon(keyData)) {
+                    // Normal and special keys share the dark gray surface;
+                    // every icon is white on it, light or dark device alike.
+                    setColorFilter(NormalKeyColors.TEXT)
                 }
                 contentDescription = keyData.label
 
-                val originalBg = ContextCompat.getDrawable(
-                    context,
-                    defaultKeyBackgroundDrawableRes(keyData)
-                )
-                val insetBg = android.graphics.drawable.InsetDrawable(
-                    originalBg,
+                background = android.graphics.drawable.InsetDrawable(
+                    previewKeyBackgroundDrawable(),
                     leftMargin,
                     verticalMargin,
                     rightMargin,
                     verticalMargin
                 )
-                background = insetBg
             }
         } else {
             AutoSizeButton(context).apply {
@@ -650,47 +651,32 @@ class EditableFlickKeyboardView @JvmOverloads constructor(
                     gravity = Gravity.CENTER
                 }
 
-                val originalBg = when {
-                    KeyVisualStyleResolver.usesSpecialSurface(keyData) -> {
-                        elevation = 2f
-                        setTextColor(SpecialKeyColors.TEXT)
-                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-                        ContextCompat.getDrawable(
-                            context,
-                            defaultKeyBackgroundDrawableRes(keyData)
-                        )
-                    }
-
-                    else -> {
-                        setTextColor(NormalKeyColors.TEXT)
-                        ContextCompat.getDrawable(
-                            context,
-                            com.kazumaproject.core.R.drawable.ten_keys_center_bg_material
-                        )
-                    }
+                backgroundTintList = null
+                stateListAnimator = null
+                if (KeyVisualStyleResolver.usesSpecialSurface(keyData)) {
+                    elevation = 2f
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
                 }
-                val insetBg = android.graphics.drawable.InsetDrawable(
-                    originalBg,
+                setTextColor(NormalKeyColors.TEXT)
+                background = android.graphics.drawable.InsetDrawable(
+                    previewKeyBackgroundDrawable(),
                     leftMargin,
                     verticalMargin,
                     rightMargin,
                     verticalMargin
                 )
-                background = insetBg
             }
         }
 
         return keyView
     }
 
-    private fun defaultKeyBackgroundDrawableRes(keyData: KeyData): Int {
-        // ダーク固定: 端末のライト/ダークで背景を切り替えない。
-        return if (KeyVisualStyleResolver.usesSpecialSurface(keyData)) {
-            com.kazumaproject.core.R.drawable.ten_keys_side_bg_material
-        } else {
-            com.kazumaproject.core.R.drawable.ten_keys_center_bg_material
-        }
-    }
+    /** Preview keys use the real keyboard surface: one gray, 16dp corners. */
+    private fun previewKeyBackgroundDrawable() = createKeyBackgroundDrawable(
+        baseColor = NormalKeyColors.BACKGROUND,
+        pressedColor = NormalKeyColors.PRESSED,
+        density = resources.displayMetrics.density,
+    )
 
     private fun Context.getColorFromAttr(@AttrRes attrRes: Int): Int {
         val typedValue = TypedValue()

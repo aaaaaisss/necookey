@@ -25,6 +25,13 @@ object ConnectionMatrix {
     fun inferMatrixSize(connectionIds: ShortArray): Int? =
         inferMatrixSize(connectionIds.size)
 
+    /** 一定コストの表。S9 辞書が未読み込みの間、接続コストなしで変換を続けるための代替。 */
+    fun constant(matrixSize: Int, cost: Int): CostTable = object : CostTable {
+        override val matrixSize: Int = matrixSize
+        override val entryCount: Int = matrixSize * matrixSize
+        override fun cost(rid: Int, lid: Int): Int = cost
+    }
+
     fun fromShortArray(
         connectionIds: ShortArray,
         matrixSize: Int = inferMatrixSize(connectionIds)

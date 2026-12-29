@@ -1,6 +1,7 @@
 package com.kazumaproject.markdownhelperkeyboard.learning.nextword
 
 import com.kazumaproject.markdownhelperkeyboard.converter.engine.PredictionConfig
+import com.kazumaproject.markdownhelperkeyboard.learning.history.PredictionQuality
 import kotlin.math.ln
 import kotlin.math.pow
 import kotlin.math.roundToInt
@@ -77,18 +78,23 @@ object NextWordPolicy {
     fun rankScore(entry: NextWordEntity, now: Long): Double =
         ln(1.0 + strength(entry, now)) + CONTEXT_CHAR_WEIGHT * entry.context.length
 
-    /** 消えていないものを [rankScore] の高い順（同点は新しい順）、同じ表記は最上位の 1 件だけ。 */
+    /**
+     * 消えていないものを [rankScore] の高い順（同点は新しい順）、同じ表記は最上位の 1 件だけ。
+     * 包含連鎖（「これから」/「これからしばらくは」/「これからしばらくは情報収集」…）は
+     * 上限を取る前に最良の 1 件へ絞る（連鎖が枠を食って他の後続語を押し出さない）。
+     */
     fun rank(entries: List<NextWordEntity>, now: Long, limit: Int): List<NextWordEntity> =
-        entries
-            .filterNot { isExpired(it, now) }
-            .map { it to rankScore(it, now) }
-            .sortedWith(
-                compareByDescending<Pair<NextWordEntity, Double>> { it.second }
-                    .thenByDescending { it.first.lastUsedAt },
-            )
-            .map { it.first }
-            .distinctBy { it.output }
-            .take(limit)
+        PredictionQuality.collapseContained(
+            entries
+                .filterNot { isExpired(it, now) }
+                .map { it to rankScore(it, now) }
+                .sortedWith(
+                    compareByDescending<Pair<NextWordEntity, Double>> { it.second }
+                        .thenByDescending { it.first.lastUsedAt },
+                )
+                .map { it.first }
+                .distinctBy { it.output },
+        ) { it.output }.take(limit)
 
     /** もう一度使われたときの回数: 減衰後の回数 + 1、1..[MAX_COUNT]。 */
     fun reinforcedCount(existing: NextWordEntity, now: Long): Int =
@@ -169,8 +175,13 @@ object NextWordPolicy {
         var preceding = precedingBunsetsu
         for ((reading, output) in bunsetsu) {
             val context = contextKey(preceding)
+            // 文の断片の塊（「これからしばらくは情報収集」）は後続語として溜めない。
+            // 文節の塊（「これから」「予測も」）はそのまま確定できるので覚える。
+            // 覚えなくても次の文節の左文脈としては使う。
             if (context != null && reading.isNotEmpty() && output.isNotBlank() &&
-                reading.length <= MAX_READING_LENGTH
+                reading.length <= MAX_READING_LENGTH &&
+                PredictionQuality.fragmentPenalty(output, forSuccessor = true) <
+                PredictionQuality.FRAGMENT_THRESHOLD
             ) {
                 result += NextWordEntity(
                     context = context,

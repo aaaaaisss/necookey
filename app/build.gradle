@@ -182,7 +182,8 @@ android {
     }
 
     sourceSets {
-        main.assets.srcDir(layout.buildDirectory.dir("generated/compactConnectionMatrix/assets"))
+        // 辞書共通化: system 辞書・接続行列は生成しない（主辞書は読み込み済み S9 辞書）。
+        // compactSystemDictionary には小さい補助辞書（単漢字・絵文字等）だけが入る。
         main.assets.srcDir(layout.buildDirectory.dir("generated/compactSystemDictionary/assets"))
         main.assets.srcDir(layout.buildDirectory.dir("generated/latticeLmTable/assets"))
         main.assets.srcDir(layout.buildDirectory.dir("generated/sumireLmTable/assets"))
@@ -215,191 +216,15 @@ android {
 
 }
 
-def bundledConnectionMatrixZip = file("dictionary-src/connectionId.dat.zip")
-def compactConnectionMatrixAsset = layout.buildDirectory.file(
-    "generated/compactConnectionMatrix/assets/connection/connection.compact"
-)
-def compactConnectionMatrixIndexAsset = layout.buildDirectory.file(
-    "generated/compactConnectionMatrix/assets/connection/connection.compact.index"
-)
-
-tasks.register("generateCompactConnectionMatrix") {
-    inputs.file(bundledConnectionMatrixZip)
-    outputs.files(compactConnectionMatrixAsset, compactConnectionMatrixIndexAsset)
-
-    doLast {
-        byte[] denseBytes
-        new java.util.zip.ZipInputStream(new FileInputStream(bundledConnectionMatrixZip)).withCloseable { zip ->
-            def entry = zip.nextEntry
-            while (entry != null && entry.directory) {
-                entry = zip.nextEntry
-            }
-            if (entry == null) {
-                throw new GradleException("connectionId.dat.zip has no readable entry")
-            }
-            denseBytes = zip.bytes
-        }
-        if ((denseBytes.length & 1) != 0) {
-            throw new GradleException("connection matrix byte size must be even: ${denseBytes.length}")
-        }
-        int entryCount = denseBytes.length / 2
-        int matrixSize = Math.sqrt(entryCount as double) as int
-        if (matrixSize * matrixSize != entryCount || matrixSize > 0xFFFF) {
-            throw new GradleException("connection matrix is not a UInt16-sized square: ${entryCount}")
-        }
-
-        def valueAt = { int rid, int lid ->
-            int offset = 2 * (rid * matrixSize + lid)
-            ((denseBytes[offset] & 0xFF) << 8) | (denseBytes[offset + 1] & 0xFF)
-        }
-        int[] modeValues = new int[matrixSize]
-        int[] counts = new int[0x10000]
-        int[] touchedValues = new int[matrixSize]
-        for (int rid = 0; rid < matrixSize; rid++) {
-            int touchedCount = 0
-            int mode = 0
-            int modeCount = -1
-            for (int lid = 0; lid < matrixSize; lid++) {
-                int value = valueAt(rid, lid)
-                if (value == 30000) continue
-                if (counts[value] == 0) {
-                    touchedValues[touchedCount++] = value
-                }
-                int count = ++counts[value]
-                if (count > modeCount) {
-                    mode = value
-                    modeCount = count
-                }
-            }
-            if (modeCount < 0) {
-                throw new GradleException("connection matrix row ${rid} contains only invalid costs")
-            }
-            modeValues[rid] = mode
-            for (int i = 0; i < touchedCount; i++) {
-                counts[touchedValues[i]] = 0
-            }
-        }
-
-        def writeUInt16Le = { ByteArrayOutputStream output, int value ->
-            if (value < 0 || value > 0xFFFF) {
-                throw new GradleException("UInt16 out of range: ${value}")
-            }
-            output.write(value & 0xFF)
-            output.write((value >>> 8) & 0xFF)
-        }
-        int chunkBitCount = (matrixSize + 7).intdiv(8)
-        int chunkBytes = (chunkBitCount + 31).intdiv(32) * 4
-        def output = new ByteArrayOutputStream()
-        output.write(0xAB)
-        output.write(0xCD)
-        writeUInt16Le(output, 1) // Exact costs: no quantization.
-        writeUInt16Le(output, matrixSize)
-        writeUInt16Le(output, matrixSize)
-        modeValues.each { writeUInt16Le(output, it as int) }
-        if ((matrixSize & 1) != 0) {
-            writeUInt16Le(output, 0)
-        }
-
-        int[] chunkBitsOffsets = new int[matrixSize]
-        int[] compactBitsOffsets = new int[matrixSize]
-        int[] valuesOffsets = new int[matrixSize]
-        int[] chunkRankStarts = new int[matrixSize]
-        int[] compactRankStarts = new int[matrixSize]
-        def rankPrefixes = new ArrayList<Integer>()
-        def appendRankPrefixes = { byte[] bits ->
-            int cumulative = 0
-            for (int blockOffset = 0; blockOffset < bits.length; blockOffset += 32) {
-                rankPrefixes.add(cumulative)
-                int blockEnd = Math.min(blockOffset + 32, bits.length)
-                for (int wordOffset = blockOffset; wordOffset < blockEnd; wordOffset += 4) {
-                    int word = (bits[wordOffset] & 0xFF) |
-                        ((bits[wordOffset + 1] & 0xFF) << 8) |
-                        ((bits[wordOffset + 2] & 0xFF) << 16) |
-                        ((bits[wordOffset + 3] & 0xFF) << 24)
-                    cumulative += Integer.bitCount(word)
-                }
-            }
-        }
-
-        for (int rid = 0; rid < matrixSize; rid++) {
-            byte[] chunkBits = new byte[chunkBytes]
-            def compactBits = new ByteArrayOutputStream()
-            def values = new ByteArrayOutputStream()
-            int valueCount = 0
-            for (int chunk = 0; chunk < chunkBitCount; chunk++) {
-                int compactByte = 0
-                int chunkStart = chunk * 8
-                for (int bit = 0; bit < 8 && chunkStart + bit < matrixSize; bit++) {
-                    int value = valueAt(rid, chunkStart + bit)
-                    if (value != modeValues[rid]) {
-                        compactByte |= 1 << bit
-                    }
-                }
-                if (compactByte == 0) continue
-                chunkBits[chunk >>> 3] = (byte) (chunkBits[chunk >>> 3] | (1 << (chunk & 7)))
-                compactBits.write(compactByte)
-                for (int bit = 0; bit < 8 && chunkStart + bit < matrixSize; bit++) {
-                    if ((compactByte & (1 << bit)) == 0) continue
-                    writeUInt16Le(values, valueAt(rid, chunkStart + bit))
-                    valueCount++
-                }
-            }
-            while ((compactBits.size() & 3) != 0) compactBits.write(0)
-            if ((valueCount & 1) != 0) writeUInt16Le(values, 0)
-            writeUInt16Le(output, compactBits.size())
-            writeUInt16Le(output, values.size())
-            chunkBitsOffsets[rid] = output.size()
-            output.write(chunkBits)
-            compactBitsOffsets[rid] = output.size()
-            compactBits.writeTo(output)
-            valuesOffsets[rid] = output.size()
-            values.writeTo(output)
-            chunkRankStarts[rid] = rankPrefixes.size()
-            appendRankPrefixes(chunkBits)
-            compactRankStarts[rid] = rankPrefixes.size()
-            appendRankPrefixes(compactBits.toByteArray())
-        }
-
-        def destination = compactConnectionMatrixAsset.get().asFile
-        destination.parentFile.mkdirs()
-        destination.bytes = output.toByteArray()
-        if (destination.length() >= denseBytes.length) {
-            throw new GradleException(
-                "compact connection matrix did not shrink: ${destination.length()} >= ${denseBytes.length}"
-            )
-        }
-
-        def indexDestination = compactConnectionMatrixIndexAsset.get().asFile
-        indexDestination.parentFile.mkdirs()
-        new DataOutputStream(new BufferedOutputStream(new FileOutputStream(indexDestination))).withCloseable { index ->
-            def writeShortArray = { int[] values ->
-                index.writeInt(values.length)
-                for (int value : values) index.writeShort(value)
-            }
-            def writeIntArray = { int[] values ->
-                index.writeInt(values.length)
-                for (int value : values) index.writeInt(value)
-            }
-            index.writeInt(0x4B434931) // KCI1
-            index.writeInt(1)
-            index.writeInt(matrixSize)
-            index.writeInt(entryCount)
-            index.writeInt(chunkBytes)
-            writeShortArray(modeValues)
-            writeIntArray(chunkBitsOffsets)
-            writeIntArray(compactBitsOffsets)
-            writeIntArray(valuesOffsets)
-            writeIntArray(chunkRankStarts)
-            writeIntArray(compactRankStarts)
-            index.writeInt(rankPrefixes.size())
-            rankPrefixes.each { value -> index.writeInt(value as int) }
-        }
-    }
-}
+// 辞書共通化（2026-12-29）: 接続行列の compact 生成タスクは削除した。
+// 接続コストは読み込み済み S9 辞書（KKL2）内の行列から取る（旧 connectionId.dat と全セル一致）。
+// dictionary-src/connectionId.dat.zip と dictionary-src/system/ はテスト・評価の入力として残すが、
+// APK には入らない（生成タスクも無いので再生成で入り込むこともない）。
 
 def bundledPosTable = file("src/main/assets/pos_table.dat")
+// 辞書共通化: system 辞書（id 0、compact で約 17.3MiB）は APK に入れない。主辞書は S9 辞書。
+// ここに残るのは S9 辞書に無い小さい辞書（単漢字・絵文字・顔文字・記号・読み修正、合計約 0.6MiB）だけ。
 def bundledCoreDictionaryTriples = [
-    [id: 0, zipped: true, tango: file("dictionary-src/system/tango.dat.zip"), yomi: file("dictionary-src/system/yomi.dat.zip"), token: file("dictionary-src/system/token.dat.zip")],
     [id: 1, zipped: false, tango: file("src/main/assets/single_kanji/tango_singleKanji.dat"), yomi: file("src/main/assets/single_kanji/yomi_singleKanji.dat"), token: file("src/main/assets/single_kanji/token_singleKanji.dat")],
     [id: 2, zipped: false, tango: file("src/main/assets/emoji/tango_emoji.dat"), yomi: file("src/main/assets/emoji/yomi_emoji.dat"), token: file("src/main/assets/emoji/token_emoji.dat")],
     [id: 3, zipped: false, tango: file("src/main/assets/emoticon/tango_emoticon.dat"), yomi: file("src/main/assets/emoticon/yomi_emoticon.dat"), token: file("src/main/assets/emoticon/token_emoticon.dat")],
@@ -696,7 +521,6 @@ tasks.register("generateCompactSystemDictionary") {
 }
 
 tasks.named("preBuild").configure {
-    dependsOn("generateCompactConnectionMatrix")
     dependsOn("generateCompactSystemDictionary")
 }
 
@@ -1334,14 +1158,13 @@ dependencies {
 //    debugImplementation("com.squareup.leakcanary:leakcanary-android:2.14")
 }
 
-// APK size: the raw serialized dictionaries below are build inputs for the compact images
-// (generated/compactSystemDictionary, generated/compactConnectionMatrix) and runtime fallbacks
-// that only matter when the compact image is missing (English serialized dictionaries live in
-// dictionary-src/english and are build inputs only). External dictionary overrides were removed,
-// so release APKs ship only the compact images. Debug builds and unit tests keep the raw files.
+// APK size: the raw serialized dictionaries below are build inputs for the compact image
+// (generated/compactSystemDictionary, small dictionaries only after the S9 dictionary
+// unification) and runtime fallbacks that only matter when the compact image is missing
+// (English serialized dictionaries live in dictionary-src/english and are build inputs only).
+// External dictionary overrides were removed, so release APKs ship only the compact image.
+// Debug builds and unit tests keep the raw files.
 def releaseOnlyCompactDictionaryInputs = [
-        "connectionId.dat.zip",
-        "system/tango.dat.zip", "system/yomi.dat.zip", "system/token.dat.zip",
         "single_kanji/tango_singleKanji.dat", "single_kanji/yomi_singleKanji.dat", "single_kanji/token_singleKanji.dat",
         "emoji/tango_emoji.dat", "emoji/yomi_emoji.dat", "emoji/token_emoji.dat",
         "emoticon/tango_emoticon.dat", "emoticon/yomi_emoticon.dat", "emoticon/token_emoticon.dat",
@@ -1352,9 +1175,19 @@ def releaseOnlyCompactDictionaryInputs = [
         "english_reading/tango.dat.zip", "english_reading/yomi.dat.zip", "english_reading/token.dat.zip",
         "mozc/segmenter_manifest.json", "mozc/node_attribute_manifest.json",
 ]
+// 辞書共通化: 補助辞書（wiki・地名・人名、APK 内で合計約 5.3MiB）は全 variant で APK から外す。
+// 既定オフで、読み+表記の約 47% は S9 辞書にもある。品詞 ID 体系が S9 と違うため共通化の対象にせず、
+// ファイル自体はリポジトリに残す（将来のリリースで戻すときはこの一覧から外す）。
+// 実行時は DictionarySourceResolver が Missing を返し、設定でオンでも読みに行かない。
+def apkExcludedDictionaryAssets = [
+        "wiki/tango_wiki.dat.zip", "wiki/yomi_wiki.dat.zip", "wiki/token_wiki.dat.zip",
+        "places/tango_places.dat.zip", "places/yomi_places.dat.zip", "places/token_places.dat.zip",
+        "person_name/tango_person_names.dat", "person_name/yomi_person_names.dat", "person_name/token_person_names.dat",
+]
 tasks.withType(com.android.build.gradle.tasks.MergeSourceSetFolders).configureEach { mergeTask ->
-    if (mergeTask.name.startsWith("merge") && mergeTask.name.endsWith("ReleaseAssets")) {
-        def excluded = releaseOnlyCompactDictionaryInputs
+    if (mergeTask.name.startsWith("merge") && mergeTask.name.endsWith("Assets")) {
+        def isRelease = mergeTask.name.endsWith("ReleaseAssets")
+        def excluded = apkExcludedDictionaryAssets + (isRelease ? releaseOnlyCompactDictionaryInputs : [])
         mergeTask.doLast { task ->
             def out = task.outputDir.get().asFile
             excluded.each { path -> new File(out, path).delete() }

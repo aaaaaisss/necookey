@@ -17,8 +17,9 @@ import com.kazumaproject.markdownhelperkeyboard.learning.nextword.NextWordPolicy
  * 一致するものへの加点（相手の書き方に寄せる）を足す。呼び出し側は上限より多めに
  * 引いて渡すと、相手表記で繰り上がる分まで拾える。
  *
- * 質のフィルタ（[PredictionQuality]）: 文らしい長い断片は下げ、包含重複は最良の
- * 1件に絞る。文節の塊（「予測も」）は助詞終わりでもそのまま確定できるので罰しない。
+ * 質のフィルタ（[PredictionQuality]）: 文らしい長い断片は下げ、包含連鎖
+ * （「これから」/「これからしばらくは」/「これからしばらくは情報収集」…）は最良の
+ * 1件に絞る。文節の塊（「予測も」「これから」）は助詞終わりでもそのまま確定できるので罰しない。
  */
 object ZeroQuerySuccessorPolicy {
     const val DEFAULT_LIMIT = 12

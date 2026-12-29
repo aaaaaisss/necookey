@@ -15,8 +15,9 @@ import kotlin.math.pow
  * - 全文: 直して確定した読み全体 → 表記。
  * - 既定のまま確定した区間（覚えている読みが別の表記で確定された）: 「その文脈ではそれ」を同じ形で書く（競合の証拠）。
  * - 予測用: 確定した全文と、先頭から各区切りまでの部分（助詞終わりの途中形は助詞を落とした
- *   完結した語に直して覚え、断片のままの途中形は覚えない。[PredictionQuality]）。
- *   直された形を覚えた予測は確定のたびに落とし、長押し削除（[forget]）は包含する予測までまとめて落とす。
+ *   完結した語に直して覚え、断片のままの途中形・文の断片の全文は覚えない。[PredictionQuality]。
+ *   短い文節の塊「これから」だけは最短の連鎖員として覚える）。
+ *   直された形を覚えた予測は確定のたびに落とし、長押し削除（[forget]）は包含連鎖をまとめて落とす。
  *
  * 効かせ方（[rewrite]）: 全文一致ならその表記。ほかは「先頭との違いがすべて覚えた区間で説明できる候補」だけを比べ、違う区間ごとに
  * 学習の重みが先頭の同じ区間の重みより大きいものを 1 つ先頭へ（左右一致 3 > 片側 2 > 文脈なし 1）。片側だけの文脈は、その側に
@@ -389,10 +390,11 @@ class UserHistory(
     }
 
     /**
-     * 長押しの「学習を消す」: この読み・表記の項目・全文を消し、予測は包含するものまで
-     * まとめて消す（「後続語と」を消したら「後続語と予測も」「後続語と予測も下手」も一緒に。
-     * 一個ずつ長押ししなくて済むように）。消した予測の件数を返す。
-     * 短い完結した語（「後続語」）は包含の内側なので残る。
+     * 長押しの「学習を消す」: この読み・表記の項目・全文を消し、予測は包含連鎖を
+     * まとめて消す（「後続語と」を消したら「後続語と予測も」「後続語と予測も下手」も、
+     * 長い形「これからしばらくは情報収集」を消したら短い連鎖員「これから」も一緒に。
+     * 表示で最良の 1 件だけ見えている連鎖を一個ずつ長押ししなくて済むように）。
+     * 消した予測の件数を返す。短い完結した語（「後続語」）は連鎖員ではないので残る。
      */
     fun forget(reading: String, surface: String): Int {
         for (key in byReading[reading].orEmpty().toList()) if (key.surface == surface) removeItemRaw(key)
@@ -403,7 +405,10 @@ class UserHistory(
                 predRemove(reading to surface); 1
             } else 0
         }
-        val doomed = predictions.keys.filter { (r, s) -> r.startsWith(reading) && s.startsWith(surface) }
+        val doomed = predictions.keys.filter { (r, s) ->
+            (r.startsWith(reading) && s.startsWith(surface)) ||
+                (reading.startsWith(r) && surface.startsWith(s) && PredictionQuality.isChainMember(s))
+        }
         doomed.forEach { predRemove(it) }
         return doomed.size
     }
@@ -458,8 +463,12 @@ class UserHistory(
         val g = committed.joinToString("") { it.surface }
         if (g.isEmpty() || g.any { it.isDigit() } && g.length <= 4) return
         if (g.all { it.code < 128 } && g.any { it.isDigit() }) return  // パスワード・番号らしいもの
-        // 全文はそのまま覚える（繰り返し使う文・定型は予測に出てよい。表示側で断片は下げる）。
-        predPut(reading to g, now)
+        // 全文は定型・完結した句だけ覚える（繰り返し使う文は予測に出てよい）。
+        // 文の断片の全文（「これからしばらくは情報収集して煮詰める」）は覚えない:
+        // 覚えると長さ違いの連鎖の最長員になって下段を汚す。変換の全文一致学習は別に残る。
+        if (PredictionQuality.fragmentPenalty(g) < PredictionQuality.FRAGMENT_THRESHOLD) {
+            predPut(reading to g, now)
+        }
         val cb = boundsMap(committed) ?: return
         for (b in cb.keys.sorted()) {
             if (b < PREDICTION_MIN_CHUNK || b >= reading.length) continue
@@ -467,13 +476,19 @@ class UserHistory(
             val s = g.substring(0, cb[b]!!)
             // 文節境界の途中形（「後続語と」）はそのまま覚えず、助詞を落とした
             // 完結した語（「後続語」）を覚える。落としても断片のままなら覚えない。
+            // 落とす先が無い短い文節の塊（「これから」）だけは最短の連鎖員として覚える
+            // （表示ではこの 1 件に絞られ、続きは後続候補が担う）。
             val trimmed = PredictionQuality.trimTrailingParticle(r, s)
+            val penalty = PredictionQuality.fragmentPenalty(s)
             when {
                 trimmed != null ->
                     if (PredictionQuality.fragmentPenalty(trimmed.second) <= PredictionQuality.PARTIAL_MAX_PENALTY) {
                         predPut(trimmed, now)
                     }
-                PredictionQuality.fragmentPenalty(s) <= PredictionQuality.PARTIAL_MAX_PENALTY ->
+                penalty <= PredictionQuality.PARTIAL_MAX_PENALTY ->
+                    predPut(r to s, now)
+                s.length <= PREDICTION_MAX_CHUNK_SURFACE &&
+                    penalty < PredictionQuality.FRAGMENT_THRESHOLD ->
                     predPut(r to s, now)
             }
         }
@@ -676,6 +691,8 @@ class UserHistory(
         const val PREDICTION_MIN_PREFIX = 4
         const val PREDICTION_MIN_REST = 2
         const val PREDICTION_MIN_CHUNK = 2
+        /** 途中形でも覚える短い文節の塊（「これから」）の表記の上限。 */
+        const val PREDICTION_MAX_CHUNK_SURFACE = 5
         const val PREDICTION_MAX_UNUSED = 0
         /** [predictList] 用: 2字から、補完で1字でも減れば出す。 */
         const val PREDICTION_LIST_MIN_PREFIX = 2

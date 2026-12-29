@@ -154,6 +154,16 @@ interface NextWordDao {
         output: String,
     ): Int
 
+    /**
+     * 長押し削除の内側版: 読み・表記とも削除対象の接頭になっている行（短い連鎖員）。
+     * 連鎖員かどうか（完結した語を残すか）は呼び出し側が [com.kazumaproject.markdownhelperkeyboard.learning.history.PredictionQuality] で判定する。
+     */
+    @Query(
+        "SELECT * FROM next_word_table WHERE substr(:reading, 1, length(reading)) = reading " +
+            "AND substr(:output, 1, length(output)) = output"
+    )
+    suspend fun findByReadingAndOutputPrefixOf(reading: String, output: String): List<NextWordEntity>
+
     @Query("DELETE FROM next_word_table")
     suspend fun deleteAll()
 

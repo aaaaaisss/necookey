@@ -46,11 +46,13 @@ data class CompactSystemDictionary(
 }
 
 /**
- * Loads the bundled system dictionary in its final runtime representation.
+ * Loads the bundled compact dictionaries in their final runtime representation.
  *
- * The asset is generated at build time and stored uncompressed in the APK. Runtime loading maps
- * the asset and bulk-copies already packed primitive sections; it never uses ObjectInputStream,
- * inflates ZIP entries, or scans unpacked label/node arrays to pack them again.
+ * 辞書共通化（2026-12-29）後は system 辞書を含まない: 単漢字・絵文字・顔文字・記号・読み修正の
+ * 小さい辞書だけが入る（古典の主辞書は読み込み済み S9 辞書）。資産はビルド時に生成され、
+ * APK に無圧縮で入る。Runtime loading maps the asset and bulk-copies already packed primitive
+ * sections; it never uses ObjectInputStream, inflates ZIP entries, or scans unpacked
+ * label/node arrays to pack them again.
  */
 object CompactSystemDictionaryReader {
     private const val MAGIC = 0x4B445331 // KDS1
@@ -80,7 +82,7 @@ object CompactSystemDictionaryReader {
         }
 
         val dictionaryCount = input.readInt()
-        require(dictionaryCount == CompactDictionaryKind.entries.size) {
+        require(dictionaryCount in 1..CompactDictionaryKind.entries.size) {
             "Unexpected compact dictionary count: $dictionaryCount"
         }
         val dictionaries = LinkedHashMap<CompactDictionaryKind, CompactDictionaryTriple>(dictionaryCount)

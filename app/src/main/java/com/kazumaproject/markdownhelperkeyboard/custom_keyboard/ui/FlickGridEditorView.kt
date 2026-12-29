@@ -16,6 +16,7 @@ import android.view.MotionEvent
 import android.view.View
 import androidx.annotation.AttrRes
 import androidx.core.content.ContextCompat
+import com.kazumaproject.core.ui.NormalKeyColors
 import com.google.android.material.R as MaterialR
 import com.kazumaproject.custom_keyboard.data.FlickDirection
 import com.kazumaproject.custom_keyboard.data.KeyAction
@@ -166,13 +167,13 @@ class FlickGridEditorView @JvmOverloads constructor(
                 android.content.res.Configuration.UI_MODE_NIGHT_MASK ==
                 android.content.res.Configuration.UI_MODE_NIGHT_YES
 
-        val colorSurface = context.getColorFromAttr(MaterialR.attr.colorSurfaceContainerHighest)
-        val colorSpecialKey = context.getColorFromAttr(MaterialR.attr.colorSecondaryContainer)
+        val colorSurface = NormalKeyColors.BACKGROUND // キー面と同じ濃いグレー
+        val colorSpecialKey = NormalKeyColors.BACKGROUND // 特殊キーも色分けしない
         val colorSelected = context.getColorFromAttr(android.R.attr.colorPrimary)
         val colorOnSelected = context.getColorFromAttr(MaterialR.attr.colorOnPrimary)
         val colorDisabled = if (isDark) Color.parseColor("#1C1C1E") else Color.parseColor("#E5E5EA")
         val colorBorder = context.getColorFromAttr(MaterialR.attr.colorOutline)
-        val colorOnSurface = context.getColorFromAttr(MaterialR.attr.colorOnSurface)
+        val colorOnSurface = NormalKeyColors.TEXT
         val colorOnSurfaceVariant = context.getColorFromAttr(MaterialR.attr.colorOnSurfaceVariant)
         val colorArrow = context.getColorFromAttr(MaterialR.attr.colorOnSurfaceVariant)
 

@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Legacy name: the frame is always rounded (R24 = 8dp gap + 16dp key radius). -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android"
     android:shape="rectangle">
     <solid android:color="@color/keyboard_bg" />
+    <corners android:radius="24dp" />
 </shape>

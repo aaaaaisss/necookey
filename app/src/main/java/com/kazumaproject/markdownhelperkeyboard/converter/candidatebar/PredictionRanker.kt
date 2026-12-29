@@ -25,8 +25,10 @@ import kotlin.math.ln
  *
  * 質のフィルタ（[PredictionQuality]）: 助詞で終わる途中形・文の断片は出典加点より
  * 大きく下げて上位に並べない（ユーザー辞書は明示登録なので下げない。相手表記に
- * 一致するものは罰を緩める）。包含関係の重複（「後続語と」/「後続語と予測も」/…）は
- * 最良の1件に絞る。頻度・文脈後続の証拠が強い断片は加点で戻れる。
+ * 一致するものは罰を緩める）。包含連鎖（「これから」/「これからしばらくは」/
+ * 「これからしばらくは情報収集」…）は最良の1件に絞り、長い句には補完の打鍵削減
+ * ボーナスも付けない（長さで連鎖員が勝たないように）。ユーザー辞書の明示登録は
+ * 絞り込みの対象外。頻度・文脈後続の証拠が強い句は加点で先頭に戻れる。
  */
 object PredictionRanker {
     /** 候補の出典。加点の大きさは [sourceBonus]。 */
@@ -75,13 +77,14 @@ object PredictionRanker {
         val nextByText = LinkedHashMap<String, NextWordEntity>()
         rankedNext.forEach { nextByText.putIfAbsent(it.output, it) }
 
-        // 表記 -> (候補, 点数, 元の順)。同じ表記は点数の高い方を残す。
-        val best = LinkedHashMap<String, Triple<T, Double, Int>>()
-        fun offer(candidate: T, score: Double, order: Int) {
+        // 表記 -> 候補と点数。同じ表記は点数の高い方を残す。
+        data class Scored(val candidate: T, val score: Double, val order: Int, val source: Source)
+        val best = LinkedHashMap<String, Scored>()
+        fun offer(candidate: T, score: Double, order: Int, source: Source) {
             val text = textOf(candidate)
             if (text.isEmpty()) return
             val old = best[text]
-            if (old == null || score > old.second) best[text] = Triple(candidate, score, order)
+            if (old == null || score > old.score) best[text] = Scored(candidate, score, order, source)
         }
 
         val sourceSeen = HashMap<Source, Int>()
@@ -95,9 +98,10 @@ object PredictionRanker {
             nextByText[text]?.let { score += nextWordBonus(it, now) }
             val expr = expressionBank?.feature(text, now) ?: 0.0
             score += EXPRESSION_WEIGHT * expr
-            if (source != Source.USER_DICTIONARY) score -= fragmentPenalty(text, expr)
-            score += completionBonus(input.length, readingLengthOf(candidate))
-            offer(candidate, score, index)
+            val penalty = if (source == Source.USER_DICTIONARY) 0.0 else fragmentPenalty(text, expr)
+            score -= penalty
+            score += completionBonus(input.length, readingLengthOf(candidate), penalty)
+            offer(candidate, score, index, source)
         }
         // 予測に無い後続語も差し込む（左文脈で使った語は辞書に無くても使いたい語）。
         nextByText.values.forEachIndexed { i, entry ->
@@ -105,16 +109,21 @@ object PredictionRanker {
             var score = NEXT_WORD_BASE + NEXT_WORD_WEIGHT * NextWordPolicy.rankScore(entry, now)
             val expr = expressionBank?.feature(entry.output, now) ?: 0.0
             score += EXPRESSION_WEIGHT * expr
-            score -= fragmentPenalty(entry.output, expr)
-            score += completionBonus(input.length, entry.reading.length)
-            offer(toCandidate(entry), score, predictions.size + i)
+            val penalty = fragmentPenalty(entry.output, expr)
+            score -= penalty
+            score += completionBonus(input.length, entry.reading.length, penalty)
+            offer(toCandidate(entry), score, predictions.size + i, Source.OTHER)
         }
 
         val ranked = best.values
-            .sortedWith(compareByDescending<Triple<T, Double, Int>> { it.second }.thenBy { it.third })
-            .map { it.first }
-        // 包含重複は最良の1件だけ（断片の連なりで予測行を埋めない）。
-        val candidates = PredictionQuality.collapseContained(ranked, textOf)
+            .sortedWith(compareByDescending<Scored> { it.score }.thenBy { it.order })
+        // 包含連鎖は最良の1件だけ（断片の連なりで予測行を埋めない）。
+        // ユーザー辞書の明示登録は落とさない。
+        val candidates = PredictionQuality.collapseContained(
+            ranked,
+            textOf = { textOf(it.candidate) },
+            exempt = { it.source == Source.USER_DICTIONARY },
+        ).map { it.candidate }
         return Result(candidates, nextByText)
     }
 
@@ -133,13 +142,14 @@ object PredictionRanker {
     private fun nextWordBonus(entry: NextWordEntity, now: Long): Double =
         NEXT_WORD_BASE + NEXT_WORD_WEIGHT * NextWordPolicy.rankScore(entry, now)
 
-    private fun completionBonus(inputLength: Int, readingLength: Int): Double {
+    private fun completionBonus(inputLength: Int, readingLength: Int, penalty: Double): Double {
         if (inputLength <= 0) return 0.0
         val rest = readingLength - inputLength
-        return if (rest <= 0) {
-            -EXACT_READING_PENALTY
-        } else {
-            COMPLETION_PER_CHAR * minOf(rest, COMPLETION_MAX_CHARS)
+        return when {
+            rest <= 0 -> -EXACT_READING_PENALTY
+            // 連鎖員・句には長さのボーナスを付けない（長い途中形が短い完結形に勝たない）。
+            penalty >= PredictionQuality.CHAIN_MIN_PENALTY -> 0.0
+            else -> COMPLETION_PER_CHAR * minOf(rest, COMPLETION_MAX_CHARS)
         }
     }
 }

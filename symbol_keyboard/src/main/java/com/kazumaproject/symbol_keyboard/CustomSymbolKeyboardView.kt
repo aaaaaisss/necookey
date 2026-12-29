@@ -147,6 +147,11 @@ class CustomSymbolKeyboardView @JvmOverloads constructor(
         recycler = findViewById(R.id.symbol_candidate_recycler_view)
         returnButton = findViewById(R.id.return_jp_keyboard_button)
         deleteButton = findViewById(R.id.symbol_keyboard_delete_key)
+        // No style tint may re-color the unified key surface.
+        returnButton.backgroundTintList = null
+        deleteButton.backgroundTintList = null
+        returnButton.stateListAnimator = null
+        deleteButton.stateListAnimator = null
         KeyboardFontGlyphDrawable.setImageResource(
             returnButton,
             com.kazumaproject.core.R.drawable.language_japanese_kana_24px,
@@ -404,7 +409,7 @@ class CustomSymbolKeyboardView @JvmOverloads constructor(
         postTabTheme(modeTab)
 
         // 5. 機能キー (Return/Delete) のニューモーフィズム設定
-        val keyRadius = dpToPx(25).toFloat()
+        val keyRadius = dpToPx(16).toFloat()
         returnButton.background = getTabNeumorphDrawable(keyBackgroundColor, keyRadius)
         deleteButton.background = getTabNeumorphDrawable(keyBackgroundColor, keyRadius)
 
@@ -463,7 +468,7 @@ class CustomSymbolKeyboardView @JvmOverloads constructor(
             }
 
             // 背景を設定
-            val radius = dpToPx(8).toFloat()
+            val radius = dpToPx(16).toFloat()
             tabView.background = getTabNeumorphDrawable(baseColor, radius)
 
             // パディング調整 (Drawable内のpaddingとは別に、Viewのコンテンツ位置調整)
@@ -1021,7 +1026,7 @@ class CustomSymbolKeyboardView @JvmOverloads constructor(
             setPadding(dpToPx(6), dpToPx(5), dpToPx(6), dpToPx(5))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
-                cornerRadius = dpToPx(12).toFloat()
+                cornerRadius = dpToPx(16).toFloat()
                 setColor(themeKeyBackgroundColor)
             }
         }

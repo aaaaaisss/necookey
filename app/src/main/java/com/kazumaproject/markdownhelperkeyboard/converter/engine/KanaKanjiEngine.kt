@@ -294,13 +294,19 @@ class KanaKanjiEngine {
         val costTable: ConnectionMatrix.CostTable,
     )
 
-    private fun connectionMatrixSnapshot(): ConnectionMatrixSnapshot = synchronized(this) {
-        check(::connectionMatrix.isInitialized) {
-            "connectionMatrix must be initialized from connectionId.dat before use"
+    private fun connectionMatrixSnapshot(): ConnectionMatrixSnapshot {
+        // 辞書共通化: 接続行列は読み込み済み S9 辞書内の行列。設定で読み込んだ直後（エンジン再構築前）でも
+        // 使えるよう、毎回 S9 側を優先する。未読み込みの間は初期化時の表（一定コスト）で変換を続ける。
+        S9DiffLexicon.connectionMatrix()?.let { return ConnectionMatrixSnapshot(it) }
+        return synchronized(this) {
+            ConnectionMatrixSnapshot(
+                costTable = if (::connectionMatrix.isInitialized) {
+                    connectionMatrix
+                } else {
+                    S9DiffLexicon.connectionMatrixOrDummy()
+                },
+            )
         }
-        ConnectionMatrixSnapshot(
-            costTable = connectionMatrix,
-        )
     }
 
     fun convertWithTrace(input: String): ConversionTrace = runBlocking {
@@ -381,8 +387,8 @@ class KanaKanjiEngine {
     fun applyDictionaryOverrideState(context: Context) {
         val reader = dictionaryReader(context)
         val appContext = context.applicationContext
-        // S9 差分辺（既定オフ、S9DiffLexicon）: 設定と読み込み済み辞書の状態を合わせる。
-        // 設定画面から戻った直後の反映はキーボード表示時の refresh 呼び出しが別途要る（UI 側配線）。
+        // 主辞書（S9DiffLexicon）: 読み込み済み S9 辞書の状態を合わせる。
+        // 設定画面から戻った直後の反映はキーボード表示時の refresh 呼び出しが別途要る。
         S9DiffLexicon.refresh(appContext)
         // Only bundled dictionaries are loaded (external overrides were removed), so the
         // former cross-file compatibility check (which read the raw bundled sources) is gone.
@@ -408,8 +414,8 @@ class KanaKanjiEngine {
         val newWiki = loadOptionalTripleDictionary(reader, DictionaryCategory.WIKI)
         val newNeologd = loadOptionalTripleDictionary(reader, DictionaryCategory.NEOLOGD)
         val newWeb = loadOptionalTripleDictionary(reader, DictionaryCategory.WEB)
-        val newMozcDictionaryActive =
-            reader.resolveCategoryLoadState(DictionaryCategory.SYSTEM) == DictionaryCategoryLoadState.Bundled
+        // Mozc 境界・属性表は品詞 ID 体系が同じ S9 辞書が主辞書のときもそのまま使える。
+        val newMozcDictionaryActive = S9DiffLexicon.isReady
 
         synchronized(this) {
             connectionMatrix = newConnectionMatrix
@@ -1314,14 +1320,6 @@ class KanaKanjiEngine {
             )
         }
 
-        val yomiPartOfDeferred = if (input.length > 16) {
-            emptyList()
-        } else {
-            systemYomiTrie.commonPrefixSearch(
-                str = input, succinctBitVector = systemSuccinctBitVectorLBSYomi
-            ).asReversed()
-        }
-
         val readingCorrectionCommonPrefixDeferred = if (readingCorrectionDictionaryEnabled && predictionConfig.japanesePredictionEnabled && predictionConfig.readingCorrectionEnabled) {
             deferredPrediction(
                 input = input,
@@ -1336,32 +1334,7 @@ class KanaKanjiEngine {
         val predictiveSearchResult: List<Candidate> =
             buildPredictiveCandidatesIncludingSystemUser(input, predictionConfig)
 
-        val yomiPartListDeferred: List<Candidate> = yomiPartOfDeferred.flatMap { yomi ->
-            val termId = systemYomiTrie.getTermId(
-                systemYomiTrie.getNodeIndex(
-                    yomi,
-                    systemSuccinctBitVectorLBSYomi,
-                ), systemSuccinctBitVectorIsLeafYomi
-            )
-            systemTokenArray.getListDictionaryByYomiTermId(
-                termId, succinctBitVector = systemSuccinctBitVectorTokenArray
-            ).map {
-                Candidate(
-                    string = when (it.nodeId) {
-                        -2 -> yomi
-                        -1 -> yomi.hiraToKata()
-                        else -> SystemDictionaryErrata.fix(
-                            systemTangoTrie.getLetter(it.nodeId, systemSuccinctBitVectorTangoLBS)
-                        )
-                    },
-                    type = if (yomi.length == input.length) 2 else 5,
-                    length = yomi.length.toUByte(),
-                    score = it.wordCost.toInt(),
-                    leftId = systemTokenArray.leftIds[it.posTableIndex.toInt()],
-                    rightId = systemTokenArray.rightIds[it.posTableIndex.toInt()]
-                )
-            }
-        }
+        val yomiPartListDeferred: List<Candidate> = systemYomiPartCandidates(input)
 
         val readingCorrectionListDeferred: List<Candidate> =
             readingCorrectionCommonPrefixDeferred.flatMap { yomi ->
@@ -1772,14 +1745,6 @@ class KanaKanjiEngine {
             )
         }
 
-        val yomiPartOfDeferred = if (input.length > 16) {
-            emptyList()
-        } else {
-            systemYomiTrie.commonPrefixSearch(
-                str = input, succinctBitVector = systemSuccinctBitVectorLBSYomi
-            ).asReversed()
-        }
-
         val readingCorrectionCommonPrefixDeferred = if (readingCorrectionDictionaryEnabled && predictionConfig.japanesePredictionEnabled && predictionConfig.readingCorrectionEnabled) {
             deferredPrediction(
                 input = input,
@@ -1794,32 +1759,7 @@ class KanaKanjiEngine {
         val predictiveSearchResult: List<Candidate> =
             buildPredictiveCandidatesIncludingSystemUser(input, predictionConfig)
 
-        val yomiPartListDeferred: List<Candidate> = yomiPartOfDeferred.flatMap { yomi ->
-            val termId = systemYomiTrie.getTermId(
-                systemYomiTrie.getNodeIndex(
-                    yomi,
-                    systemSuccinctBitVectorLBSYomi,
-                ), systemSuccinctBitVectorIsLeafYomi
-            )
-            systemTokenArray.getListDictionaryByYomiTermId(
-                termId, succinctBitVector = systemSuccinctBitVectorTokenArray
-            ).map {
-                Candidate(
-                    string = when (it.nodeId) {
-                        -2 -> yomi
-                        -1 -> yomi.hiraToKata()
-                        else -> SystemDictionaryErrata.fix(
-                            systemTangoTrie.getLetter(it.nodeId, systemSuccinctBitVectorTangoLBS)
-                        )
-                    },
-                    type = if (yomi.length == input.length) 2 else 5,
-                    length = yomi.length.toUByte(),
-                    score = it.wordCost.toInt(),
-                    leftId = systemTokenArray.leftIds[it.posTableIndex.toInt()],
-                    rightId = systemTokenArray.rightIds[it.posTableIndex.toInt()]
-                )
-            }
-        }
+        val yomiPartListDeferred: List<Candidate> = systemYomiPartCandidates(input)
 
         val readingCorrectionListDeferred: List<Candidate> =
             readingCorrectionCommonPrefixDeferred.flatMap { yomi ->
@@ -2249,14 +2189,6 @@ class KanaKanjiEngine {
             )
         }
 
-        val yomiPartOfDeferred = if (input.length > 16) {
-            emptyList()
-        } else {
-            systemYomiTrie.commonPrefixSearch(
-                str = input, succinctBitVector = systemSuccinctBitVectorLBSYomi
-            ).asReversed()
-        }
-
         val readingCorrectionCommonPrefixDeferred = if (readingCorrectionDictionaryEnabled && predictionConfig.japanesePredictionEnabled && predictionConfig.readingCorrectionEnabled) {
             deferredPrediction(
                 input = input,
@@ -2268,32 +2200,7 @@ class KanaKanjiEngine {
             emptyList()
         }
 
-        val yomiPartListDeferred: List<Candidate> = yomiPartOfDeferred.flatMap { yomi ->
-            val termId = systemYomiTrie.getTermId(
-                systemYomiTrie.getNodeIndex(
-                    yomi,
-                    systemSuccinctBitVectorLBSYomi,
-                ), systemSuccinctBitVectorIsLeafYomi
-            )
-            systemTokenArray.getListDictionaryByYomiTermId(
-                termId, succinctBitVector = systemSuccinctBitVectorTokenArray
-            ).map {
-                Candidate(
-                    string = when (it.nodeId) {
-                        -2 -> yomi
-                        -1 -> yomi.hiraToKata()
-                        else -> SystemDictionaryErrata.fix(
-                            systemTangoTrie.getLetter(it.nodeId, systemSuccinctBitVectorTangoLBS)
-                        )
-                    },
-                    type = if (yomi.length == input.length) 2 else 5,
-                    length = yomi.length.toUByte(),
-                    score = it.wordCost.toInt(),
-                    leftId = systemTokenArray.leftIds[it.posTableIndex.toInt()],
-                    rightId = systemTokenArray.rightIds[it.posTableIndex.toInt()]
-                )
-            }
-        }
+        val yomiPartListDeferred: List<Candidate> = systemYomiPartCandidates(input)
 
         val readingCorrectionListDeferred: List<Candidate> =
             readingCorrectionCommonPrefixDeferred.flatMap { yomi ->
@@ -2865,11 +2772,90 @@ class KanaKanjiEngine {
         ).filter { predictionConfig.acceptsJapaneseReading(input.length, it.length) }
     }
 
+    /**
+     * 入力の接頭辞と完全一致する読みの辞書候補（長い読みから）。辞書共通化後は主辞書（S9）から引く。
+     * S9 未読み込みで端末辞書トライが渡されている場合（テスト・評価）だけ従来のトライ引きに落ちる。
+     */
+    private fun systemYomiPartCandidates(input: String): List<Candidate> {
+        if (input.length > 16) return emptyList()
+        if (S9DiffLexicon.isReady) {
+            return (input.length downTo 1).flatMap { length ->
+                val yomi = input.substring(0, length)
+                S9DiffLexicon.entriesFor(yomi).map { entry ->
+                    Candidate(
+                        string = SystemDictionaryErrata.fix(entry.tango),
+                        type = if (length == input.length) 2 else 5,
+                        length = length.toUByte(),
+                        score = entry.cost,
+                        leftId = entry.l,
+                        rightId = entry.r,
+                    )
+                }
+            }
+        }
+        val yomiPart = systemYomiTrie.commonPrefixSearch(
+            str = input, succinctBitVector = systemSuccinctBitVectorLBSYomi,
+        ).asReversed()
+        return yomiPart.flatMap { yomi ->
+            val termId = systemYomiTrie.getTermId(
+                systemYomiTrie.getNodeIndex(yomi, systemSuccinctBitVectorLBSYomi),
+                systemSuccinctBitVectorIsLeafYomi,
+            )
+            systemTokenArray.getListDictionaryByYomiTermId(
+                termId, succinctBitVector = systemSuccinctBitVectorTokenArray,
+            ).map {
+                Candidate(
+                    string = when (it.nodeId) {
+                        -2 -> yomi
+                        -1 -> yomi.hiraToKata()
+                        else -> SystemDictionaryErrata.fix(
+                            systemTangoTrie.getLetter(it.nodeId, systemSuccinctBitVectorTangoLBS),
+                        )
+                    },
+                    type = if (yomi.length == input.length) 2 else 5,
+                    length = yomi.length.toUByte(),
+                    score = it.wordCost.toInt(),
+                    leftId = systemTokenArray.leftIds[it.posTableIndex.toInt()],
+                    rightId = systemTokenArray.rightIds[it.posTableIndex.toInt()],
+                )
+            }
+        }
+    }
+
     private fun buildPredictiveCandidatesIncludingSystemUser(
         input: String,
         predictionConfig: PredictionConfig,
     ): List<Candidate> {
-        val systemCandidates = if (predictionConfig.systemDictionaryEnabled) {
+        val systemCandidates = if (!predictionConfig.systemDictionaryEnabled) {
+            emptyList()
+        } else if (S9DiffLexicon.isReady) {
+            // 辞書共通化: 予測の前方一致も主辞書（S9）の読みソート表から引く。
+            // 並び・上限は従来どおり呼び出し側（この関数の末尾）が決める。
+            if (!predictionConfig.japanesePredictionEnabled ||
+                input.length !in predictionConfig.normalizedMinimumInputLength..PredictionConfig.MAX_PREDICTION_INPUT_LENGTH
+            ) {
+                emptyList()
+            } else {
+                S9DiffLexicon.prefixEntries(
+                    prefix = input,
+                    maxReadingLength = input.length + predictionConfig.normalizedLookaheadCharacterCount,
+                ).filter { (yomi, _) ->
+                    predictionConfig.acceptsJapaneseReading(input.length, yomi.length)
+                }.map { (yomi, entry) ->
+                    Candidate(
+                        string = SystemDictionaryErrata.fix(entry.tango),
+                        type = 9,
+                        length = yomi.length.toUByte(),
+                        score = entry.cost + predictionConfig.completionPenalty(
+                            inputLength = input.length,
+                            readingLength = yomi.length,
+                        ),
+                        leftId = entry.l,
+                        rightId = entry.r,
+                    )
+                }
+            }
+        } else {
             val systemPredictiveYomi = deferredPrediction(
                 input = input,
                 yomiTrie = systemYomiTrie,
@@ -2888,8 +2874,6 @@ class KanaKanjiEngine {
                 succinctBitVectorTangoLBS = systemSuccinctBitVectorTangoLBS,
                 predictionConfig = predictionConfig,
             )
-        } else {
-            emptyList()
         }
 
         val systemUserCandidates =
@@ -3175,21 +3159,36 @@ class KanaKanjiEngine {
 
 
     /**
-     * 点数表（[com.kazumaproject.markdownhelperkeyboard.converter.sumirelm.NkScore]）用のシステム辞書の口（2026-12-17）:
+     * 点数表（[com.kazumaproject.markdownhelperkeyboard.converter.sumirelm.NkScore]）用の主辞書の口（2026-12-17、辞書共通化で S9 辞書へ）:
      * 読みの前方一致ごとの語（表記は辞書そのまま、SystemDictionaryErrata は当てない = SystemDictionaryDumpTest と同じ）と接続コスト。
      */
     private fun nkScoreDict(): com.kazumaproject.markdownhelperkeyboard.converter.sumirelm.NkScore.Dict {
-        val yomi = systemYomiTrie
-        val tango = systemTangoTrie
-        val token = systemTokenArray
-        val lbs = systemSuccinctBitVectorLBSYomi
-        val leaf = systemSuccinctBitVectorIsLeafYomi
-        val tok = systemSuccinctBitVectorTokenArray
-        val tangoLbs = systemSuccinctBitVectorTangoLBS
-        val matrix = connectionMatrix
         return object : com.kazumaproject.markdownhelperkeyboard.converter.sumirelm.NkScore.Dict {
             override fun prefixEntries(s: String, from: Int, maxLen: Int): Array<List<com.kazumaproject.markdownhelperkeyboard.converter.sumirelm.NkScore.Mz>?> {
                 val out = arrayOfNulls<List<com.kazumaproject.markdownhelperkeyboard.converter.sumirelm.NkScore.Mz>>(maxLen + 1)
+                if (S9DiffLexicon.isReady) {
+                    // 辞書共通化: 主辞書（S9）の辺。表記は辞書そのまま（Errata は当てない）。
+                    for (length in 1..minOf(maxLen, s.length - from)) {
+                        val reading = s.substring(from, from + length)
+                        val entries = S9DiffLexicon.entriesFor(reading)
+                        if (entries.isNotEmpty()) {
+                            out[length] = entries.map {
+                                com.kazumaproject.markdownhelperkeyboard.converter.sumirelm.NkScore.Mz(
+                                    it.tango, it.l.toInt(), it.r.toInt(), it.cost,
+                                )
+                            }
+                        }
+                    }
+                    return out
+                }
+                if (!::systemYomiTrie.isInitialized) return out
+                val yomi = systemYomiTrie
+                val tango = systemTangoTrie
+                val token = systemTokenArray
+                val lbs = systemSuccinctBitVectorLBSYomi
+                val leaf = systemSuccinctBitVectorIsLeafYomi
+                val tok = systemSuccinctBitVectorTokenArray
+                val tangoLbs = systemSuccinctBitVectorTangoLBS
                 val sub = s.substring(from, minOf(s.length, from + maxLen))
                 for (hit in yomi.commonPrefixSearchWithNodeIndex(sub, 0, lbs)) {
                     val p = hit.yomi
@@ -3210,7 +3209,8 @@ class KanaKanjiEngine {
                 return out
             }
 
-            override fun conn(rid: Int, lid: Int): Int = matrix.cost(rid, lid)
+            override fun conn(rid: Int, lid: Int): Int =
+                connectionMatrixSnapshot().costTable.cost(rid, lid)
         }
     }
 }

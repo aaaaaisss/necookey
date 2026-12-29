@@ -108,6 +108,7 @@ import com.kazumaproject.core.ui.KeyboardColors
 import com.kazumaproject.core.ui.KeyboardCornerRadius
 import com.kazumaproject.core.ui.NormalKeyColors
 import com.kazumaproject.core.ui.SpecialKeyColors
+import com.kazumaproject.core.ui.createKeyBackgroundDrawable
 import com.kazumaproject.core.ui.skin.KeyboardSkinRegistry
 import com.kazumaproject.core.data.clicked_symbol.SymbolMode
 import com.kazumaproject.core.data.clipboard.ClipboardItem
@@ -2062,9 +2063,9 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             customThemeBgColor ?: KeyboardColors.BACKGROUND,
             customThemeCandidateItemBgColor ?: Color.TRANSPARENT,
             customThemeCandidateTextColor ?: NormalKeyColors.TEXT,
-            customThemeCandidateItemPressedBgColor ?: context.getColor(com.kazumaproject.core.R.color.qwety_key_bg_color),
-            customThemeSpecialKeyColor ?: SpecialKeyColors.BACKGROUND,
-            customThemeSpecialKeyTextColor ?: SpecialKeyColors.TEXT,
+            customThemeCandidateItemPressedBgColor ?: NormalKeyColors.PRESSED,
+            customThemeCandidateItemPressedBgColor ?: NormalKeyColors.PRESSED,
+            customThemeCandidateTextColor ?: NormalKeyColors.TEXT,
             customThemeShortcutIconColor ?: NormalKeyColors.TEXT,
         ) else null
         return com.kazumaproject.markdownhelperkeyboard.ime_service.composing_guide.CandidatePanelColors.resolve(
@@ -2211,10 +2212,6 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         val preferences = ImePreferencesSnapshot.from(
             appPreference = appPreference,
             dictionarySourceResolver = dictionarySourceResolver,
-            customThemeCandidateItemPressedBgColorDefault = ContextCompat.getColor(
-                this,
-                com.kazumaproject.core.R.color.qwety_key_bg_color
-            )
         )
         applyImePreferences(preferences)
         kanaKanjiConversionSession = null
@@ -2715,81 +2712,29 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             return
         }
         mainView.shortcutToolbarRecyclerview.background = null
-        val isDynamic = DynamicColors.isDynamicColorAvailable()
-        if (isKeyboardRounded == true) {
-            // Default theme surfaces are neutral gray only (no dynamic tint),
-            // matching the normal/special key grays.
-            val defaultColor = getColor(com.kazumaproject.core.R.color.keyboard_bg)
-            val customColor = customThemeBgColor ?: KeyboardColors.BACKGROUND
-            val backgroundColor = when (keyboardThemeMode) {
-                "custom" -> customColor
-                else -> defaultColor
-            }
-            mainView.root.background = createKeyboardBackgroundDrawable(
-                color = backgroundColor,
-                radiusDp = keyboardCornerRadiusDp,
-                topLeft = keyboardCornerTopLeft,
-                topRight = keyboardCornerTopRight,
-                bottomRight = keyboardCornerBottomRight,
-                bottomLeft = keyboardCornerBottomLeft
-            )
-            mainView.suggestionViewParent.background = createKeyboardBackgroundDrawable(
-                color = backgroundColor,
-                radiusDp = keyboardCornerRadiusDp,
-                topLeft = keyboardCornerTopLeft,
-                topRight = keyboardCornerTopRight,
-                bottomRight = keyboardCornerBottomRight,
-                bottomLeft = keyboardCornerBottomLeft
-            )
-            mainView.candidateTabLayout.background = createKeyboardBackgroundDrawable(
-                color = backgroundColor,
-                radiusDp = keyboardCornerRadiusDp,
-                topLeft = keyboardCornerTopLeft,
-                topRight = keyboardCornerTopRight,
-                bottomRight = keyboardCornerBottomRight,
-                bottomLeft = keyboardCornerBottomLeft
-            )
-            return
+        // The frame is always rounded at R24 (= 8dp edge gap + 16dp key
+        // radius, concentric with the edge keys and the top-right buttons).
+        // Saved corner radius / per-corner toggles from the old settings UI
+        // must not flatten it again, so they are not read here. Skins keep
+        // their own frame above.
+        val backgroundColor = when (keyboardThemeMode) {
+            "custom" -> customThemeBgColor ?: KeyboardColors.BACKGROUND
+            else -> KeyboardColors.BACKGROUND
         }
-
-        when (keyboardThemeMode) {
-            "dark" -> {
-                if (isDynamic) {
-                    mainView.root.setBackgroundResource(com.kazumaproject.core.R.drawable.square_corners_bg_material_root)
-                    mainView.suggestionViewParent.setBackgroundResource(com.kazumaproject.core.R.drawable.square_corners_bg_material_root)
-                    mainView.candidateTabLayout.setBackgroundResource(com.kazumaproject.core.R.drawable.square_corners_bg_material_root)
-                } else {
-                    mainView.root.setBackgroundResource(com.kazumaproject.core.R.drawable.square_corners_bg_root)
-                    mainView.suggestionViewParent.setBackgroundResource(com.kazumaproject.core.R.drawable.square_corners_bg_root)
-                    mainView.candidateTabLayout.setBackgroundResource(com.kazumaproject.core.R.drawable.square_corners_bg_root)
-                }
-            }
-
-            "custom" -> {
-                mainView.root.setBackgroundResource(com.kazumaproject.core.R.drawable.square_corners_bg_root)
-                mainView.suggestionViewParent.setBackgroundResource(com.kazumaproject.core.R.drawable.square_corners_bg_root)
-                mainView.candidateTabLayout.setBackgroundResource(com.kazumaproject.core.R.drawable.square_corners_bg_root)
-
-                mainView.root.setDrawableSolidColor(customThemeBgColor ?: KeyboardColors.BACKGROUND)
-                mainView.suggestionViewParent.setDrawableSolidColor(
-                    customThemeBgColor ?: KeyboardColors.BACKGROUND
-                )
-                mainView.candidateTabLayout.setDrawableSolidColor(
-                    customThemeBgColor ?: KeyboardColors.BACKGROUND
-                )
-            }
-
-            else -> {
-                if (isDynamic) {
-                    mainView.root.setBackgroundResource(com.kazumaproject.core.R.drawable.square_corners_bg_material_root)
-                    mainView.suggestionViewParent.setBackgroundResource(com.kazumaproject.core.R.drawable.square_corners_bg_material_root)
-                    mainView.candidateTabLayout.setBackgroundResource(com.kazumaproject.core.R.drawable.square_corners_bg_material_root)
-                } else {
-                    mainView.root.setBackgroundResource(com.kazumaproject.core.R.drawable.square_corners_bg_root)
-                    mainView.suggestionViewParent.setBackgroundResource(com.kazumaproject.core.R.drawable.square_corners_bg_root)
-                    mainView.candidateTabLayout.setBackgroundResource(com.kazumaproject.core.R.drawable.square_corners_bg_root)
-                }
-            }
+        listOf(
+            mainView.root,
+            mainView.suggestionViewParent,
+            mainView.candidateTabLayout,
+        ).forEach { view ->
+            view.background = createKeyboardBackgroundDrawable(
+                color = backgroundColor,
+                radiusDp = KeyboardCornerRadius.OUTER_DP,
+                topLeft = true,
+                topRight = true,
+                bottomRight = true,
+                bottomLeft = true
+            )
+            view.backgroundTintList = null
         }
     }
 
@@ -2798,7 +2743,9 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         applyImeGlassSurfaceAlpha(mainView)
 
         mainView.root.outlineProvider = ViewOutlineProvider.BACKGROUND
-        mainView.root.clipToOutline = keyboardSkinId != KeyboardSkinId.DEFAULT || isKeyboardRounded == true
+        // Always clip children to the rounded frame outline; without this a
+        // square child surface can paint over the frame corners.
+        mainView.root.clipToOutline = true
     }
 
     override fun onStartInputView(editorInfo: EditorInfo?, restarting: Boolean) {
@@ -3569,9 +3516,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             adapter.setCandidateItemColors(
                 if (classic) Color.TRANSPARENT
                 else skin?.palette?.background ?: if (custom) customThemeCandidateItemBgColor ?: Color.TRANSPARENT else null,
-                skinColors?.pressed ?: if (custom) customThemeCandidateItemPressedBgColor ?: ContextCompat.getColor(
-                    this, com.kazumaproject.core.R.color.qwety_key_bg_color
-                ) else null,
+                skinColors?.pressed ?: if (custom) customThemeCandidateItemPressedBgColor
+                    ?: NormalKeyColors.PRESSED else null,
                 if (keyboardSkinId == KeyboardSkinId.CUPERTINO_CLASSIC) 0f else 16f,
             )
             adapter.setCandidateDividerColor(
@@ -3596,30 +3542,72 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 button.background = chrome.expandButtonBackground(button.resources)
                 button.imageTintList = chrome.expandButtonTint()
                 button.clearColorFilter()
+            } else if (skin != null) {
+                button.background = createKeyBackgroundDrawable(
+                    baseColor = skin.palette.specialKey,
+                    pressedColor = skin.palette.pressed,
+                    density = button.resources.displayMetrics.density,
+                )
+                button.imageTintList = skinColors?.let {
+                    android.content.res.ColorStateList.valueOf(it.icon)
+                } ?: defaultButtonTint
+                button.clearColorFilter()
+            } else if (custom) {
+                val base = customThemeSpecialKeyColor ?: SpecialKeyColors.BACKGROUND
+                button.background = createKeyBackgroundDrawable(
+                    baseColor = base,
+                    pressedColor = manipulateColor(base, 1.2f),
+                    density = button.resources.displayMetrics.density,
+                )
+                button.imageTintList = android.content.res.ColorStateList.valueOf(
+                    customThemeSpecialKeyTextColor ?: SpecialKeyColors.TEXT
+                )
+                button.clearColorFilter()
             } else {
-                // setBackgroundResource may keep the same resource instance after a skin
-                // mutated its fill. Load a fresh drawable to restore the themed XML colors.
-                button.background = ContextCompat.getDrawable(
-                    button.context,
-                    if (DynamicColors.isDynamicColorAvailable()) com.kazumaproject.core.R.drawable.recyclerview_size_button_bg_material
-                    else com.kazumaproject.core.R.drawable.recyclerview_size_button_bg
-                )?.mutate()
-                button.imageTintList = skinColors?.let { android.content.res.ColorStateList.valueOf(it.icon) }
-                    ?: defaultButtonTint
-                if (skin != null) {
-                    button.backgroundTintList = android.content.res.ColorStateList(
-                        arrayOf(intArrayOf(android.R.attr.state_pressed), intArrayOf()),
-                        intArrayOf(skin.palette.pressed, skin.palette.specialKey),
+                // Same surface as every key: #2E2E2E, pressed #454545, white.
+                button.background = createKeyBackgroundDrawable(
+                    baseColor = NormalKeyColors.BACKGROUND,
+                    pressedColor = NormalKeyColors.PRESSED,
+                    density = button.resources.displayMetrics.density,
+                )
+                button.imageTintList =
+                    android.content.res.ColorStateList.valueOf(NormalKeyColors.TEXT)
+                button.clearColorFilter()
+            }
+        }
+        mainLayoutBinding?.necookeyKanaButton?.let { kana ->
+            kana.backgroundTintList = null
+            kana.stateListAnimator = null
+            when {
+                classic -> {
+                    val chrome = com.kazumaproject.markdownhelperkeyboard.ime_service.composing_guide.CupertinoClassicCandidateChrome
+                    kana.background = chrome.expandButtonBackground(kana.resources)
+                    kana.setTextColor(chrome.textColor)
+                }
+                skin != null -> {
+                    kana.background = createKeyBackgroundDrawable(
+                        baseColor = skin.palette.specialKey,
+                        pressedColor = skin.palette.pressed,
+                        density = kana.resources.displayMetrics.density,
                     )
-                    button.clearColorFilter()
-                } else if (custom) {
-                    button.setDrawableSolidColor(customThemeSpecialKeyColor ?: SpecialKeyColors.BACKGROUND)
-                    button.setColorFilter(customThemeSpecialKeyTextColor ?: SpecialKeyColors.TEXT)
-                } else {
-                    // Expand button uses the dark-gray special-key surface.
-                    button.imageTintList =
-                        android.content.res.ColorStateList.valueOf(SpecialKeyColors.TEXT)
-                    button.clearColorFilter()
+                    kana.setTextColor(skin.palette.specialText)
+                }
+                custom -> {
+                    val base = customThemeSpecialKeyColor ?: SpecialKeyColors.BACKGROUND
+                    kana.background = createKeyBackgroundDrawable(
+                        baseColor = base,
+                        pressedColor = manipulateColor(base, 1.2f),
+                        density = kana.resources.displayMetrics.density,
+                    )
+                    kana.setTextColor(customThemeSpecialKeyTextColor ?: SpecialKeyColors.TEXT)
+                }
+                else -> {
+                    kana.background = createKeyBackgroundDrawable(
+                        baseColor = NormalKeyColors.BACKGROUND,
+                        pressedColor = NormalKeyColors.PRESSED,
+                        density = kana.resources.displayMetrics.density,
+                    )
+                    kana.setTextColor(NormalKeyColors.TEXT)
                 }
             }
         }
@@ -16665,7 +16653,6 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         val listParams = list.layoutParams as? ConstraintLayout.LayoutParams ?: return
         if (show) {
             if (kana.visibility != wantVisible) {
-                kana.setTextColor(SpecialKeyColors.TEXT)
                 kana.visibility = wantVisible
             }
             if (visParams.topToTop != R.id.necookey_prediction_row) {

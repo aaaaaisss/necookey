@@ -1,5 +1,6 @@
 package com.kazumaproject.markdownhelperkeyboard.learning.nextword
 
+import com.kazumaproject.markdownhelperkeyboard.learning.history.PredictionQuality
 import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -73,10 +74,18 @@ class NextWordRepository @Inject constructor(
 
     /**
      * 長押しの「学習を消す」: 読み・表記とも包含する後続語までまとめて消す
-     * （断片の連なりを一個ずつ消さなくて済むように）。
+     * （断片の連なりを一個ずつ消さなくて済むように）。長い形を消したときは短い
+     * 連鎖員（「これから」）も一緒に消し、完結した語は残す。
      */
-    suspend fun delete(reading: String, output: String): Int =
-        dao.deleteByReadingAndOutputPrefix(reading, reading + '\uFFFF', output)
+    suspend fun delete(reading: String, output: String): Int {
+        val shorterChain = dao.findByReadingAndOutputPrefixOf(reading, output)
+            .filter { it.output.length < output.length && PredictionQuality.isChainMember(it.output) }
+        var deleted = dao.deleteByReadingAndOutputPrefix(reading, reading + '\uFFFF', output)
+        for (entry in shorterChain) {
+            entry.id?.let { deleted += dao.deleteById(it) }
+        }
+        return deleted
+    }
 
     suspend fun deleteAll() = dao.deleteAll()
 

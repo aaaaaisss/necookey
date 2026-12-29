@@ -39,6 +39,7 @@ import com.kazumaproject.core.ui.KeyboardColors
 import com.kazumaproject.core.ui.KeyboardCornerRadius
 import com.kazumaproject.core.ui.NormalKeyColors
 import com.kazumaproject.core.ui.SpecialKeyColors
+import com.kazumaproject.core.ui.createKeyBackgroundDrawable
 import com.kazumaproject.core.ui.skin.KeyboardSkinRegistry
 import com.kazumaproject.core.ui.font.KeyboardFontAware
 import com.kazumaproject.core.ui.font.KeyboardFontApplicator
@@ -48,9 +49,7 @@ import com.kazumaproject.core.data.popup.TfbiFlickStartPositionMode
 import com.kazumaproject.core.data.popup.FlickPopupViewStyleSet
 import com.kazumaproject.core.data.popup.PopupViewStyle
 import com.kazumaproject.core.data.popup.TfbiPopupPresentationMode
-import com.kazumaproject.core.domain.extensions.setBorder
 import com.kazumaproject.core.domain.extensions.setDrawableAlpha
-import com.kazumaproject.core.domain.extensions.setDrawableSolidColor
 import com.kazumaproject.core.domain.flick.DelegatingRuntimeGestureSettingsSource
 import com.kazumaproject.core.domain.flick.FlickGestureMath
 import com.kazumaproject.core.domain.flick.FlickThresholdShape
@@ -769,7 +768,7 @@ class FlickKeyboardView @JvmOverloads constructor(
                 baseColor = if (useCustomColors) customKeyColor else NormalKeyColors.BACKGROUND,
                 textColor = if (useCustomColors) customKeyTextColor else NormalKeyColors.TEXT,
                 highlightColor = KeyboardSkinRegistry.find(keyboardSkinId)?.palette?.pressed
-                    ?: if (useCustomColors) customSpecialKeyColor
+                    ?: if (useCustomColors) manipulateColor(customKeyColor, 1.2f)
                     else NormalKeyColors.PRESSED
             )
         }
@@ -781,15 +780,22 @@ class FlickKeyboardView @JvmOverloads constructor(
             useModifierSurfaceForSpecialSpaceKeys = keyboardSkinId == KeyboardSkinId.CUPERTINO_CLASSIC
         )
 
-    private fun defaultKeyBackgroundDrawable(keyData: KeyData): Drawable? {
-        // ダーク固定なので端末のライト/ダークで背景を切り替えない
-        // （_light 版は使わない。色も values/values-night で同値）。
-        val drawableResId = if (resolveKeyVisualPalette(keyData).usesSpecialSurface) {
-            com.kazumaproject.core.R.drawable.ten_keys_side_bg_material
-        } else {
-            com.kazumaproject.core.R.drawable.ten_keys_center_bg_material
-        }
-        return ContextCompat.getDrawable(context, drawableResId)
+    /**
+     * Key surface for the default theme and the custom-border theme.
+     * Built in code (16dp radius in every state) so no XML selector, theme
+     * tint, or saved theme value can flatten the corners or split the
+     * normal/special colors. The neumorph/skin path keeps its own drawable.
+     */
+    private fun keyBackgroundDrawable(keyData: KeyData): Drawable {
+        val palette = resolveKeyVisualPalette(keyData)
+        val withBorder = themeMode == "custom" && customBorderEnable
+        return createKeyBackgroundDrawable(
+            baseColor = palette.baseColor,
+            pressedColor = palette.highlightColor,
+            density = resources.displayMetrics.density,
+            strokeColor = if (withBorder) customBorderColor else null,
+            strokeWidthPx = if (withBorder) borderWidth else 0,
+        )
     }
 
     /** Nearest-key input is opt-in; omitting the mode restores legacy bounds-only behavior. */
@@ -1160,7 +1166,6 @@ class FlickKeyboardView @JvmOverloads constructor(
     private fun applyImageButtonTint(button: AppCompatImageButton, keyData: KeyData) {
         if (
             themeMode == "custom" &&
-            keyData.isSpecialKey &&
             KeyIconResolver.shouldTintIcon(keyData)
         ) {
             button.setColorFilter(resolveKeyVisualPalette(keyData).textColor)
@@ -1429,11 +1434,6 @@ class FlickKeyboardView @JvmOverloads constructor(
     private fun createKeyView(keyData: KeyData): View {
         // 隙間はレイアウトマージン（縦横同値）だけで作る。背景側で
         // 縦横違うインセットを足すと隙間が不揃いになるので足さない。
-        val leftInset = 0
-        val topInset = 0
-        val rightInset = 0
-        val bottomInset = 0
-
         val commonCornerRadius = dpToPx(KeyboardCornerRadius.KEY_DP).toFloat()
         val visualPalette = resolveKeyVisualPalette(keyData)
 
@@ -1441,6 +1441,10 @@ class FlickKeyboardView @JvmOverloads constructor(
             AppCompatImageButton(context).apply {
                 isFocusable = false
                 elevation = 0f
+                // Material button styles carry a background tint; it must not
+                // re-tint the key surface away from the resolved palette.
+                backgroundTintList = null
+                stateListAnimator = null
                 KeyIconResolver.setImage(this, keyData)
                 contentDescription = keyData.label
                 scaleType = android.widget.ImageView.ScaleType.MATRIX
@@ -1448,16 +1452,9 @@ class FlickKeyboardView @JvmOverloads constructor(
                 applyImageButtonSizing(this, keyData)
 
                 // custom（枠なし）は直後に neumorph へ差し替えるので、
-                // 捨てる既定背景をキーごとに inflate しない。
+                // 捨てる既定背景をキーごとに作らない。
                 if (themeMode != "custom" || customBorderEnable) {
-                    val originalBg = defaultKeyBackgroundDrawable(keyData)
-                    background = android.graphics.drawable.InsetDrawable(
-                        originalBg,
-                        leftInset,
-                        topInset,
-                        rightInset,
-                        bottomInset
-                    )
+                    background = keyBackgroundDrawable(keyData)
                 }
 
                 addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
@@ -1470,10 +1467,7 @@ class FlickKeyboardView @JvmOverloads constructor(
 
                 when (themeMode) {
                     "custom" -> {
-                        if (customBorderEnable) {
-                            setDrawableSolidColor(visualPalette.baseColor)
-                            setBorder(customBorderColor, borderWidth)
-                        } else {
+                        if (!customBorderEnable) {
                             val neumorphDrawable = getDynamicNeumorphDrawable(
                                 baseColor = visualPalette.baseColor,
                                 radius = commonCornerRadius,
@@ -1514,42 +1508,25 @@ class FlickKeyboardView @JvmOverloads constructor(
                 isFocusable = false
                 isAllCaps = false
                 elevation = 0f
+                backgroundTintList = null
+                stateListAnimator = null
 
                 applyButtonText(this, keyData)
                 if (themeMode != "custom" && keyboardSkinId == KeyboardSkinId.DEFAULT) {
-                    // Default theme: special keys are dark gray + white, normal
-                    // keys are neutral gray + normal_key_text (no dynamic tint).
-                    setTextColor(
-                        if (visualPalette.usesSpecialSurface) SpecialKeyColors.TEXT
-                        else NormalKeyColors.TEXT
-                    )
+                    // Default theme: normal and special keys share the same
+                    // dark gray surface and white label (no dynamic tint).
+                    setTextColor(NormalKeyColors.TEXT)
                 }
                 isPressed = keyData.isHiLighted
 
-                val originalBg: Drawable? =
-                    if (themeMode == "custom" && !customBorderEnable) {
-                        null
-                    } else {
-                        defaultKeyBackgroundDrawable(keyData)
-                    }
-
-                originalBg?.let {
-                    val insetBg = android.graphics.drawable.InsetDrawable(
-                        it,
-                        leftInset,
-                        topInset,
-                        rightInset,
-                        bottomInset
-                    )
-                    background = insetBg
+                if (themeMode != "custom" || customBorderEnable) {
+                    background = keyBackgroundDrawable(keyData)
                 }
 
                 when (themeMode) {
                     "custom" -> {
                         if (customBorderEnable) {
-                            setDrawableSolidColor(visualPalette.baseColor)
                             setTextColor(visualPalette.textColor)
-                            setBorder(customBorderColor, borderWidth)
                         } else {
                             val neumorphDrawable = getDynamicNeumorphDrawable(
                                 baseColor = visualPalette.baseColor,

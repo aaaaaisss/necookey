@@ -15,18 +15,18 @@
     <color name="suggestion_view_bg">#191919</color>
     <color name="main_text_color">#F2F2F2</color>
     <color name="sub_text_color">#A6A6A6</color>
-    <color name="keyboard_boarder_color">#3D3D3D</color>
+    <color name="keyboard_boarder_color">#454545</color>
     <color name="keyboard_icon_color">#B8B8B8</color>
     <color name="keyboard_prev_char_icon_color">#A5AFBF</color>
     <color name="keyboard_prev_char_icon_disabled_color">#A5AFBF</color>
     <color name="keyboard_enter_key_color">#FFFFFF</color>
 
-    <!-- キーボードはダーク固定。通常=濃いグレー、特殊=一段濃いグレー、どちらも白文字。values と同値 -->
+    <!-- キーボードはダーク固定。通常も特殊も同じ濃いグレー・白文字（色分けなし）。values と同値 -->
     <color name="normal_key_bg">#2E2E2E</color>
     <color name="normal_key_pressed">#454545</color>
     <color name="normal_key_text">#FFFFFF</color>
-    <color name="special_key_bg">#3D3D3D</color>
-    <color name="special_key_pressed">#545454</color>
+    <color name="special_key_bg">#2E2E2E</color>
+    <color name="special_key_pressed">#454545</color>
     <color name="special_key_text">#FFFFFF</color>
 
     <color name="qwerty_sub_text_color">#A6A6A6</color>
@@ -42,7 +42,7 @@
     <color name="triangle">#448AFF</color>
 
     <color name="popup_bg_active">#454545</color>
-    <color name="popup_bg_stroke">#545454</color>
+    <color name="popup_bg_stroke">#454545</color>
 
     <color name="red">#ba000d</color>
     <color name="red_dark">#80162C5D</color>
@@ -56,7 +56,7 @@
 
     <color name="qwety_bg_color">#191919</color>
     <color name="qwety_key_bg_color">#2E2E2E</color>
-    <color name="qwety_key_bg_color_2">#3D3D3D</color>
+    <color name="qwety_key_bg_color_2">#2E2E2E</color>
     <color name="keyShadowColor">#33000000</color>
     <color name="specialKeyShadowColor">#1A1D21</color>
     <color name="qwety_suggestion_bg_color">#454545</color>
@@ -64,11 +64,11 @@
     <color name="qwety_cap_on_bg_color">#454545</color>
 
     <color name="enter_key_bg">#C9E7FD</color>
-    <color name="enter_key_press">#545454</color>
-    <color name="mode_key_bg">#3D3D3D</color>
+    <color name="enter_key_press">#454545</color>
+    <color name="mode_key_bg">#2E2E2E</color>
 
     <color name="recycler_view_size_change_button_tint">#FFFFFF</color>
-    <color name="side_key_disable_color">#545454</color>
+    <color name="side_key_disable_color">#454545</color>
 
     <color name="selectedTabColor">#C9E7FD</color>
     <color name="tab_selected">#C9E7FD</color>

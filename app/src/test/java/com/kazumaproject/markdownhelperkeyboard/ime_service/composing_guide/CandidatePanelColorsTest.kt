@@ -4,6 +4,8 @@ import android.content.Context
 import android.view.ContextThemeWrapper
 import androidx.test.core.app.ApplicationProvider
 import com.kazumaproject.core.domain.skin.KeyboardSkinId
+import com.kazumaproject.core.ui.KeyboardColors
+import com.kazumaproject.core.ui.NormalKeyColors
 import com.kazumaproject.core.ui.skin.KeyboardSkinRegistry
 import org.junit.Assert.*
 import org.junit.Test
@@ -43,17 +45,21 @@ class CandidatePanelColorsTest {
         assertEquals(CupertinoClassicCandidateChrome.panelColor, colors.background)
     }
 
-    @Test @Config(sdk = [28]) fun oldDevicesUseExistingColorResources() {
+    @Test fun defaultColorsAreTheUnifiedDarkGrayScheme() {
         val actual = CandidatePanelColors.resolve(context)
-        assertEquals(context.getColor(com.kazumaproject.core.R.color.keyboard_bg), actual.background)
-        assertEquals(context.getColor(com.kazumaproject.core.R.color.main_text_color), actual.text)
-        assertEquals(context.getColor(com.kazumaproject.core.R.color.qwety_key_bg_color), actual.pressed)
+        assertEquals(KeyboardColors.BACKGROUND, actual.background)
+        assertEquals(NormalKeyColors.BACKGROUND, actual.candidate)
+        assertEquals(NormalKeyColors.TEXT, actual.text)
+        assertEquals(NormalKeyColors.PRESSED, actual.pressed)
+        assertEquals(NormalKeyColors.TEXT, actual.icon)
     }
 
-    @Test fun themedBackgroundComesFromKeyboardContext() {
-        val attr = android.util.TypedValue()
-        context.theme.resolveAttribute(com.google.android.material.R.attr.colorSurfaceContainer, attr, true)
-        val expected = if (attr.resourceId != 0) context.getColor(attr.resourceId) else attr.data
-        assertEquals(expected, CandidatePanelColors.resolve(context).background)
+    @Test fun selectionStaysVisibleAgainstTheCandidateSurface() {
+        // Normal and special keys share one color now, so the selected chip
+        // must use the pressed gray instead of the old special-key gray.
+        val actual = CandidatePanelColors.resolve(context)
+        assertEquals(NormalKeyColors.PRESSED, actual.selection)
+        assertEquals(NormalKeyColors.TEXT, actual.selectionText)
+        assertTrue(actual.selection != actual.candidate)
     }
 }

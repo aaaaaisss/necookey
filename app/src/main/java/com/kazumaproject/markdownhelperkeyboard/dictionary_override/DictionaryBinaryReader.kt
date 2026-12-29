@@ -12,6 +12,8 @@ import com.kazumaproject.markdownhelperkeyboard.converter.compact.CompactEnglish
 import com.kazumaproject.markdownhelperkeyboard.converter.compact.CompactSystemDictionary
 import com.kazumaproject.markdownhelperkeyboard.converter.compact.CompactSystemDictionaryReader
 import com.kazumaproject.markdownhelperkeyboard.converter.bitset.SuccinctBitVector
+import com.kazumaproject.markdownhelperkeyboard.converter.graph.S9DiffLexicon
+import java.util.BitSet
 import timber.log.Timber
 import java.io.BufferedInputStream
 import java.io.BufferedReader
@@ -61,6 +63,9 @@ class DictionaryBinaryReader @Inject constructor(
         resolver.resolveCategoryLoadState(category)
 
     fun loadLouds(key: DictionaryFileKey): LOUDS {
+        // 辞書共通化: system 辞書は APK に無く、古典の辞書辺は S9 辞書（S9DiffLexicon）から取る。
+        // ここでは空のトライを返し、既存の呼び出し形（GraphBuilder の引数など）を保つ。
+        if (DictionaryFileSpecs.get(key).category == DictionaryCategory.SYSTEM) return emptyLouds()
         compactBundledDictionary(key)?.tangoTrie?.let { return it }
         return loadWithBundledFallback(key) { input ->
             openZipAwareObjectInputStream(input, key.name).use {
@@ -70,6 +75,7 @@ class DictionaryBinaryReader @Inject constructor(
     }
 
     fun loadLoudsWithTermId(key: DictionaryFileKey): LOUDSWithTermId {
+        if (DictionaryFileSpecs.get(key).category == DictionaryCategory.SYSTEM) return emptyLoudsWithTermId()
         compactBundledDictionary(key)?.yomiTrie?.let { return it }
         return loadWithBundledFallback(key) { input ->
             openZipAwareObjectInputStream(input, key.name).use {
@@ -79,6 +85,9 @@ class DictionaryBinaryReader @Inject constructor(
     }
 
     fun loadTokenArray(key: DictionaryFileKey): TokenArray {
+        if (DictionaryFileSpecs.get(key).category == DictionaryCategory.SYSTEM) {
+            return TokenArray().also { readPosTableInto(it) }
+        }
         compactBundledDictionary(key)?.tokenArray?.let { return it }
         return TokenArray().also { tokenArray ->
             loadTokenArrayInto(key, tokenArray)
@@ -136,16 +145,21 @@ class DictionaryBinaryReader @Inject constructor(
         }
 
     fun loadConnectionMatrix(key: DictionaryFileKey = DictionaryFileKey.CONNECTION_ID): ConnectionMatrix.CostTable {
+        if (key == DictionaryFileKey.CONNECTION_ID && !resolver.shouldUseOverride(key)) {
+            // 辞書共通化: 接続行列は APK に同梱せず、読み込み済み S9 辞書（KKL2）内の行列を使う
+            // （旧 connectionId.dat と全セル一致）。未読み込みの間は一定コストの表で変換を続ける。
+            S9DiffLexicon.refresh(resolver.s9LexiconFile())
+            return S9DiffLexicon.connectionMatrixOrDummy()
+        }
         val revision = store.currentRevision
         connectionMatrixCache
             ?.takeIf { it.revision == revision && it.key == key }
             ?.let { return it.costTable }
-
         return synchronized(this) {
             connectionMatrixCache
                 ?.takeIf { it.revision == revision && it.key == key }
                 ?.costTable
-                ?: createConnectionMatrix(key)
+                ?: ConnectionMatrix.fromShortArray(loadConnectionIds(key))
                     .also { connectionMatrixCache = ConnectionMatrixCache(revision, key, it) }
         }
     }
@@ -215,14 +229,14 @@ class DictionaryBinaryReader @Inject constructor(
                     store.markInvalid(key, error.message ?: error::class.java.simpleName)
                 }
         }
-        // システム辞書と連接表は APK に圧縮形式（system.compact.kdict / connection.compact）でしか入っていない。
+        // system 辞書と接続行列は APK に入っていない（S9 辞書が主辞書、上の空トライ／S9 行列で受ける）。
         // 英語辞書も同梱は english.compact.kdict だけ（reading/word/token は dictionary-src のビルド入力）。
         check(
             DictionaryFileSpecs.get(key).category != DictionaryCategory.SYSTEM &&
                 DictionaryFileSpecs.get(key).category != DictionaryCategory.ENGLISH &&
                 key != DictionaryFileKey.CONNECTION_ID,
         ) {
-            "Bundled $key is only available from a compact asset"
+            "Bundled $key is not in the APK (system dictionary / connection matrix come from the S9 lexicon)"
         }
         return resolver.openBundledForKey(key).use(loader)
     }
@@ -253,22 +267,6 @@ class DictionaryBinaryReader @Inject constructor(
         val leftIds: ShortArray,
         val rightIds: ShortArray,
     )
-
-    private fun createConnectionMatrix(key: DictionaryFileKey): ConnectionMatrix.CostTable {
-        if (key == DictionaryFileKey.CONNECTION_ID && !resolver.shouldUseOverride(key)) {
-            // 同梱の連接表は圧縮形式（connection.compact）だけ。密な connectionId.dat はビルド入力。
-            return runCatching {
-                resolver.openBundledAsset(COMPACT_CONNECTION_MATRIX_ASSET).use { data ->
-                    resolver.openBundledAsset(COMPACT_CONNECTION_MATRIX_INDEX_ASSET).use { index ->
-                        ConnectionMatrix.fromCompactInputStreams(data, index)
-                    }
-                }
-            }.onFailure { error ->
-                Timber.e(error, "Compact connection matrix failed to load.")
-            }.getOrThrow()
-        }
-        return ConnectionMatrix.fromShortArray(loadConnectionIds(key))
-    }
 
     private fun compactBundledSystemDictionary(): CompactSystemDictionary? {
         compactSystemDictionaryCache?.let { return it }
@@ -308,7 +306,8 @@ class DictionaryBinaryReader @Inject constructor(
     private fun compactBundledDictionary(key: DictionaryFileKey): CompactDictionaryTriple? {
         val category = DictionaryFileSpecs.get(key).category
         val kind = when (category) {
-            DictionaryCategory.SYSTEM -> CompactDictionaryKind.SYSTEM
+            // system 辞書は compact 資産にも入っていない（S9 辞書が主辞書）。
+            DictionaryCategory.SYSTEM -> return null
             DictionaryCategory.SINGLE_KANJI -> CompactDictionaryKind.SINGLE_KANJI
             DictionaryCategory.EMOJI -> CompactDictionaryKind.EMOJI
             DictionaryCategory.EMOTICON -> CompactDictionaryKind.EMOTICON
@@ -326,10 +325,16 @@ class DictionaryBinaryReader @Inject constructor(
         val costTable: ConnectionMatrix.CostTable,
     )
 
+    /** 語を持たない LOUDS（根だけ）。共通接頭辞検索・予測は空を返す。 */
+    private fun emptyLouds(): LOUDS =
+        LOUDS(BitSet().apply { set(0) }, charArrayOf(' ', ' '), BitSet())
+
+    private fun emptyLoudsWithTermId(): LOUDSWithTermId =
+        LOUDSWithTermId(BitSet().apply { set(0) }, charArrayOf(' ', ' '), BitSet(), intArrayOf())
+
     companion object {
-        private const val COMPACT_CONNECTION_MATRIX_ASSET = "connection/connection.compact"
-        private const val COMPACT_CONNECTION_MATRIX_INDEX_ASSET =
-            "connection/connection.compact.index"
+        // 小さい補助辞書（単漢字・絵文字・顔文字・記号・読み修正）だけの compact 資産。
+        // system 辞書は含まれない（ファイル名は従来のまま）。
         private const val COMPACT_SYSTEM_DICTIONARY_ASSET = "system/system.compact.kdict"
         private const val COMPACT_ENGLISH_DICTIONARY_ASSET = "english/english.compact.kdict"
         private val ZIP_SIGNATURE = byteArrayOf(0x50, 0x4B, 0x03, 0x04)

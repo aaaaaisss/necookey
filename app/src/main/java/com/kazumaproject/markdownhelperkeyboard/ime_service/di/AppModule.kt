@@ -76,8 +76,6 @@ import com.kazumaproject.markdownhelperkeyboard.database.AppDatabase.Companion.M
 import com.kazumaproject.markdownhelperkeyboard.database.AppDatabase.Companion.MIGRATION_9_10
 import com.kazumaproject.markdownhelperkeyboard.delete_key_flick.database.DeleteKeyFlickDeleteTargetDao
 import com.kazumaproject.markdownhelperkeyboard.dictionary_override.DictionaryBinaryReader
-import com.kazumaproject.markdownhelperkeyboard.dictionary_override.DictionaryCategory
-import com.kazumaproject.markdownhelperkeyboard.dictionary_override.DictionaryCategoryLoadState
 import com.kazumaproject.markdownhelperkeyboard.dictionary_override.DictionaryFileKey
 import com.kazumaproject.markdownhelperkeyboard.converter.ConnectionMatrix
 import com.kazumaproject.markdownhelperkeyboard.ime_service.clipboard.ClipboardUtil
@@ -598,8 +596,11 @@ object AppModule {
         val findPath = FindPath(
             systemNgramDictionaryProvider = SystemNgramRuntime::current,
         )
+        // 辞書共通化: 主辞書は読み込み済み S9 辞書。品詞 ID 体系が同じなので Mozc 境界・属性表は
+        // S9 辞書があるときだけ有効にする（未読み込みの間は従来の経路で変換を続ける）。
+        com.kazumaproject.markdownhelperkeyboard.converter.graph.S9DiffLexicon.refresh(context)
         val bundledMozcDictionaryActive =
-            dictionaryBinaryReader.resolveCategoryLoadState(DictionaryCategory.SYSTEM) == DictionaryCategoryLoadState.Bundled
+            com.kazumaproject.markdownhelperkeyboard.converter.graph.S9DiffLexicon.isReady
         val mozcSegmenter = if (bundledMozcDictionaryActive) {
             runCatching {
                 context.assets.open("mozc/segmenter.dat").use { input ->

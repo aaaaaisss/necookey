@@ -1,3 +1,9 @@
+> **2026-12-29 辞書共通化**: 端末 system 辞書と接続行列は APK に同梱しなくなった。古典変換の主辞書は
+> 読み込み済み S9 辞書（KKL2、filesDir/s9/kkc_lex.bin）で、辞書辺も接続コストもそこから取る
+> （S9DiffLexicon）。`dictionary-src/system/` と `connectionId.dat.zip` はテスト・評価の入力として残るだけ。
+> 補助辞書（wiki・地名・人名）も APK から外した（ファイルはリポジトリに残置、build.gradle の
+> apkExcludedDictionaryAssets）。以下は共通化前の system 辞書再生成の記録として読むこと。
+
 # システム辞書 作り直し 引き継ぎ（2026-10-28、conv-dialect 190c387 時点）
 
 11 月の辞書再生成担当向け。対象は `app/dictionary-src/system/{tango,yomi,token}.dat.zip`（LOUDS 3 点セット。ビルド時に

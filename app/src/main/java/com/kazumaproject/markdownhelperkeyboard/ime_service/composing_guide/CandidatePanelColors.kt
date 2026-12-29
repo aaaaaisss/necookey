@@ -3,7 +3,6 @@ package com.kazumaproject.markdownhelperkeyboard.ime_service.composing_guide
 import android.content.Context
 import com.kazumaproject.core.ui.KeyboardColors
 import com.kazumaproject.core.ui.NormalKeyColors
-import com.kazumaproject.core.ui.SpecialKeyColors
 import com.kazumaproject.core.ui.skin.SkinPalette
 
 /** Resolved once from the keyboard's themed context, shared by every floating surface. */
@@ -37,14 +36,15 @@ internal data class CandidatePanelColors(
             if (skin != null) return CandidatePanelColors(skin.background, skin.key, skin.text, skin.pressed, skin.selection, skin.selectionText)
             if (custom != null) return custom
             // 既定はダーク固定の無彩色グレー。Material の動的カラー属性は
-            // 端末がライトだと明るい面色を返すので使わない。
+            // 端末がライトだと明るい面色を返すので使わない。通常キーと
+            // 特殊キーは同色なので、選択中チップは押下色で区別する。
             return CandidatePanelColors(
                 background = KeyboardColors.BACKGROUND,
                 candidate = NormalKeyColors.BACKGROUND,
                 text = NormalKeyColors.TEXT,
                 pressed = NormalKeyColors.PRESSED,
-                selection = SpecialKeyColors.BACKGROUND,
-                selectionText = SpecialKeyColors.TEXT,
+                selection = NormalKeyColors.PRESSED,
+                selectionText = NormalKeyColors.TEXT,
                 icon = NormalKeyColors.TEXT,
             )
         }

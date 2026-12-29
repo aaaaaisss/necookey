@@ -49,6 +49,30 @@ class PredictionRankerQualityTest {
     }
 
     @Test
+    fun kanaHistoryChainCollapsesToShortestChunk() {
+        // 履歴の長さ違いの連なりが下段を占拠せず、最短の塊1件だけ残る。
+        // 辞書の完結した語も残る（2字入力からの予測）。
+        val chain = listOf(
+            "これから", "これからしばらくは",
+            "これからしばらくは情報収集", "これからしばらくは情報収集して煮詰める",
+        )
+        val r = PredictionRanker.rank(
+            predictions = chain + "これから先",
+            textOf = { it },
+            nextWords = emptyList(),
+            toCandidate = { it.output },
+            now = now,
+            input = "これ",
+            sourceOf = {
+                if (it == "これから先") PredictionRanker.Source.ENGINE
+                else PredictionRanker.Source.HISTORY
+            },
+            readingLengthOf = { it.length },
+        )
+        assertEquals(listOf("これから", "これから先"), r.candidates)
+    }
+
+    @Test
     fun strongContextSuccessorAndPartnerNotationStillRankHigh() {
         // 左文脈で繰り返し使った句は、断片らしくても文脈の証拠で上に戻る。
         // その下に完結した語も残る（包含で落とさない）。
@@ -104,6 +128,22 @@ class PredictionRankerQualityTest {
             readingLengthOf = { 3 },
         )
         assertEquals("私の", r.candidates[0])
+
+        // 明示登録は包含連鎖の絞り込みでも落とさない。
+        val chain = PredictionRanker.rank(
+            predictions = listOf("私の名前は", "私の"),
+            textOf = { it },
+            nextWords = emptyList(),
+            toCandidate = { it.output },
+            now = now,
+            input = "わたし",
+            sourceOf = {
+                if (it == "私の") PredictionRanker.Source.USER_DICTIONARY
+                else PredictionRanker.Source.HISTORY
+            },
+            readingLengthOf = { 6 },
+        )
+        assertTrue("私の" in chain.candidates)
     }
 
     @Test

@@ -46,6 +46,58 @@ class PredictionQualityTest {
     }
 
     @Test
+    fun kanaMixedFragmentChainIsPenalized() {
+        // かな混じりの連なりも断片・連鎖員として数える（最短の塊だけが残る側）。
+        assertTrue(PredictionQuality.isChainMember("これから"))
+        assertTrue(PredictionQuality.isFragment("これからしばらくは"))
+        assertTrue(PredictionQuality.isFragment("これからしばらくは情報収集"))
+        assertTrue(PredictionQuality.isFragment("これからしばらくは情報収集して煮詰める"))
+        assertTrue(PredictionQuality.isChainMember("これからしばらく"))
+        // 短いほど罰が小さい（同じ証拠なら最短の完結形が先に来る）。
+        val chain = listOf(
+            "これから", "これからしばらくは",
+            "これからしばらくは情報収集", "これからしばらくは情報収集して煮詰める",
+        )
+        assertEquals(
+            "これから",
+            chain.minByOrNull { PredictionQuality.fragmentPenalty(it) },
+        )
+        // 挨拶・定型・短いかな語は罰しない。
+        for (word in listOf(
+            "こと", "あした", "こんにちは", "こんばんは", "さようなら",
+            "ありがとうございます", "お疲れ様です", "情報収集",
+        )) {
+            assertTrue(word, PredictionQuality.fragmentPenalty(word) < 0.5)
+        }
+    }
+
+    @Test
+    fun kanaFragmentChainCollapsesToOneInAnyOrder() {
+        val chain = listOf(
+            "これから", "これからしばらくは",
+            "これからしばらくは情報収集", "これからしばらくは情報収集して煮詰める",
+        )
+        // 最短が先なら最短だけ、文脈で長い形が先ならその1件だけ（連鎖は並ばない）。
+        assertEquals(listOf("これから"), PredictionQuality.collapseContained(chain) { it })
+        assertEquals(
+            listOf("これからしばらくは情報収集"),
+            PredictionQuality.collapseContained(
+                listOf(
+                    "これからしばらくは情報収集", "これからしばらくは情報収集して煮詰める",
+                    "これから", "これからしばらくは",
+                ),
+            ) { it },
+        )
+        // 完結した語と定型句は包含していても残る。
+        assertEquals(
+            listOf("情報収集", "ありがとう", "ありがとうございます"),
+            PredictionQuality.collapseContained(
+                listOf("情報収集", "ありがとう", "ありがとうございます"),
+            ) { it },
+        )
+    }
+
+    @Test
     fun trimTrailingParticleMakesCompleteWord() {
         assertEquals(
             "こうぞくご" to "後続語",
@@ -104,6 +156,54 @@ class PredictionQualityTest {
         assertEquals(3, h.forget("こうぞくごと", "後続語と"))
         assertEquals(1, h.predictionCount)
         assertEquals(listOf("後続語"), h.predictList("こうぞく", limit = 6, now = t0 + day).map { it.second })
+    }
+
+    @Test
+    fun learningKanaSentenceStoresOnlyShortestChunk() {
+        // 文を確定しても途中形の連なりは溜めず、最短の文節の塊だけ覚える。
+        val h = UserHistory()
+        val r = "これからしばらくはじょうほうしゅうしゅうしてにつめる"
+        val committed = segs(
+            "これから|しばらくは|じょうほうしゅうしゅうして|につめる",
+            "これから|しばらくは|情報収集して|煮詰める",
+        )
+        h.learn(r, committed, committed, t0)
+        assertEquals(
+            listOf("これから"),
+            h.predictList("これ", limit = 6, now = t0 + day).map { it.second },
+        )
+    }
+
+    @Test
+    fun existingKanaChainCollapsesAndForgetDeletesWholeChain() {
+        // 旧版が覚えたかな混じりの連なり（回数も多い）が残っていても表示は1件。
+        val rows = listOf(
+            "P\tこれから\tこれから\t$t0\t5\t0",
+            "P\tこれからしばらくは\tこれからしばらくは\t$t0\t5\t0",
+            "P\tこれからしばらくはじょうほうしゅうしゅう\tこれからしばらくは情報収集\t$t0\t5\t0",
+            "P\tこれからしばらくはじょうほうしゅうしゅうしてにつめる\tこれからしばらくは情報収集して煮詰める\t$t0\t5\t0",
+        )
+        val h = UserHistory()
+        h.loadFrom(rows.joinToString("\n"))
+        assertEquals(
+            listOf("これから"),
+            h.predictList("これ", limit = 6, now = t0 + day).map { it.second },
+        )
+        // 長い形を長押し削除しても短い連鎖員までまとめて消える。
+        assertEquals(
+            4,
+            h.forget(
+                "これからしばらくはじょうほうしゅうしゅう",
+                "これからしばらくは情報収集",
+            ),
+        )
+        assertEquals(0, h.predictionCount)
+
+        // 最短の塊を消しても連鎖全体が消える。
+        val h2 = UserHistory()
+        h2.loadFrom(rows.joinToString("\n"))
+        assertEquals(4, h2.forget("これから", "これから"))
+        assertEquals(0, h2.predictionCount)
     }
 
     @Test

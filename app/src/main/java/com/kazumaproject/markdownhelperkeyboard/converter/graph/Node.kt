@@ -67,7 +67,7 @@ object NodeProvenance {
     const val KANA_SPAN = 1 shl 21      // 未知語・かな区間（既定オフ）
     const val UNKNOWN = 1 shl 22
     const val KATAKANA_STEM_ADJ = 1 shl 23
-    const val S9_DIFF = 1 shl 24          // 読み込み済み S9 辞書の差分辺（既定オフ、S9DiffLexicon）
+    const val S9_DIFF = 1 shl 24          // 主辞書（読み込み済み S9 辞書）の辺（S9DiffLexicon）
 
     /** 合成・補完系（辞書そのものではない）かどうか。校正の対象切り分け用。 */
     const val SYNTHETIC_MASK = SUPPLEMENT or NUMBER or NUMBER_COUNTER or RENYOU_MOTION or

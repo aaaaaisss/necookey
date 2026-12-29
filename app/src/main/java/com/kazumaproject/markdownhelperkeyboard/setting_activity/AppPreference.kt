@@ -14,6 +14,7 @@ import com.kazumaproject.core.ui.KeyboardColors
 import com.kazumaproject.core.ui.KeyboardCornerRadius
 import com.kazumaproject.core.ui.NormalKeyColors
 import com.kazumaproject.core.ui.SpecialKeyColors
+import com.kazumaproject.core.ui.migrateLegacySpecialKeyColor
 import com.kazumaproject.core.data.clicked_symbol.SymbolMode
 import com.kazumaproject.core.domain.flick.FlickThresholdShape
 import com.kazumaproject.core.domain.flick.TfbiDiagonalRecognitionMode
@@ -47,6 +48,8 @@ object AppPreference {
 
     internal const val GOJUON_KEYBOARD_TYPE_MIGRATION_KEY =
         "gojuon_keyboard_type_migrated_v1"
+    internal const val UNIFIED_KEY_COLOR_MIGRATION_KEY =
+        "unified_key_color_migrated_v1"
 
 
     const val DEFAULT_CUSTOM_THEME_CANDIDATE_ITEM_BG_COLOR = 0x00000000
@@ -209,9 +212,9 @@ object AppPreference {
     private val KEY_POPUP_USE_CUSTOM_COLOR =
         Pair("key_popup_use_custom_color_preference", false)
     private val KEY_POPUP_BACKGROUND_COLOR =
-        Pair("key_popup_background_color_preference", Color.WHITE)
+        Pair("key_popup_background_color_preference", NormalKeyColors.BACKGROUND)
     private val KEY_POPUP_TEXT_COLOR =
-        Pair("key_popup_text_color_preference", Color.BLACK)
+        Pair("key_popup_text_color_preference", NormalKeyColors.TEXT)
 
     private val TENKEY_POPUP_SIZE_SCALE_PERCENT =
         Pair("tenkey_popup_size_scale_percent_preference", 100)
@@ -583,6 +586,7 @@ object AppPreference {
                 migrateCandidateHeightDefaultsIfNeeded()
                 migratePredictionLookaheadPreferenceIfNeeded()
                 migrateSymbolEmojiCandidatePreferenceIfNeeded()
+                migrateUnifiedKeyColorIfNeeded()
                 initialized = true
                 initialization.complete(Unit)
             } catch (failure: Throwable) {
@@ -614,6 +618,42 @@ object AppPreference {
                 .filterNotNull()
             if (preserveEmpty) parsed else parsed.ifEmpty { fallback }
         }.getOrElse { fallback }
+    }
+
+    /**
+     * Normal and special keys now share one default color. A saved custom
+     * color that still holds the old special-key default (#3D3D3D) was
+     * almost certainly never chosen deliberately, so move it to the
+     * unified default once; any other saved color is left alone, and a
+     * deliberate re-pick of the old gray after this migration sticks.
+     */
+    fun migrateUnifiedKeyColorIfNeeded() {
+        if (preferences.getBoolean(UNIFIED_KEY_COLOR_MIGRATION_KEY, false)) return
+        preferences.edit {
+            listOf(
+                CUSTOM_THEME_SPECIAL_KEY_COLOR.first,
+                CustomThemeColorPreferenceKeys.CANDIDATE_EMPTY_POPUP_BG_COLOR,
+            ).forEach { key ->
+                if (preferences.contains(key)) {
+                    val saved = readIntPreference(key, NormalKeyColors.BACKGROUND)
+                    val migrated = migrateLegacySpecialKeyColor(saved)
+                    if (migrated != saved) it.putInt(key, migrated)
+                }
+            }
+            // The legacy key-popup custom colors defaulted to white/black;
+            // move those exact saved defaults to the unified key surface.
+            if (preferences.contains(KEY_POPUP_BACKGROUND_COLOR.first) &&
+                readIntPreference(KEY_POPUP_BACKGROUND_COLOR.first, Color.WHITE) == Color.WHITE
+            ) {
+                it.putInt(KEY_POPUP_BACKGROUND_COLOR.first, NormalKeyColors.BACKGROUND)
+            }
+            if (preferences.contains(KEY_POPUP_TEXT_COLOR.first) &&
+                readIntPreference(KEY_POPUP_TEXT_COLOR.first, Color.BLACK) == Color.BLACK
+            ) {
+                it.putInt(KEY_POPUP_TEXT_COLOR.first, NormalKeyColors.TEXT)
+            }
+            it.putBoolean(UNIFIED_KEY_COLOR_MIGRATION_KEY, true)
+        }
     }
 
     fun migrateSymbolEmojiCandidatePreferenceIfNeeded() {
