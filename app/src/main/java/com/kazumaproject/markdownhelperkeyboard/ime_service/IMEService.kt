@@ -10871,7 +10871,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 }.toSet(),
                 route = "bunsetsu_commit",
             )
-            if (Phase1Diagnostics.enabled) scope.launch { writePhase1DiagnosticsFile() }
+            if (Phase1Diagnostics.enabled) ioScope.launch { writePhase1DiagnosticsFile() }
         } else {
             Phase1Diagnostics.discardPauseBoundary("partial_bunsetsu", seedBaseline = true)
         }
@@ -12384,7 +12384,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 } ?: true,
                 route = "candidate_tap",
             )
-            if (Phase1Diagnostics.enabled) scope.launch { writePhase1DiagnosticsFile() }
+            if (Phase1Diagnostics.enabled) ioScope.launch { writePhase1DiagnosticsFile() }
             clearChipBarState()
         } else if (insertString.isNotEmpty()) {
             // 部分確定・尾ありは残りの読みと位置がずれるので照合しない。
@@ -12499,7 +12499,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         } else {
             Phase1Diagnostics.discardPauseBoundary("partial_bunsetsu", seedBaseline = true)
         }
-        if (Phase1Diagnostics.enabled) scope.launch { writePhase1DiagnosticsFile() }
+        if (Phase1Diagnostics.enabled) ioScope.launch { writePhase1DiagnosticsFile() }
 
         if (nextInput.isEmpty()) {
             finalizeBunsetsuReconversion(
@@ -13086,7 +13086,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 pauseBoundaryBoundariesOf(henkanCandidate, henkanInput.length),
                 route = "henkan_new_input",
             )
-            if (Phase1Diagnostics.enabled) scope.launch { writePhase1DiagnosticsFile() }
+            if (Phase1Diagnostics.enabled) ioScope.launch { writePhase1DiagnosticsFile() }
             clearChipBarState()
         } else if (henkanInput.isNotEmpty()) {
             Phase1Diagnostics.discardPauseBoundary("partial_henkan", seedBaseline = true)
@@ -13990,7 +13990,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         } else if (insertString.isNotEmpty()) {
             Phase1Diagnostics.discardPauseBoundary("partial_henkan", seedBaseline = true)
         }
-        if (Phase1Diagnostics.enabled) scope.launch { writePhase1DiagnosticsFile() }
+        if (Phase1Diagnostics.enabled) ioScope.launch { writePhase1DiagnosticsFile() }
         withTopRowLearningInput(insertString) {
             processCandidate(
                 candidate = nextSuggestion,
@@ -15707,6 +15707,11 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             SumireLmGate.pauseShadowEnabled = true
             if (SumireLmGate.pausePoolSize <= SumireLmGate.poolSize) SumireLmGate.pausePoolSize = 200
             NotationLayer.shadowEnabled = true
+        } else {
+            // 2026-12-29: 一度オンにすると影計算（停止時 pool200 の再変換など）がオフにしても止まらなかった。
+            S9Discriminator.shadowEnabled = false
+            SumireLmGate.pauseShadowEnabled = false
+            NotationLayer.shadowEnabled = false
         }
         return phase1
     }
@@ -15788,7 +15793,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                     screenContextPackage(), System.currentTimeMillis(),
                 )?.let { Phase1Diagnostics.recordScreen(it) }
             }
-            writePhase1DiagnosticsFile()
+            // 診断ファイルの書き出しは止まるたびに走るので IO スレッドで（UI スレッドの書き込みが重さの元だった）。
+            if (Phase1Diagnostics.enabled) ioScope.launch { writePhase1DiagnosticsFile() }
             if (!s9On) return@launch
             // 区間記録はS9実行前に固定する。S9の間に別の変換（部分読み・予測）が
             // 挟まっても、判別器が見る記録が差し替わらないようにする。
@@ -15923,10 +15929,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 Phase1Diagnostics.beginTeacher(
                     input, shadowDecisions, marks.map { it.start to it.end }.toSet(),
                 )
-                if (Phase1Diagnostics.enabled) {
-                    Timber.d("phase1 diagnostics:\n%s", Phase1Diagnostics.summary())
-                    writePhase1DiagnosticsFile()
-                }
+                if (Phase1Diagnostics.enabled) ioScope.launch { writePhase1DiagnosticsFile() }
             }
             if (marks.isEmpty() && suggestions.isEmpty()) return@launch
             chipBarOpMutex.withLock {
@@ -16108,7 +16111,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         zeroQuerySuccessorCandidates = items +
             zeroQuerySuccessorCandidates.filter { it.type != CANDIDATE_TYPE_FULL_TEXT_CHECK }
         syncNecookeyPredictionRow(candidatesShown = false)
-        if (Phase1Diagnostics.enabled) writePhase1DiagnosticsFile()
+        if (Phase1Diagnostics.enabled) ioScope.launch { writePhase1DiagnosticsFile() }
     }
 
     /**
@@ -16232,7 +16235,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         refreshZeroQuerySuccessors()
         // 残りの区間も見直す（マージンは置換後の文で計算し直す）。
         scheduleFullTextCheck()
-        if (Phase1Diagnostics.enabled) writePhase1DiagnosticsFile()
+        if (Phase1Diagnostics.enabled) ioScope.launch { writePhase1DiagnosticsFile() }
     }
 
     /** 保護範囲（範囲→根拠）と確定表記（読み→表記）。診断で根拠別に数える。 */
@@ -16478,7 +16481,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 text != state.whole.primary?.output,
             route = "commit",
         )
-        if (Phase1Diagnostics.enabled) scope.launch { writePhase1DiagnosticsFile() }
+        if (Phase1Diagnostics.enabled) ioScope.launch { writePhase1DiagnosticsFile() }
         recordCorrection(state, text)
         recordChipBarLearning(state)
         if (stringInTail.get().isEmpty()) {
@@ -16658,7 +16661,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             }
         }
         if (!learned) return false
-        if (Phase1Diagnostics.enabled) scope.launch { writePhase1DiagnosticsFile() }
+        if (Phase1Diagnostics.enabled) ioScope.launch { writePhase1DiagnosticsFile() }
         clearComposingGate()
         clearChipBarState()
         clearBunsetsuConversionSession()
@@ -17129,7 +17132,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             // かな確定は境界を受け入れたことにならない。間隔は基準作りにだけ使う。
             Phase1Diagnostics.discardPauseBoundary("kana", seedBaseline = true)
             finishCorrectionDiagnostics(input, edited = true, route = "kana")
-            if (Phase1Diagnostics.enabled) scope.launch { writePhase1DiagnosticsFile() }
+            if (Phase1Diagnostics.enabled) ioScope.launch { writePhase1DiagnosticsFile() }
             _inputString.update { "" }
             stringInTail.set("")
             beginBatchEdit()
