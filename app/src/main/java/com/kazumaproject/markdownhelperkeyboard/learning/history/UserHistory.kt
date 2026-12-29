@@ -1,5 +1,9 @@
 package com.kazumaproject.markdownhelperkeyboard.learning.history
 
+import kotlin.math.exp
+import kotlin.math.ln
+import kotlin.math.pow
+
 /**
  * 確定履歴の後段（学習と履歴予測、2026-12-11、nk-dia/h1211/DESIGN.md）。純粋 Kotlin（Android・DB に依存しない）。
  *
@@ -489,6 +493,43 @@ class UserHistory(
         return best
     }
 
+    /**
+     * 履歴予測の複数件（読み to 表記、使いたい順）。[predict] と違い続きが複数あっても出し、
+     * 2字の前方一致から効く。並びは減衰つき頻度（半減期 [PREDICTION_HALF_LIFE_DAYS] 日）＋
+     * 直近使用の加点−出して使われなかった回数の罰で、同じ表記は最上位の1件だけ。
+     * 予測行の並べ替え（PredictionRanker）で後続語・相手表記と競わせるための供給側。
+     */
+    fun predictList(prefix: String, limit: Int = 6, now: Long): List<Pair<String, String>> {
+        if (prefix.length < PREDICTION_LIST_MIN_PREFIX || limit <= 0) return emptyList()
+        val scored = ArrayList<Triple<Pair<String, String>, Double, Long>>()
+        for ((r, surfaces) in predIndex.tailMap(prefix, true)) {
+            if (!r.startsWith(prefix)) break
+            if (r.length - prefix.length < PREDICTION_LIST_MIN_REST) continue
+            for (surface in surfaces.keys) {
+                val st = predictions[r to surface] ?: continue
+                if (st.unused >= PREDICTION_LIST_MAX_UNUSED && st.count < 3) continue
+                scored += Triple(r to surface, predictionScore(st, now), st.time)
+            }
+        }
+        return scored
+            .sortedWith(
+                compareByDescending<Triple<Pair<String, String>, Double, Long>> { it.second }
+                    .thenByDescending { it.third }
+                    .thenBy { it.first.first.length },
+            )
+            .distinctBy { it.first.second }
+            .take(limit)
+            .map { it.first }
+    }
+
+    /** 履歴予測の点数（大きいほど上）: ln(1+減衰後の回数)＋直近加点−未使用の罰。 */
+    internal fun predictionScore(st: PredStat, now: Long): Double {
+        val ageDays = ((now - st.time).coerceAtLeast(0L)) / 86_400_000.0
+        val strength = st.count.coerceAtLeast(1) * 0.5.pow(ageDays / PREDICTION_HALF_LIFE_DAYS)
+        val recency = 0.45 * exp(-ageDays / 2.0)
+        return ln(1.0 + strength) + recency - 0.55 * st.unused
+    }
+
     /** 出した予測が使われなかった（別の確定をした）。[PREDICTION_MAX_UNUSED] 回を超えたら出さない（次に同じものを確定すれば戻る）。 */
     fun predictionIgnored(reading: String, surface: String) {
         predictions[reading to surface]?.let { it.unused += 1 }
@@ -572,6 +613,11 @@ class UserHistory(
         const val PREDICTION_MIN_REST = 2
         const val PREDICTION_MIN_CHUNK = 2
         const val PREDICTION_MAX_UNUSED = 0
+        /** [predictList] 用: 2字から、補完で1字でも減れば出す。 */
+        const val PREDICTION_LIST_MIN_PREFIX = 2
+        const val PREDICTION_LIST_MIN_REST = 1
+        const val PREDICTION_LIST_MAX_UNUSED = 3
+        const val PREDICTION_HALF_LIFE_DAYS = 21.0
         const val BOS = "^"
         const val EOS = "$"
 

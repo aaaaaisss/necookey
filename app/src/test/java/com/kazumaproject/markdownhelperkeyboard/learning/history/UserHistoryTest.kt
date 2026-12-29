@@ -5,6 +5,7 @@ import com.kazumaproject.markdownhelperkeyboard.learning.history.UserHistory.Seg
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class UserHistoryTest {
@@ -154,6 +155,24 @@ class UserHistoryTest {
         // おつかれ → おつかれさま… と おつかれさん… の 2 通り → 出さない。2 字進めば 1 通り。
         assertNull(h.predict("おつかれ"))
         assertEquals("おつかれさまです" to "お疲れ様です", h.predict("おつかれさま"))
+    }
+
+    @Test
+    fun predictionListShowsSeveralByFrequencyAndRecency() {
+        val h = UserHistory()
+        // 続きが複数あっても、2字から複数件を頻度・新しさ順で出す。
+        repeat(3) {
+            h.learn("おつかれさまです", segs("おつかれさまです", "お疲れ様です"), segs("おつかれさまです", "お疲れ様です"), t0 + it * 1000)
+        }
+        h.learn("おつかれさんでした", segs("おつかれさん|でした", "お疲れさん|でした"), segs("おつかれさん|でした", "お疲れさん|でした"), t0)
+        val list = h.predictList("おつ", limit = 6, now = t0 + day)
+        assertEquals("お疲れ様です", list.first().second)
+        assertTrue(list.any { it.second == "お疲れさんでした" })
+        // 出して使われなかった分は下がる。
+        h.predictionIgnored("おつかれさまです", "お疲れ様です")
+        h.predictionIgnored("おつかれさまです", "お疲れ様です")
+        val after = h.predictList("おつ", limit = 6, now = t0 + day)
+        assertTrue(after.indexOfFirst { it.second == "お疲れ様です" } > 0 || after.first().second != "お疲れ様です")
     }
 
     @Test

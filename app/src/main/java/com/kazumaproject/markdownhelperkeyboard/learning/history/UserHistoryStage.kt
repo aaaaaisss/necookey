@@ -134,6 +134,25 @@ object UserHistoryStage {
         )
     }
 
+    /**
+     * 履歴予測の複数件（使いたい順、2026-12-29）。続きが複数あっても出し、2字から効く。
+     * 先頭だけ「使われなかった」追跡の対象にする（全部を罰すると並びの探索ができない）。
+     */
+    fun predictionCandidates(prefix: String, limit: Int = 6): List<Candidate> {
+        if (!enabled) return emptyList()
+        val list = synchronized(shared) { shared.predictList(prefix, limit, clock()) }
+        lastPrediction = list.firstOrNull()
+        return list.map { (reading, surface) ->
+            Candidate(
+                string = surface,
+                type = CANDIDATE_TYPE_LEARNED_DICTIONARY,
+                length = reading.length.toUByte(),
+                score = 0,
+                yomi = reading,
+            )
+        }
+    }
+
     const val CLEAR_MARKER = "user_history.clear"
 
     /** 設定画面の「学習をすべて削除」: ファイルを消し、IME に消すよう印を置く（IME は別プロセスのことがあるため）。 */

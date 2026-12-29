@@ -7,8 +7,11 @@ import org.junit.Test
 
 class ZeroQuerySuccessorPolicyTest {
 
-    private fun learned(reading: String, output: String) =
-        NextWordEntity(context = "ありがとう", reading = reading, output = output)
+    private fun learned(reading: String, output: String, count: Int = 1, lastUsedAt: Long = System.currentTimeMillis()) =
+        NextWordEntity(
+            context = "ありがとう", reading = reading, output = output,
+            usageCount = count, lastUsedAt = lastUsedAt,
+        )
 
     @Test
     fun learnedSuccessorsComeFirstThenParticles() {
@@ -42,6 +45,23 @@ class ZeroQuerySuccessorPolicyTest {
     fun afterParticleOnlySentenceFinalFallback() {
         val plan = ZeroQuerySuccessorPolicy.plan("学校は", emptyList())
         assertEquals(listOf("ね", "よ", "か", "、", "。"), plan.take(5).map { it.surface })
+    }
+
+    @Test
+    fun frequentRecentAndPartnerNotationRankFirst() {
+        val now = System.currentTimeMillis()
+        val bank = ExpressionBank.fromTexts(listOf("ね"), ExpressionSource.PARTNER, now = now)
+        val plan = ZeroQuerySuccessorPolicy.plan(
+            leftContext = "ありがとう",
+            learned = listOf(
+                learned("ございます", "ございます", count = 1, lastUsedAt = now - 6L * 86_400_000L),
+                learned("ね", "ね", count = 1, lastUsedAt = now),
+            ),
+            expressionBank = bank,
+            now = now,
+        )
+        // 相手が「ね」と書いていて直近でも使った方が、古い1回だけの定型より上。
+        assertEquals("ね", plan[0].surface)
     }
 
     @Test

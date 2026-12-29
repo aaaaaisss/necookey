@@ -1,6 +1,7 @@
 package com.kazumaproject.markdownhelperkeyboard.converter.candidatebar
 
 import com.kazumaproject.markdownhelperkeyboard.learning.nextword.NextWordEntity
+import com.kazumaproject.markdownhelperkeyboard.learning.nextword.NextWordPolicy
 
 /**
  * 未入力時（ゼロクエリ）の後続候補（2026-12-29）。
@@ -9,9 +10,17 @@ import com.kazumaproject.markdownhelperkeyboard.learning.nextword.NextWordEntity
  * 上段は従来どおり戻す／クリップボード等の空状態のままにするため、ここは
  * 下段の中身だけを決める純ロジック。学習がまだ無い文脈でも後続候補の行が
  * 空にならないよう、助詞・句読点の定番を後ろに足す（学習済みが常に先）。
+ *
+ * 学習済みの並びは入力順を信じず、ここで点数付けし直す:
+ * [NextWordPolicy.rankScore]（減衰つき頻度＋直近＋文脈の長さ）に、画面の相手表記と
+ * 一致するものへの加点（相手の書き方に寄せる）を足す。呼び出し側は上限より多めに
+ * 引いて渡すと、相手表記で繰り上がる分まで拾える。
  */
 object ZeroQuerySuccessorPolicy {
     const val DEFAULT_LIMIT = 12
+
+    /** 相手表記一致の最大加点（[NextWordPolicy.rankScore] と同じ尺度）。 */
+    const val EXPRESSION_WEIGHT = 1.8
 
     data class Suggestion(
         val surface: String,
@@ -29,24 +38,37 @@ object ZeroQuerySuccessorPolicy {
     private val clauseEnd = setOf('、', '・', '：', ':', '；', ';')
 
     /**
-     * [leftContext] はカーソル直前までの同一行の文字列、[learned] は
-     * [com.kazumaproject.markdownhelperkeyboard.learning.nextword.NextWordPolicy.rank]
-     * 済みの後続語。文頭・空白直後・文末直後は後続を出さない
-     * （次の文の始まりは後続語の仕事ではない）。
+     * [leftContext] はカーソル直前までの同一行の文字列、[learned] は左文脈で引いた
+     * 後続語（上限より多めでよい。ここで点数付けして絞る）。
+     * 文頭・空白直後・文末直後は後続を出さない（次の文の始まりは後続語の仕事ではない）。
      */
     fun plan(
         leftContext: String,
         learned: List<NextWordEntity>,
         limit: Int = DEFAULT_LIMIT,
+        expressionBank: ExpressionBank? = null,
+        now: Long = System.currentTimeMillis(),
     ): List<Suggestion> {
         if (limit <= 0) return emptyList()
         val left = leftContext.substringAfterLast('\n')
         val last = left.lastOrNull() ?: return emptyList()
         if (last.isWhitespace() || last in sentenceEnd) return emptyList()
 
+        val ranked = learned
+            .filterNot { NextWordPolicy.isExpired(it, now) }
+            .map { entry ->
+                val expr = expressionBank?.feature(entry.output, now) ?: 0.0
+                entry to (NextWordPolicy.rankScore(entry, now) + EXPRESSION_WEIGHT * expr)
+            }
+            .sortedWith(
+                compareByDescending<Pair<NextWordEntity, Double>> { it.second }
+                    .thenByDescending { it.first.lastUsedAt },
+            )
+            .map { it.first }
+
         val seen = HashSet<String>()
         val result = ArrayList<Suggestion>()
-        for (entry in learned) {
+        for (entry in ranked) {
             val surface = entry.output
             if (surface.isBlank() || entry.reading.isBlank()) continue
             // 直前の文字列そのものの繰り返し（同じ語の二重表示）は出さない。

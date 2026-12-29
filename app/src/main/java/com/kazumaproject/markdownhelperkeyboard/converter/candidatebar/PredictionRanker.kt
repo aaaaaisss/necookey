@@ -2,22 +2,52 @@ package com.kazumaproject.markdownhelperkeyboard.converter.candidatebar
 
 import com.kazumaproject.markdownhelperkeyboard.learning.nextword.NextWordEntity
 import com.kazumaproject.markdownhelperkeyboard.learning.nextword.NextWordPolicy
+import kotlin.math.exp
+import kotlin.math.ln
 
 /**
- * 予測候補の順位付けの土台（2026-12-28）。
+ * 予測候補の順位付け（2026-12-29 改訂）。
  *
- * 従来は辞書前方一致の予測（コスト順・上限4件）に後続語を後付けで混ぜるだけで、
- * 同じ表記の重複（システム辞書・ユーザー辞書・読み訂正など複数源）が残り、
- * 画面に出ている表現や左文脈との一致は順位に効いていなかった。
- * ここでは一つのキー（位置スロット）で全部を比べる:
- *  - 元の順位を基準に、後続語は [NextWordPolicy] と同じ加点で上げる
- *  - 画面表現バンクに一致する候補は最大 [EXPRESSION_BONUS_SLOTS] だけ上げる
- *    （文脈加点の二重計上を避けるため小さく、相手由来は表現バンク側で重み済み）
- *  - 同じ表記は最上位の1件だけ残す（煩雑さ対策）
- * 予測に無い後続語の差し込みもここで行う。純ロジックで単体テスト可能。
+ * 昔の並びは辞書の前方一致（一致率・コスト順）が土台で、学習・文脈・相手表記は
+ * 数スロット分の加点しかなかった。そのため「本当に使いたい語」が辞書順の後ろに
+ * 埋もれた。ここでは主信号を入れ替える:
+ *
+ *  1. 左文脈の後続語（[NextWordPolicy.rankScore]: 減衰つき頻度＋直近＋文脈の長さ）
+ *  2. 自分の履歴・学習辞書・ユーザー辞書（出典加点。同じ出典の中では元の順で減衰）
+ *  3. 画面の相手（・入力欄）表記への一致（[ExpressionBank]、相手の書き方に寄せる）
+ *  4. 辞書の前方一致順は弱い事前分布として対数で圧縮して残すだけ
+ *     （10位と1位の差は小さく、上の信号があれば容易に覆る）
+ *
+ * 補完で減る打鍵数（読みの残り）は小さい加点。読みが入力とちょうど同じ候補は
+ * 予測としては打鍵を減らさないので僅かに下げる（変換行との重複対策）。
+ * 同じ表記が複数源にあるときは一番強い証拠の1件だけ残す。純ロジック。
  */
 object PredictionRanker {
-    const val EXPRESSION_BONUS_SLOTS = 1.5
+    /** 候補の出典。加点の大きさは [sourceBonus]。 */
+    enum class Source { HISTORY, USER_DICTIONARY, ENGINE, OTHER }
+
+    // 出典加点（辞書順の圧縮幅 ~1.0 に対して十分大きく、後続語の強い証拠には負ける）。
+    const val HISTORY_BONUS = 2.3
+    const val USER_DICTIONARY_BONUS = 2.0
+    /** 同じ出典の2件目以降はこの割合で減衰（履歴の弱い候補が上位を占拠しない）。 */
+    const val SOURCE_DECAY = 0.62
+
+    /** 後続語: 固定分＋[NextWordPolicy.rankScore] への係数。 */
+    const val NEXT_WORD_BASE = 1.1
+    const val NEXT_WORD_WEIGHT = 1.35
+
+    /** 相手表記一致の最大加点（feature 0..1）。 */
+    const val EXPRESSION_WEIGHT = 2.4
+
+    /** 辞書順の圧縮係数: -INDEX_WEIGHT * ln(1 + 出典内順位)。 */
+    const val INDEX_WEIGHT = 0.35
+
+    /** 補完で減る読み1字あたりの加点（上限つき）。 */
+    const val COMPLETION_PER_CHAR = 0.05
+    const val COMPLETION_MAX_CHARS = 8
+
+    /** 読みが入力ちょうどの候補への罰（予測では打鍵が減らない）。 */
+    const val EXACT_READING_PENALTY = 0.2
 
     data class Result<T>(val candidates: List<T>, val backedBy: Map<String, NextWordEntity>)
 
@@ -28,23 +58,68 @@ object PredictionRanker {
         toCandidate: (NextWordEntity) -> T,
         expressionBank: ExpressionBank? = null,
         now: Long = System.currentTimeMillis(),
+        input: String = "",
+        sourceOf: (T) -> Source = { Source.ENGINE },
+        readingLengthOf: (T) -> Int = { input.length },
     ): Result<T> {
-        val merged = NextWordPolicy.mergeIntoPredictions(
-            predictions = predictions,
-            textOf = textOf,
-            nextWords = nextWords,
-            toCandidate = toCandidate,
-            now = now,
-        )
-        // 重複表記は最上位だけ残す。画面表現の一致は小さい加点で前に寄せる。
-        val seen = HashSet<String>()
-        val keyed = ArrayList<Pair<T, Double>>()
-        merged.candidates.forEachIndexed { index, candidate ->
+        val rankedNext = NextWordPolicy.rank(nextWords, now, Int.MAX_VALUE)
+        val nextByText = LinkedHashMap<String, NextWordEntity>()
+        rankedNext.forEach { nextByText.putIfAbsent(it.output, it) }
+
+        // 表記 -> (候補, 点数, 元の順)。同じ表記は点数の高い方を残す。
+        val best = LinkedHashMap<String, Triple<T, Double, Int>>()
+        fun offer(candidate: T, score: Double, order: Int) {
             val text = textOf(candidate)
-            if (!seen.add(text)) return@forEachIndexed
-            val expr = expressionBank?.feature(text, now) ?: 0.0
-            keyed += candidate to (index - EXPRESSION_BONUS_SLOTS * expr)
+            if (text.isEmpty()) return
+            val old = best[text]
+            if (old == null || score > old.second) best[text] = Triple(candidate, score, order)
         }
-        return Result(keyed.sortedBy { it.second }.map { it.first }, merged.backedBy)
+
+        val sourceSeen = HashMap<Source, Int>()
+        predictions.forEachIndexed { index, candidate ->
+            val text = textOf(candidate)
+            val source = sourceOf(candidate)
+            val withinSource = sourceSeen.getOrPut(source) { 0 }
+            sourceSeen[source] = withinSource + 1
+            var score = -INDEX_WEIGHT * ln(1.0 + withinSource)
+            score += sourceBonus(source) * exp(withinSource * ln(SOURCE_DECAY))
+            nextByText[text]?.let { score += nextWordBonus(it, now) }
+            expressionBank?.let { score += EXPRESSION_WEIGHT * it.feature(text, now) }
+            score += completionBonus(input.length, readingLengthOf(candidate))
+            offer(candidate, score, index)
+        }
+        // 予測に無い後続語も差し込む（左文脈で使った語は辞書に無くても使いたい語）。
+        nextByText.values.forEachIndexed { i, entry ->
+            if (entry.output in best) return@forEachIndexed
+            var score = NEXT_WORD_BASE + NEXT_WORD_WEIGHT * NextWordPolicy.rankScore(entry, now)
+            expressionBank?.let { score += EXPRESSION_WEIGHT * it.feature(entry.output, now) }
+            score += completionBonus(input.length, entry.reading.length)
+            offer(toCandidate(entry), score, predictions.size + i)
+        }
+
+        val candidates = best.values
+            .sortedWith(compareByDescending<Triple<T, Double, Int>> { it.second }.thenBy { it.third })
+            .map { it.first }
+        return Result(candidates, nextByText)
+    }
+
+    private fun sourceBonus(source: Source): Double = when (source) {
+        Source.HISTORY -> HISTORY_BONUS
+        Source.USER_DICTIONARY -> USER_DICTIONARY_BONUS
+        Source.ENGINE -> 0.0
+        Source.OTHER -> -0.3
+    }
+
+    private fun nextWordBonus(entry: NextWordEntity, now: Long): Double =
+        NEXT_WORD_BASE + NEXT_WORD_WEIGHT * NextWordPolicy.rankScore(entry, now)
+
+    private fun completionBonus(inputLength: Int, readingLength: Int): Double {
+        if (inputLength <= 0) return 0.0
+        val rest = readingLength - inputLength
+        return if (rest <= 0) {
+            -EXACT_READING_PENALTY
+        } else {
+            COMPLETION_PER_CHAR * minOf(rest, COMPLETION_MAX_CHARS)
+        }
     }
 }

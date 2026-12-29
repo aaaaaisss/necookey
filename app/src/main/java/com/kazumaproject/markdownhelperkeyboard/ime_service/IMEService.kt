@@ -1487,7 +1487,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         private const val SUMIRE_LM_RETRY_MS = 30_000L
         /** 案2 ラティス辺コスト表（LatticeLmCost、SLC2）のアセット。ビルド時に lm-data から取得（無ければ従来どおり）。 */
         private const val LATTICE_LM_ASSET = "lattice_lm/lc_np1m.slc"
-        private const val NEXT_WORD_CANDIDATE_LIMIT = 6
+        private const val NEXT_WORD_CANDIDATE_LIMIT = 10
 
         /** 予測の上から何個を「上位に出した」とみなすか（使われなければ弱める）。 */
         private const val LEARNING_FEEDBACK_PREDICTION_SLOTS = 2
@@ -14429,8 +14429,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
 
 
         if (!shouldApplyCandidateResult(insertString, token)) return
-        // 後続語は先頭に積まず、予測の並べ替えに「左文脈で前に使った」加点として混ぜる。
-        // 予測の順位付け土台（PredictionRanker）: 後続語＋画面表現＋重複除去を一つのキーで。
+        // 予測の並びは辞書の前方一致順ではなく、後続語（左文脈）・履歴・ユーザー辞書・
+        // 相手表記を主信号にする（PredictionRanker）。辞書順は弱い事前分布としてだけ残す。
         val merged = PredictionRanker.rank(
             predictions = predictions,
             textOf = { it.string },
@@ -14442,6 +14442,15 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 null
             },
             now = System.currentTimeMillis(),
+            input = insertString,
+            sourceOf = { candidate ->
+                when (candidate.type) {
+                    CANDIDATE_TYPE_LEARNED_DICTIONARY -> PredictionRanker.Source.HISTORY
+                    CANDIDATE_TYPE_USER_DICTIONARY -> PredictionRanker.Source.USER_DICTIONARY
+                    else -> PredictionRanker.Source.ENGINE
+                }
+            },
+            readingLengthOf = { it.length.toInt() },
         )
         necookeyShownNextWords = merged.backedBy
         val barPredictions = merged.candidates
@@ -14669,14 +14678,22 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             val learned = if (leftContext.isBlank()) {
                 emptyList()
             } else {
-                lookupNextWords(leftContext, "", ZeroQuerySuccessorPolicy.DEFAULT_LIMIT)
+                lookupNextWords(leftContext, "", ZeroQuerySuccessorPolicy.DEFAULT_LIMIT * 2)
             }
             if (zeroQuerySuccessorRequestId.get() != requestId ||
                 inputString.value.isNotEmpty() || stringInTail.get().isNotEmpty()
             ) {
                 return@launch
             }
-            val candidates = ZeroQuerySuccessorPolicy.plan(leftContext, learned).map { suggestion ->
+            val candidates = ZeroQuerySuccessorPolicy.plan(
+                leftContext = leftContext,
+                learned = learned,
+                expressionBank = if (screenContextAllowed()) {
+                    ScreenContextStore.expressionBank(screenContextPackage(), System.currentTimeMillis())
+                } else {
+                    null
+                },
+            ).map { suggestion ->
                 Candidate(
                     string = suggestion.surface,
                     type = CANDIDATE_TYPE_NEXT_WORD,
@@ -17001,10 +17018,10 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         }
         val coreResult = coreResultDeferred.await()
         val resultFromUserDictionary = userDictionaryDeferred.await()
-        // 確定履歴の予測（つなぎ目 5）: 層が有効なら学習辞書の予測の代わりに、絞った履歴予測を 1 個だけ先頭へ。
+        // 確定履歴の予測（つなぎ目 5）: 層が有効なら学習辞書の予測の代わりに、履歴予測を複数件（頻度・新しさ順）出す。
         val resultFromLearnDictionary = learnDictionaryDeferred.await().let { legacy ->
             if (UserHistoryStage.enabled) {
-                if (isLearnDictionaryMode == true) listOfNotNull(UserHistoryStage.predictionCandidate(insertString)) else emptyList()
+                if (isLearnDictionaryMode == true) UserHistoryStage.predictionCandidates(insertString) else emptyList()
             } else {
                 legacy
             }

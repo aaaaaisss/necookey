@@ -1,5 +1,6 @@
 package com.kazumaproject.markdownhelperkeyboard.converter.candidatebar
 
+import com.kazumaproject.markdownhelperkeyboard.learning.nextword.NextWordEntity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -351,5 +352,55 @@ class PredictionRankerTest {
             now = 0L,
         )
         assertEquals(listOf("アーキテクチャ", "アーキテクチャー"), r.candidates)
+    }
+
+    @Test
+    fun contextHistoryAndPartnerBeatDictionaryOrder() {
+        // 辞書の前方一致では「ありがたい」が先でも、左文脈で使った後続語・自分の履歴・
+        // 相手の表記が上に来る（一致率順に埋もれない）。
+        val now = 1_700_000_000_000L
+        val bank = ExpressionBank.fromTexts(listOf("ありがとね"), ExpressionSource.PARTNER, now = now)
+        val r = PredictionRanker.rank(
+            predictions = listOf("ありがたい", "ありがとうございます", "ありがとね", "ありがとう"),
+            textOf = { it },
+            nextWords = listOf(
+                NextWordEntity(
+                    context = "本当に", reading = "ありがとうございます",
+                    output = "ありがとうございます", usageCount = 3, lastUsedAt = now,
+                ),
+            ),
+            toCandidate = { it.output },
+            expressionBank = bank,
+            now = now,
+            input = "ありがと",
+            sourceOf = {
+                if (it == "ありがとう") PredictionRanker.Source.HISTORY
+                else PredictionRanker.Source.ENGINE
+            },
+            readingLengthOf = { mapOf("ありがたい" to 5, "ありがとうございます" to 10, "ありがとね" to 5, "ありがとう" to 5)[it] ?: 4 },
+        )
+        assertEquals("ありがとうございます", r.candidates[0])
+        assertTrue(r.candidates.indexOf("ありがとう") < r.candidates.indexOf("ありがたい"))
+        assertTrue(r.candidates.indexOf("ありがとね") < r.candidates.indexOf("ありがたい"))
+    }
+
+    @Test
+    fun absentNextWordIsInsertedNearTop() {
+        val now = 1_700_000_000_000L
+        val r = PredictionRanker.rank(
+            predictions = listOf("学校", "学校へ", "学校の"),
+            textOf = { it },
+            nextWords = listOf(
+                NextWordEntity(
+                    context = "明日", reading = "がっこういった", output = "学校いった",
+                    usageCount = 2, lastUsedAt = now,
+                ),
+            ),
+            toCandidate = { it.output },
+            now = now,
+            input = "がっこう",
+            readingLengthOf = { 4 },
+        )
+        assertEquals("学校いった", r.candidates[0])
     }
 }
