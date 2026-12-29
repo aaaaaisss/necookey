@@ -15871,7 +15871,12 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                         val prob = decisions.firstOrNull { it.start == mark.start && it.end == mark.end }?.prob
                         if (!S9ContextFeeding.shouldAutoAdopt(feeding.strength, top.margin, prob)) continue
                         val accepted = runCatching { model0.aiAccept(next, index) }.getOrNull() ?: continue
-                        next = accepted.copy(selected = cur.selected, expanded = cur.expanded)
+                        // 自動採用は機械の選択なので「ユーザーが直したチップ」（PICKED）にしない。
+                        // PICKED のままだと打ち足しで引き継がれ、途中の読みの表記が残り続ける（2026-12-29 実機）。
+                        val restored = accepted.chips.mapIndexed { i, c ->
+                            if (i == index) c.copy(origin = chip.origin) else c
+                        }
+                        next = accepted.copy(chips = restored, selected = cur.selected, expanded = cur.expanded)
                         adopted++
                     }
                 }

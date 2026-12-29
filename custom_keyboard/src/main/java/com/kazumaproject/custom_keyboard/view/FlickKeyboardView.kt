@@ -436,6 +436,15 @@ class FlickKeyboardView @JvmOverloads constructor(
                 insetPx = dpToPx(2).toFloat(),
                 cornerRadiusPx = dpToPx(5).toFloat(),
                 minEdgePx = dpToPx(6).toFloat(),
+                // キーボード外枠の角に接するキーの角は外枠と同心（通常キーと同じ 16dp）。
+                outerCorners = listOf(
+                    AdaptiveKeyShape.Pt(paddingLeft.toDouble(), paddingTop.toDouble()),
+                    AdaptiveKeyShape.Pt((width - paddingRight).toDouble(), paddingTop.toDouble()),
+                    AdaptiveKeyShape.Pt(paddingLeft.toDouble(), (height - paddingBottom).toDouble()),
+                    AdaptiveKeyShape.Pt((width - paddingRight).toDouble(), (height - paddingBottom).toDouble()),
+                ),
+                outerRadiusPx = dpToPx(KeyboardCornerRadius.KEY_DP).toFloat(),
+                outerReachPx = dpToPx(8).toFloat(),
                 reuse = morphPath,
             )
         for ((info, polygon) in morphCache) {

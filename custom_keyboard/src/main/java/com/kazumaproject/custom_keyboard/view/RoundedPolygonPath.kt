@@ -53,8 +53,9 @@ private const val QUAD_CORNER_COMPENSATION: Double = 1.17
 
 /**
  * 本体キー用（2026-12-29 ユーザー要望「石垣みたいに」）: セルの多角形の形は保ち、隙間は等間隔、
- * 角はどれも少しだけ丸める。短い辺（[minEdgePx] 未満）とほぼ直線の頂点を先に間引くので、
- * 細かい頂点のせいで一部の角だけ尖る・一部だけ大きく丸まる、ということが起きない。
+ * 角はどれも少しだけ丸める。短い辺とほぼ直線の頂点は先に間引く（頂点を落とすだけなので
+ * 凸多角形は内側に縮むだけで、隣との隙間が狭くなることはない）。
+ * キーボード外枠の角（[outerCorners]）に接する角だけは外枠と同心の大きい半径 [outerRadiusPx] にする。
  * ポップアップは [roundedCellPath] のまま（見た目を変えない）。
  */
 internal fun stoneCellPath(
@@ -62,65 +63,77 @@ internal fun stoneCellPath(
     insetPx: Float,
     cornerRadiusPx: Float,
     minEdgePx: Float,
+    outerCorners: List<AdaptiveKeyShape.Pt> = emptyList(),
+    outerRadiusPx: Float = cornerRadiusPx,
+    outerReachPx: Float = 0f,
     reuse: Path = Path(),
 ): Path {
-    val inset = simplifyPolygon(
+    val pts = simplifyPolygon(
         AdaptiveKeyShape.insetConvexPolygon(polygon, insetPx.toDouble()),
         minEdgePx.toDouble(),
     )
     reuse.reset()
-    if (inset.size < 3) return reuse
-    val corners = AdaptiveKeyShape.roundedPolygonCorners(
-        inset, cornerRadiusPx.toDouble() * QUAD_CORNER_COMPENSATION,
-    )
-    reuse.moveTo(corners[0].start.x.toFloat(), corners[0].start.y.toFloat())
-    for (i in corners.indices) {
-        val c = corners[i]
-        reuse.quadTo(c.control.x.toFloat(), c.control.y.toFloat(), c.end.x.toFloat(), c.end.y.toFloat())
-        val next = corners[(i + 1) % corners.size]
-        reuse.lineTo(next.start.x.toFloat(), next.start.y.toFloat())
+    if (pts.size < 3) return reuse
+    val n = pts.size
+    val starts = ArrayList<AdaptiveKeyShape.Pt>(n)
+    val ends = ArrayList<AdaptiveKeyShape.Pt>(n)
+    for (i in 0 until n) {
+        val v = pts[i]
+        val prev = pts[(i + n - 1) % n]
+        val next = pts[(i + 1) % n]
+        val nearOuter = outerCorners.any {
+            kotlin.math.hypot(it.x - v.x, it.y - v.y) <= outerReachPx.toDouble()
+        }
+        val r = (if (nearOuter) outerRadiusPx else cornerRadiusPx).toDouble() * QUAD_CORNER_COMPENSATION
+        val pl = kotlin.math.hypot(v.x - prev.x, v.y - prev.y)
+        val nl = kotlin.math.hypot(next.x - v.x, next.y - v.y)
+        val t = minOf(r, pl / 2.0, nl / 2.0)
+        starts += if (pl > 1e-9) AdaptiveKeyShape.Pt(v.x - (v.x - prev.x) / pl * t, v.y - (v.y - prev.y) / pl * t) else v
+        ends += if (nl > 1e-9) AdaptiveKeyShape.Pt(v.x + (next.x - v.x) / nl * t, v.y + (next.y - v.y) / nl * t) else v
+    }
+    reuse.moveTo(starts[0].x.toFloat(), starts[0].y.toFloat())
+    for (i in 0 until n) {
+        reuse.quadTo(pts[i].x.toFloat(), pts[i].y.toFloat(), ends[i].x.toFloat(), ends[i].y.toFloat())
+        val ns = starts[(i + 1) % n]
+        reuse.lineTo(ns.x.toFloat(), ns.y.toFloat())
     }
     reuse.close()
     return reuse
 }
 
-/** 短い辺の端点を中点にまとめ、ほぼ一直線（曲がり 8° 未満）の頂点を落とす。3 点未満にはしない。 */
+/** 短い辺の片方の頂点（角度がより緩い方）と、ほぼ一直線（曲がり 8° 未満）の頂点を落とす。3 点未満にはしない。 */
 internal fun simplifyPolygon(poly: List<AdaptiveKeyShape.Pt>, minEdge: Double): List<AdaptiveKeyShape.Pt> {
+    fun turnCos(pts: List<AdaptiveKeyShape.Pt>, i: Int): Double {
+        val p = pts[(i + pts.size - 1) % pts.size]
+        val v = pts[i]
+        val n = pts[(i + 1) % pts.size]
+        val ax = v.x - p.x; val ay = v.y - p.y
+        val bx = n.x - v.x; val by = n.y - v.y
+        val la = kotlin.math.hypot(ax, ay); val lb = kotlin.math.hypot(bx, by)
+        if (la < 1e-9 || lb < 1e-9) return 1.0
+        return (ax * bx + ay * by) / (la * lb)
+    }
     var pts = poly
+    val straight = kotlin.math.cos(Math.toRadians(8.0))
     var changed = true
     while (changed && pts.size > 3) {
         changed = false
-        // 短い辺を 1 本ずつ潰す
         for (i in pts.indices) {
+            val j = (i + 1) % pts.size
             val a = pts[i]
-            val b = pts[(i + 1) % pts.size]
+            val b = pts[j]
             if (kotlin.math.hypot(b.x - a.x, b.y - a.y) < minEdge) {
-                val m = AdaptiveKeyShape.Pt((a.x + b.x) / 2.0, (a.y + b.y) / 2.0)
-                val out = ArrayList<AdaptiveKeyShape.Pt>(pts.size - 1)
-                for (j in pts.indices) {
-                    when (j) {
-                        i -> out += m
-                        (i + 1) % pts.size -> Unit
-                        else -> out += pts[j]
-                    }
-                }
-                pts = out
+                // 曲がりの小さい（直線に近い）方を落とす
+                val drop = if (turnCos(pts, i) >= turnCos(pts, j)) i else j
+                pts = pts.filterIndexed { k, _ -> k != drop }
                 changed = true
                 break
             }
         }
         if (changed || pts.size <= 3) continue
         for (i in pts.indices) {
-            val p = pts[(i + pts.size - 1) % pts.size]
-            val v = pts[i]
-            val n = pts[(i + 1) % pts.size]
-            val ax = v.x - p.x; val ay = v.y - p.y
-            val bx = n.x - v.x; val by = n.y - v.y
-            val la = kotlin.math.hypot(ax, ay); val lb = kotlin.math.hypot(bx, by)
-            if (la < 1e-9 || lb < 1e-9) continue
-            val cos = (ax * bx + ay * by) / (la * lb)
-            if (cos > kotlin.math.cos(Math.toRadians(8.0))) {
-                pts = pts.filterIndexed { j, _ -> j != i }
+            if (turnCos(pts, i) > straight) {
+                pts = pts.filterIndexed { k, _ -> k != i }
                 changed = true
                 break
             }
