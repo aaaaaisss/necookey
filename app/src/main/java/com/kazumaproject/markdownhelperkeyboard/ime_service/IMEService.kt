@@ -204,6 +204,7 @@ import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.ChipBarMo
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.ChipBarPresenter
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.ChipBarState
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.AiMarks
+import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.S9ContextFeeding
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.S9Discriminator
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.NotationLayer
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.Phase1Diagnostics
@@ -8451,6 +8452,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
 
         launch {
             inputString.collect { string ->
+                // Hark案B影評価（既定オフ）: 読み変化の時刻だけ記録する。
+                notePauseBoundaryReading(string)
                 try {
                     measureDebugStage("IMEService.input.immediate") {
                         processInputString(string, mainView)
@@ -10803,7 +10806,19 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 },
                 reading = session.rawInput,
             )
+            // Hark案B影評価: 長い間と文節境界の一致を数える（既定オフ）。
+            var boundaryPos = 0
+            Phase1Diagnostics.finishPauseBoundary(
+                session.rawInput.length,
+                session.segments.mapNotNull { segment ->
+                    boundaryPos += segment.reading.length
+                    boundaryPos.takeIf { it in 1 until session.rawInput.length }
+                }.toSet(),
+                route = "bunsetsu_commit",
+            )
             if (Phase1Diagnostics.enabled) scope.launch { writePhase1DiagnosticsFile() }
+        } else {
+            Phase1Diagnostics.discardPauseBoundary("partial_bunsetsu", seedBaseline = true)
         }
         recordBunsetsuLearning(
             originalReading = session.rawInput,
@@ -12280,6 +12295,11 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             Phase1Diagnostics.resolveTeacherOnCommit(
                 teacherSegmentsOf(candidate, insertString), reading = insertString,
             )
+            Phase1Diagnostics.finishPauseBoundary(
+                insertString.length,
+                pauseBoundaryBoundariesOf(candidate, insertString.length),
+                route = "candidate_tap",
+            )
             finishCorrectionDiagnostics(
                 insertString,
                 edited = chipBarState?.whole?.primary?.output?.let {
@@ -12289,6 +12309,9 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             )
             if (Phase1Diagnostics.enabled) scope.launch { writePhase1DiagnosticsFile() }
             clearChipBarState()
+        } else if (insertString.isNotEmpty()) {
+            // 部分確定・尾ありは残りの読みと位置がずれるので照合しない。
+            Phase1Diagnostics.discardPauseBoundary("partial_candidate", seedBaseline = true)
         }
         if (insertString.isNotEmpty()) {
             isHenkan.set(false)
@@ -12386,6 +12409,20 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             segments = session.segments.take(focusedIndex + 1),
             complete = nextInput.isEmpty(),
         )
+        if (nextInput.isEmpty()) {
+            var boundaryPos = 0
+            Phase1Diagnostics.finishPauseBoundary(
+                session.rawInput.length,
+                session.segments.mapNotNull { segment ->
+                    boundaryPos += segment.reading.length
+                    boundaryPos.takeIf { it in 1 until session.rawInput.length }
+                }.toSet(),
+                route = "bunsetsu_until_focused",
+            )
+        } else {
+            Phase1Diagnostics.discardPauseBoundary("partial_bunsetsu", seedBaseline = true)
+        }
+        if (Phase1Diagnostics.enabled) scope.launch { writePhase1DiagnosticsFile() }
 
         if (nextInput.isEmpty()) {
             finalizeBunsetsuReconversion(
@@ -12959,8 +12996,15 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             Phase1Diagnostics.resolveTeacherOnCommit(
                 teacherSegmentsOf(henkanCandidate, henkanInput), reading = henkanInput,
             )
+            Phase1Diagnostics.finishPauseBoundary(
+                henkanInput.length,
+                pauseBoundaryBoundariesOf(henkanCandidate, henkanInput.length),
+                route = "henkan_new_input",
+            )
             if (Phase1Diagnostics.enabled) scope.launch { writePhase1DiagnosticsFile() }
             clearChipBarState()
+        } else if (henkanInput.isNotEmpty()) {
+            Phase1Diagnostics.discardPauseBoundary("partial_henkan", seedBaseline = true)
         }
         withTopRowLearningInput(inputString.value) {
             recordCurrentHenkanCandidateLearning(currentInputMode)
@@ -13848,6 +13892,18 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         ) ?: return
         suggestionClickNum = index + 1
         val nextSuggestion = suggestions[index]
+        if (insertString.isNotEmpty() && nextSuggestion.length.toInt() == insertString.length &&
+            stringInTail.get().isEmpty()
+        ) {
+            Phase1Diagnostics.finishPauseBoundary(
+                insertString.length,
+                pauseBoundaryBoundariesOf(nextSuggestion, insertString.length),
+                route = "henkan_enter",
+            )
+        } else if (insertString.isNotEmpty()) {
+            Phase1Diagnostics.discardPauseBoundary("partial_henkan", seedBaseline = true)
+        }
+        if (Phase1Diagnostics.enabled) scope.launch { writePhase1DiagnosticsFile() }
         withTopRowLearningInput(insertString) {
             processCandidate(
                 candidate = nextSuggestion,
@@ -15358,6 +15414,57 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
     }
 
     /**
+     * 第1期実機確認（既定オフ）の有効化を読み直す。オンのときだけ影計算と集計を
+     * 有効化する。表示・確定・印は変えない。画面文・読み・表記は集計に残さない。
+     */
+    private fun refreshPhase1DiagnosticsEnabled(): Boolean {
+        val phase1 = runCatching {
+            PreferenceManager.getDefaultSharedPreferences(applicationContext)
+                .getBoolean(Phase1Diagnostics.PREF_KEY, false)
+        }.getOrDefault(false)
+        Phase1Diagnostics.enabled = phase1
+        com.kazumaproject.custom_keyboard.view.KeystrokeEvidenceRecorder.enabled = phase1
+        if (phase1) {
+            S9Discriminator.shadowEnabled = true
+            SumireLmGate.pauseShadowEnabled = true
+            if (SumireLmGate.pausePoolSize <= SumireLmGate.poolSize) SumireLmGate.pausePoolSize = 200
+            NotationLayer.shadowEnabled = true
+        }
+        return phase1
+    }
+
+    /**
+     * Hark案B影評価（既定オフ）: 読みが変わるたびに時刻と位置だけ記録する
+     * （[Phase1Diagnostics.noteReadingForPauseBoundary]）。既存の打鍵証拠記録は
+     * 時刻・読み位置を持たないため境界と照合できず、ここで取る。
+     * パスワード欄・非日本語入力・辞書ポップアップ内では記録自体を止める。
+     * 既定オフの間は文頭（1文字目）でだけ設定を読み直し、打鍵ごとに読まない。
+     * これが無いと、プロセス起動後の最初の文は有効化前に打ち終わってしまう。
+     */
+    private fun notePauseBoundaryReading(reading: String) {
+        if (!Phase1Diagnostics.enabled) {
+            if (reading.length != 1 || !refreshPhase1DiagnosticsEnabled()) return
+        }
+        if (currentInputModeForSession != InputMode.ModeJapanese ||
+            currentInputType in passwordTypes || dictionaryInputConnection != null
+        ) {
+            Phase1Diagnostics.clearPauseBoundaryRun()
+            return
+        }
+        Phase1Diagnostics.noteReadingForPauseBoundary(reading, SystemClock.uptimeMillis())
+    }
+
+    /** 候補の変換区間が読み全体を覆うときだけ内側境界を返す。覆わなければ null（境界不明）。 */
+    private fun pauseBoundaryBoundariesOf(candidate: Candidate, readingLength: Int): Set<Int>? {
+        val segments = candidate.conversionSegments.sortedBy { it.inputStart }
+        val covers = segments.isNotEmpty() && segments.first().inputStart == 0 &&
+            segments.last().inputEnd == readingLength &&
+            segments.zipWithNext().all { (a, b) -> a.inputEnd == b.inputStart }
+        if (!covers) return null
+        return segments.map { it.inputEnd }.filter { it in 1 until readingLength }.toSet()
+    }
+
+    /**
      * Main. 打つ手が [S9_MARK_PAUSE_MS] 止まったら裏で S9 の 1 位を出し、古典の 1 位と違う範囲に印を付ける（表記・確定は変えない）。
      * 次の打鍵（読みが変わる）で取り消す。かな [AiMarks.MIN_READING_KANA] 字未満・かな以外の混じる読み・パスワード欄・設定オフ・
      * 学習やユーザー辞書が 1 位の文は走らせない。同じ読み・文脈は 1 回だけ S9 を走らせる（キャッシュ）。
@@ -15366,21 +15473,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         cancelS9Marks()
         if (!isChipBarMode() || currentInputType in passwordTypes) return
         val s9On = S9Engine.marksEnabled(applicationContext)
-        // 第1期実機確認（既定オフ）: オンにしたときだけ影計算と集計を有効化する。
-        // 表示・確定・印は変えない。画面文・読み・表記は集計に残さない。
-        val phase1 = runCatching {
-            PreferenceManager.getDefaultSharedPreferences(applicationContext)
-                .getBoolean(Phase1Diagnostics.PREF_KEY, false)
-        }.getOrDefault(false)
-        Phase1Diagnostics.enabled = phase1
-        com.kazumaproject.custom_keyboard.view.KeystrokeEvidenceRecorder.enabled = phase1
+        refreshPhase1DiagnosticsEnabled()
         refreshAdaptiveKeyShape()
-        if (phase1) {
-            S9Discriminator.shadowEnabled = true
-            SumireLmGate.pauseShadowEnabled = true
-            if (SumireLmGate.pausePoolSize <= SumireLmGate.poolSize) SumireLmGate.pausePoolSize = 200
-            NotationLayer.shadowEnabled = true
-        }
         // 停止時pool拡大・表記同調の影評価も同じ「止まった」タイミングで回す（既定オフ）。
         if (!s9On && !SumireLmGate.pauseShadowEnabled && !NotationLayer.shadowEnabled) return
         if (S9Engine.kanaCount(input) < AiMarks.MIN_READING_KANA || !S9Engine.acceptsReading(input)) return
@@ -15412,8 +15506,39 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             // 区間記録はS9実行前に固定する。S9の間に別の変換（部分読み・予測）が
             // 挟まっても、判別器が見る記録が差し替わらないようにする。
             val segmentRecords = SumireLmGate.segmentRecordsFor(input)
+            // 相手文配線（2026-12-29、既定オフ）: 話者分離・UI除去済みの相手本文だけを
+            // 入力欄左文脈の前に置いて末尾側へ寄せる（S9ContextFeeding）。相手文の後ろに
+            // UI・自分の文は置かない。画面文脈を使えない欄（パスワード等は上で除外済み、
+            // 学習しない欄・プライベートモード）では相手文を渡さない。
+            // ゲート分割（既定オフ）オン時は印 margin 下限を文脈の強さで分ける。
+            val s9Prefs = PreferenceManager.getDefaultSharedPreferences(applicationContext)
+            val partnerContextOn = runCatching {
+                s9Prefs.getBoolean(S9ContextFeeding.PREF_PARTNER_CONTEXT, false)
+            }.getOrDefault(false)
+            val contextGateOn = runCatching {
+                s9Prefs.getBoolean(S9ContextFeeding.PREF_CONTEXT_GATE, false)
+            }.getOrDefault(false)
+            val feeding = S9ContextFeeding.build(
+                editorLeft = left,
+                snapshots = if (partnerContextOn && screenContextAllowed()) {
+                    ScreenContextStore.structuredScreen(
+                        screenContextPackage(), System.currentTimeMillis(),
+                    )
+                } else {
+                    emptyList()
+                },
+                partnerEnabled = partnerContextOn,
+                contextGateEnabled = contextGateOn,
+            )
+            if (partnerContextOn || contextGateOn) {
+                // 数字だけ（相手文・読み・表記は出さない）。
+                Timber.d(
+                    "s9 feeding: strength=%s partnerMessages=%d partnerChars=%d minMargin=%.0f",
+                    feeding.strength, feeding.partnerMessages, feeding.partnerChars, feeding.minMargin,
+                )
+            }
             val s9T0 = System.nanoTime()
-            val top = S9Engine.mark(applicationContext, left, input) ?: return@launch
+            val top = S9Engine.mark(applicationContext, feeding.leftContext, input) ?: return@launch
             Phase1Diagnostics.recordS9Ms((System.nanoTime() - s9T0) / 1_000_000)
             val protection = s9ProtectedSpans(input, path.words, primary)
             val protectedSpans = protection.spans.keys
@@ -15426,7 +15551,9 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             }
             // 表示の印は保護区間を除外。判別器は除外前・印ゲート前の食い違い全部で評価する
             // （除外後だけ評価していたため protected が構造的に0だった）。
-            val marks = AiMarks.compute(input, path.words, top) { w -> (w.start to w.end) in protectedSpans }
+            val marks = AiMarks.compute(input, path.words, top, minMargin = feeding.minMargin) { w ->
+                (w.start to w.end) in protectedSpans
+            }
             // 下段の並び（2026-12-29）: 印ゲート未満でも判別器 p≥0.3・非保護の S9 表記を
             // チップ候補の2番目（今の表記の次）へ繰り上げる（AiMarks.suggestionsFrom）。
             // S9 は印用に既に走っているので追加の推論は無く、判別器は区間数ぶんの
@@ -15443,7 +15570,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 segmentRecords = segmentRecords,
                 protectedSpanSources = protection.spans,
                 confirmedSurfaces = protection.confirmedSurfaces,
-                hasContext = left.isNotEmpty(),
+                hasContext = feeding.hasContext,
                 screenText = if (screenContextAllowed()) {
                     ScreenContextStore.screenTextTail(screenContextPackage(), System.currentTimeMillis())
                 } else {
@@ -15454,7 +15581,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             // S9判別器の影統合（2026-12-27、既定オフ）: 記録の母集団は従来どおり
             // 印ゲートを通った食い違い（保護除外前）だけに絞る（診断の分母を変えない）。
             if (S9Discriminator.shadowEnabled) {
-                val gated = AiMarks.compute(input, path.words, top).map { it.start to it.end }.toSet()
+                val gated = AiMarks.compute(input, path.words, top, minMargin = feeding.minMargin)
+                    .map { it.start to it.end }.toSet()
                 val shadowDecisions = decisions.filter { (it.start to it.end) in gated }
                 if (shadowDecisions.isNotEmpty()) S9Discriminator.shadowSink?.invoke(shadowDecisions)
                 Phase1Diagnostics.recordDecisions(shadowDecisions)
@@ -15715,6 +15843,12 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             state.chips.map { Triple(it.start, it.end, it.output) },
             reading = insertString,
         )
+        // Hark案B影評価: 長い間と確定チップ境界の一致を数える（既定オフ）。
+        Phase1Diagnostics.finishPauseBoundary(
+            insertString.length,
+            state.chips.map { it.end }.filter { it in 1 until insertString.length }.toSet(),
+            route = "chip_commit",
+        )
         finishCorrectionDiagnostics(
             insertString,
             edited = ChipBarPresenter.isEdited(state) ||
@@ -15772,6 +15906,16 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                         .also { pos += segment.reading.length }
                 }
                 Phase1Diagnostics.resolveTeacherOnCommit(segments, reading = input, implicitRoute = route)
+                // Hark案B影評価: 未確定送信でも見えている境界で照合する（既定オフ）。
+                if (tail.isEmpty() && bunsetsu.tailText.isEmpty()) {
+                    Phase1Diagnostics.finishPauseBoundary(
+                        input.length,
+                        segments.map { it.second }.filter { it in 1 until input.length }.toSet(),
+                        route = "$route/bunsetsu",
+                    )
+                } else {
+                    Phase1Diagnostics.discardPauseBoundary("partial_implicit", seedBaseline = true)
+                }
                 recordBunsetsuLearning(
                     originalReading = bunsetsu.rawInput,
                     segments = bunsetsu.segments,
@@ -15787,6 +15931,16 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                     reading = input,
                     implicitRoute = route,
                 )
+                if (tail.isEmpty()) {
+                    Phase1Diagnostics.finishPauseBoundary(
+                        input.length,
+                        chipState.chips.map { it.end }
+                            .filter { it in 1 until input.length }.toSet(),
+                        route = "$route/chip",
+                    )
+                } else {
+                    Phase1Diagnostics.discardPauseBoundary("partial_implicit", seedBaseline = true)
+                }
                 finishCorrectionDiagnostics(
                     input,
                     edited = ChipBarPresenter.isEdited(chipState) ||
@@ -15809,6 +15963,22 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                     Phase1Diagnostics.resolveTeacherOnCommit(
                         teacherSegmentsOf(candidate, input), reading = input, implicitRoute = route,
                     )
+                    if (tail.isEmpty()) {
+                        Phase1Diagnostics.finishPauseBoundary(
+                            input.length,
+                            pauseBoundaryBoundariesOf(candidate, input.length),
+                            route = "$route/henkan",
+                        )
+                    } else {
+                        Phase1Diagnostics.discardPauseBoundary(
+                            "partial_implicit", seedBaseline = true,
+                        )
+                    }
+                } else {
+                    // 境界が特定できない。全体1区間と誤認せず no_boundaries に数える。
+                    Phase1Diagnostics.finishPauseBoundary(
+                        input.length, null, route = "$route/henkan",
+                    )
                 }
                 withTopRowLearningInput(input) {
                     recordCurrentHenkanCandidateLearning(currentInputModeForSession)
@@ -15830,6 +16000,15 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 Phase1Diagnostics.resolveTeacherOnCommit(
                     teacherSegmentsOf(candidate, input), reading = input, implicitRoute = route,
                 )
+                if (tail.isEmpty()) {
+                    Phase1Diagnostics.finishPauseBoundary(
+                        input.length,
+                        pauseBoundaryBoundariesOf(candidate, input.length),
+                        route = "$route/live",
+                    )
+                } else {
+                    Phase1Diagnostics.discardPauseBoundary("partial_implicit", seedBaseline = true)
+                }
                 withTopRowLearningInput(input) {
                     recordCandidateLearning(
                         currentInputMode = currentInputModeForSession,
@@ -16314,6 +16493,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             val text = input + tail
             if (text.isEmpty()) return@launch
             Phase1Diagnostics.resolveTeacherOther(reading = input)
+            // かな確定は境界を受け入れたことにならない。間隔は基準作りにだけ使う。
+            Phase1Diagnostics.discardPauseBoundary("kana", seedBaseline = true)
             finishCorrectionDiagnostics(input, edited = true, route = "kana")
             if (Phase1Diagnostics.enabled) scope.launch { writePhase1DiagnosticsFile() }
             _inputString.update { "" }

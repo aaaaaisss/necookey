@@ -211,6 +211,47 @@ class SumireLmGateTest {
     }
 
     @Test
+    fun colloquialKatakanaStemPrefersHiragana() {
+        // 2026-12-29 ユーザー要望: マジ？・ウザ・うざい はひらがながいい
+        assertTrue(SumireLmGate.isColloquialKatakanaToken("マジ", "まじ"))
+        assertTrue(SumireLmGate.isColloquialKatakanaToken("ウザい", "うざい"))
+        assertTrue(SumireLmGate.isColloquialKatakanaToken("ウザ", "うざ"))
+        assertTrue(SumireLmGate.isColloquialKatakanaToken("キモい", "きもい"))
+        assertTrue(SumireLmGate.isColloquialKatakanaToken("ムカつく", "むかつく"))
+        // 語中一致・カタカナ複合・ネット名詞・外来語・送り仮名なしの形容詞語幹は対象外
+        assertFalse(SumireLmGate.isColloquialKatakanaToken("ブラウザ", "ぶらうざ"))
+        assertFalse(SumireLmGate.isColloquialKatakanaToken("アルマジロ", "あるまじろ"))
+        assertFalse(SumireLmGate.isColloquialKatakanaToken("マジレス", "まじれす"))
+        assertFalse(SumireLmGate.isColloquialKatakanaToken("ワイ", "わい"))
+        assertFalse(SumireLmGate.isColloquialKatakanaToken("デート", "でーと"))
+        assertFalse(SumireLmGate.isColloquialKatakanaToken("エモ", "えも"))
+        // 読みが合わないものも対象外
+        assertFalse(SumireLmGate.isColloquialKatakanaToken("マジ", "まぢ"))
+
+        val pool = listOf(c("マジで", 3, 100), c("まじで", 3, 110), c("ウザい", 3, 120))
+        val toks = listOf(listOf("マジ", "で"), listOf("まじ", "で"), listOf("ウザい"))
+        val reads = listOf(listOf("まじ", "で"), listOf("まじ", "で"), listOf("うざい"))
+        val scores = doubleArrayOf(5.0, 4.0, 5.0)
+        assertTrue(SumireLmGate.applyColloquialHiraganaPenalty(pool, toks, reads, scores))
+        assertEquals(2.0, scores[0], 0.0)
+        assertEquals(4.0, scores[1], 0.0)
+        assertEquals(2.0, scores[2], 0.0)
+
+        // 画面文脈にある語（相手がマジと書いている）は表記同調を優先して罰しない
+        val ctxScores = doubleArrayOf(5.0, 4.0, 5.0)
+        assertTrue(SumireLmGate.applyColloquialHiraganaPenalty(pool, toks, reads, ctxScores) { it == "マジ" })
+        assertEquals(5.0, ctxScores[0], 0.0)
+        assertEquals(2.0, ctxScores[2], 0.0)
+
+        // 学習・ユーザー辞書の候補は罰しない
+        val learned = listOf(c("マジで", 3, 100, CANDIDATE_TYPE_USER_DICTIONARY), c("まじで", 3, 110))
+        val learnedScores = doubleArrayOf(5.0, 4.0)
+        assertFalse(SumireLmGate.applyColloquialHiraganaPenalty(
+            learned, toks.take(2), reads.take(2), learnedScores))
+        assertEquals(5.0, learnedScores[0], 0.0)
+    }
+
+    @Test
     fun finalParticleStaysKana() {
         // 2026-11-08 端末: 使うメリットなさそ屋根 → なさそやね
         val pool = listOf(c("使うメリットなさそ屋根", 11, 100), c("使うメリットなさそやね", 11, 110), c("使うメリット無さそ屋根", 11, 120))

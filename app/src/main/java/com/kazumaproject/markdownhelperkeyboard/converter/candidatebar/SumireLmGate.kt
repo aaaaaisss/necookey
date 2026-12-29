@@ -28,6 +28,14 @@ object SumireLmGate {
     @Volatile
     @JvmStatic
     var katakanaSwapGuard: Boolean = true
+    /**
+     * 口語カタカナ語幹（マジ・ウザい等）をひらがな寄りにする罰（2026-12-29 ユーザー要望、A/B 検証用）。
+     * 影評価 tools/eval_hark/colloquial_hiragana_shadow.py: big 罰3.0で変更28件・直し0/壊し0・
+     * 高い/全部かな不変、exact-12 はコーパス側の表記好みとの差（かな表記ゆれ）。
+     */
+    @Volatile
+    @JvmStatic
+    var colloquialHiraganaGuard: Boolean = true
     /** ガード適用の上限読み長（A/B 検証用。実測で 16+ 文字が変更の 66.3% / net -57）。既定は制限なし。 */
     @Volatile
     @JvmStatic
@@ -385,6 +393,11 @@ object SumireLmGate {
         }
         stageTops?.add("exprbank" to topByScore())
         if (wantSegments) recordSegments(scores)
+        // 口語カタカナ語幹の罰（区間記録の後。判別器素性の分布は変えない）。
+        // 画面文脈にある語（相手がマジと書いている等）は表記同調を優先して除く。
+        if (colloquialHiraganaGuard) applyColloquialHiraganaPenalty(
+            pool, inputs.map { it.tokens }, inputs.map { it.readings }, scores, isContextWord,
+        )
         // 同点は Sumire の順を保つ。
         var order = pool.indices.sortedWith(compareByDescending<Int> { scores[it] }.thenBy { it })
         fun mark(name: String) { stageTops?.add(name to pool[order[0]].string) }
@@ -716,6 +729,66 @@ object SumireLmGate {
             return listOf(j) + order.filter { it != j }
         }
         return null
+    }
+
+    /** 口語カタカナ語幹を含む候補への罰（リランカーの点の単位）。影評価で壊し0の範囲。 */
+    const val COLLOQUIAL_KATAKANA_PENALTY = 3.0
+
+    /** 語幹そのままでもひらがな寄りにする口語（マジ？・ウザ！・ヤバ・キモ・ガチ）。 */
+    private val COLLOQUIAL_BARE_STEMS = listOf("マジ", "ガチ", "ウザ", "ヤバ", "キモ")
+
+    /** ひらがな送り仮名が付いたときだけ対象の口語語幹（ダサい・エモい・ムカつく等）。 */
+    private val COLLOQUIAL_SUFFIX_STEMS = listOf("ダサ", "エモ", "エグ", "ダル", "ムカ", "イラ")
+
+    /**
+     * トークン [token]（読み [reading]）が、ひらがな表記が自然な和語口語のカタカナ語幹か。
+     * 語幹の後ろはひらがな送り仮名だけ（ウザい・ムカつく）、畳んだ表記が読みと一致すること。
+     * ブラウザ・アルマジロのような語中一致、マジレスのようなカタカナ複合、
+     * ワイ・スレ・ネタ等のネット名詞、外来語（デート等）は対象外。
+     * tools/eval_hark/colloquial_hiragana_shadow.py と同一定義。
+     */
+    internal fun isColloquialKatakanaToken(token: String, reading: String): Boolean {
+        if (foldKatakana(token) != reading) return false
+        for (stem in COLLOQUIAL_BARE_STEMS) {
+            if (token.startsWith(stem) && token.drop(stem.length).all { it in '\u3041'..'\u3096' }) return true
+        }
+        for (stem in COLLOQUIAL_SUFFIX_STEMS) {
+            val rest = token.drop(stem.length)
+            if (token.startsWith(stem) && rest.isNotEmpty() && rest.all { it in '\u3041'..'\u3096' }) return true
+        }
+        return false
+    }
+
+    /**
+     * 対象トークンを含む候補の点から [COLLOQUIAL_KATAKANA_PENALTY] を引く（2026-12-29 ユーザー要望:
+     * マジ？・ウザ・うざい はひらがながいい）。表記好みの問題なので意味決定は覆さず、
+     * 僅差〜中差の候補どうしでひらがな側を前に寄せるだけ。学習・ユーザー辞書の候補と、
+     * 画面文脈にある語（相手がその表記で書いている＝表記同調が優先）は罰しない。
+     * 罰した候補があれば true。
+     */
+    internal fun applyColloquialHiraganaPenalty(
+        pool: List<Candidate>,
+        tokens: List<List<String>>,
+        readings: List<List<String>>,
+        scores: DoubleArray,
+        isContextWord: ((String) -> Boolean)? = null,
+    ): Boolean {
+        var applied = false
+        for (k in pool.indices) {
+            if (pool[k].type == CANDIDATE_TYPE_USER_DICTIONARY ||
+                pool[k].type == CANDIDATE_TYPE_LEARNED_DICTIONARY) continue
+            val toks = tokens.getOrNull(k) ?: continue
+            val reads = readings.getOrNull(k) ?: continue
+            val hit = toks.indices.any { j ->
+                j < reads.size && isColloquialKatakanaToken(toks[j], reads[j]) &&
+                    isContextWord?.invoke(toks[j]) != true
+            }
+            if (hit) {
+                scores[k] -= COLLOQUIAL_KATAKANA_PENALTY
+                applied = true
+            }
+        }
+        return applied
     }
 
     /** 1 字漢字への差し替え・文頭の助詞・長い読みの 1 字漢字を止めるリランカーの差（これ未満なら止める）。 */

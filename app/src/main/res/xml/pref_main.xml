@@ -156,6 +156,16 @@
                 android:title="@string/st_s9_marks" />
             <SwitchPreferenceCompat
                 android:defaultValue="false"
+                android:key="necookey_s9_partner_context"
+                android:summary="@string/st_s9_partner_context_summary"
+                android:title="@string/st_s9_partner_context" />
+            <SwitchPreferenceCompat
+                android:defaultValue="false"
+                android:key="necookey_s9_context_gate"
+                android:summary="@string/st_s9_context_gate_summary"
+                android:title="@string/st_s9_context_gate" />
+            <SwitchPreferenceCompat
+                android:defaultValue="false"
                 android:key="necookey_phase1_diagnostics"
                 android:summary="@string/st_phase1_diagnostics_summary"
                 android:title="@string/st_phase1_diagnostics" />
