@@ -279,6 +279,32 @@ JNIEXPORT jstring JNICALL Java_com_kazumaproject_markdownhelperkeyboard_s9_S9Nat
     return env->NewString(reinterpret_cast<const jchar*>(o.data()), jsize(o.size()));
 }
 
+// User dictionary words ("reading\tword\n"...): kkc_user_clear, then each word placed like the noun 名前 (bonus 0:
+// only so the judge can trace sentences containing them, not to favour them). Returns how many were placed.
+JNIEXPORT jint JNICALL Java_com_kazumaproject_markdownhelperkeyboard_s9_S9Native_nativeUserWords(
+    JNIEnv* env, jclass, jlong hp, jstring jtsv) {
+    auto* h = reinterpret_cast<Handle*>(hp);
+    if (!h || !h->e) return 0;
+    std::vector<uint16_t> t = jstr16(env, jtsv);
+    static const uint16_t TR[] = {0x306A, 0x307E, 0x3048};   // なまえ
+    static const uint16_t TS[] = {0x540D, 0x524D};           // 名前
+    std::lock_guard<std::mutex> lk(h->mu);
+    kkc_user_clear(h->e);
+    int placed = 0;
+    size_t i = 0;
+    while (i < t.size()) {
+        size_t tab = i;
+        while (tab < t.size() && t[tab] != u'\t' && t[tab] != u'\n') tab++;
+        if (tab >= t.size() || t[tab] != u'\t') { while (i < t.size() && t[i] != u'\n') i++; i++; continue; }
+        size_t nl = tab + 1;
+        while (nl < t.size() && t[nl] != u'\n') nl++;
+        if (tab > i && nl > tab + 1)
+            placed += kkc_user_add_like(h->e, t.data() + i, int(tab - i), t.data() + tab + 1, int(nl - tab - 1), TR, 3, TS, 2, 0) > 0 ? 1 : 0;
+        i = nl + 1;
+    }
+    return placed;
+}
+
 // Judge mode: "end:margin\x1fend:margin..." for the words of [text] traced on S9's lattice, null when the text
 // cannot be traced (a word S9's dictionary lacks) or on failure.
 JNIEXPORT jstring JNICALL Java_com_kazumaproject_markdownhelperkeyboard_s9_S9Native_nativeJudge(

@@ -15800,7 +15800,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             // ゲート分割（既定オフ）オン時は印 margin 下限を文脈の強さで分ける。
             val s9Prefs = PreferenceManager.getDefaultSharedPreferences(applicationContext)
             val partnerContextOn = runCatching {
-                s9Prefs.getBoolean(S9ContextFeeding.PREF_PARTNER_CONTEXT, false)
+                s9Prefs.getBoolean(S9ContextFeeding.PREF_PARTNER_CONTEXT, true)
             }.getOrDefault(false)
             val contextGateOn = runCatching {
                 s9Prefs.getBoolean(S9ContextFeeding.PREF_CONTEXT_GATE, false)
@@ -15871,6 +15871,16 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             // 「許容できない誤り」を見る。大きい範囲は印、とても大きい範囲は自動で S9 の表記に置き換える。
             // 保護区間（学習・ユーザー辞書・確定履歴）は判定しない。AI の候補文には引っ張らせない（古典が 1 位のまま）。
             val judgeOn = runCatching { s9Prefs.getBoolean(PREF_S9_JUDGE, true) }.getOrDefault(true)
+            if (judgeOn) {
+                // ユーザー辞書の語を S9 のラティスにも置く（無いと、その語を含む文はたどれず判定されない）
+                val rev = userDictionaryRepository.conversionRevision
+                if (S9Engine.userWordsRevision != rev) {
+                    val words = withContext(Dispatchers.IO) {
+                        runCatching { userDictionaryRepository.allWordsSuspend() }.getOrNull()
+                    }
+                    if (words != null) S9Engine.setUserWords(words.map { it.reading to it.word }, rev)
+                }
+            }
             val judged = if (judgeOn) S9Engine.judge(applicationContext, feeding.leftContext, input, path.output) else null
             val judgedSpans = if (judged == null) {
                 emptyList()
@@ -15931,6 +15941,15 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                             if (i == index) c.copy(origin = chip.origin) else c
                         }
                         next = accepted.copy(chips = restored, selected = cur.selected, expanded = cur.expanded)
+                        adopted++
+                    }
+                }
+                // 判定で「とても悪い」範囲のうち、チップをまたぐもの・上で置き換わらなかったものを置き換える（複数文節も可）
+                if (model0 != null && judgeAutoSpans.isNotEmpty()) {
+                    for ((d, _) in judgedSpans) {
+                        if ((d.start to d.end) !in judgeAutoSpans) continue
+                        val replaced = runCatching { model0.aiReplaceSpan(next, d) }.getOrNull() ?: continue
+                        next = replaced.copy(selected = cur.selected.takeIf { it < replaced.chips.size } ?: -1, expanded = cur.expanded)
                         adopted++
                     }
                 }

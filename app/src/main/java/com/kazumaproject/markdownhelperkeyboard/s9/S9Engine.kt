@@ -37,6 +37,9 @@ object S9Native {
     @JvmStatic external fun nativeMark(handle: Long, leftContext: String, reading: String, k: Int): String?
 
     /** 判定口（native/s9/s9_judge.cpp）: "end:margin\u001fend:margin..."。古典の文がたどれなければ null。 */
+    /** ユーザー辞書の語（"読み\t表記\n"...）を S9 のラティスに置き直す。置けた数。 */
+    @JvmStatic external fun nativeUserWords(handle: Long, tsv: String): Int
+
     @JvmStatic external fun nativeJudge(handle: Long, leftContext: String, reading: String, text: String): String?
 }
 
@@ -168,6 +171,32 @@ object S9Engine {
             null
         } finally {
             if (!future.isDone) future.cancel(false)
+        }
+    }
+
+    /** 最後に S9 へ渡したユーザー辞書の版（[setUserWords]）。 */
+    @Volatile var userWordsRevision: Long = -1L
+        private set
+
+    /** ユーザー辞書の語を S9 にも置く（判定で、その語を含む文をたどれるように）。専用スレッドで。 */
+    fun setUserWords(words: List<Pair<String, String>>, revision: Long) {
+        if (state != State.READY) return
+        userWordsRevision = revision
+        val tsv = buildString {
+            for ((r, w) in words) {
+                if (r.isEmpty() || w.isEmpty() || '\t' in r || '\n' in r || '\t' in w || '\n' in w) continue
+                append(r).append('\t').append(w).append('\n')
+            }
+        }
+        executor.submit {
+            if (state == State.READY) {
+                try {
+                    val n = S9Native.nativeUserWords(handle, tsv)
+                    Timber.d("S9: user words %d", n)
+                } catch (e: UnsatisfiedLinkError) {
+                    Timber.w(e, "S9: nativeUserWords missing")
+                }
+            }
         }
     }
 

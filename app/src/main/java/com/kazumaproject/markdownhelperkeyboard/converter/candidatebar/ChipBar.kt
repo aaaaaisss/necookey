@@ -295,6 +295,44 @@ class ChipBarModel(
         return state.copy(chips = chips, selected = index, expanded = -1)
     }
 
+    /**
+     * S9 の判定による自動の置き換え（2026-12-29）: 読みの範囲 [mark] を S9 の表記に替える。範囲が文節（チップ）を
+     * またいでもよい: 重なるチップをつないで 1 つにし、範囲の外の部分は 1 位経路の表記のまま残す。重なるチップを
+     * 利用者が変えていた（選んだ・区切りを変えた）・チップの表記が 1 位経路と合わない、なら null。
+     */
+    fun aiReplaceSpan(state: ChipBarState, mark: AiMark): ChipBarState? {
+        val primary = state.whole.primary ?: return null
+        val idx = state.chips.indices.filter { state.chips[it].end > mark.start && state.chips[it].start < mark.end }
+        if (idx.isEmpty() || idx.zipWithNext().any { (a, b) -> b != a + 1 }) return null
+        val hit = idx.map { state.chips[it] }
+        if (hit.any { it.origin == Chip.Origin.PICKED || it.origin == Chip.Origin.RESIZED }) return null
+        val l = hit.first().start
+        val r = hit.last().end
+        val words = primary.words.filter { it.start >= l && it.end <= r }
+        if (words.isEmpty() || words.first().start != l || words.last().end != r) return null
+        val old = hit.joinToString("") { it.output }
+        if (words.joinToString("") { it.output } != old) return null
+        // 範囲の端が 1 位経路の語の切れ目に乗っていること
+        if (words.none { it.start == mark.start } || words.none { it.end == mark.end }) return null
+        val out = buildString {
+            for (w in words) if (w.end <= mark.start) append(w.output)
+            append(mark.surface)
+            for (w in words) if (w.start >= mark.end) append(w.output)
+        }
+        if (out == old) return null
+        val merged = Chip(l, r, out, origin = Chip.Origin.BUNSETSU, before = old)
+        val chips = state.chips.toMutableList()
+        for (i in idx.reversed()) chips.removeAt(i)
+        chips.add(idx.first(), merged)
+        val sel = when {
+            state.selected < 0 -> -1
+            state.selected < idx.first() -> state.selected
+            state.selected > idx.last() -> state.selected - (idx.size - 1)
+            else -> idx.first()
+        }
+        return state.copy(chips = chips, selected = sel, expanded = -1)
+    }
+
     /** チップのタップ = 選択 / 選択解除（展開は閉じる）。 */
     fun tap(state: ChipBarState, index: Int): ChipBarState {
         if (index !in state.chips.indices) return state
