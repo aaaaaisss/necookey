@@ -35,6 +35,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.graphics.ColorUtils
 import com.google.android.material.R
 import com.kazumaproject.core.domain.skin.KeyboardSkinId
+import com.kazumaproject.core.ui.NormalKeyColors
 import com.kazumaproject.core.ui.SpecialKeyColors
 import com.kazumaproject.core.ui.skin.KeyboardSkinRegistry
 import com.kazumaproject.core.ui.font.KeyboardFontAware
@@ -312,9 +313,9 @@ class FlickKeyboardView @JvmOverloads constructor(
     private var isNightMode: Boolean = false
     private var isDynamicColorEnabled: Boolean = false
     private var customBgColor: Int = Color.WHITE
-    private var customKeyColor: Int = Color.LTGRAY
+    private var customKeyColor: Int = NormalKeyColors.BACKGROUND
     private var customSpecialKeyColor: Int = SpecialKeyColors.BACKGROUND
-    private var customKeyTextColor: Int = Color.BLACK
+    private var customKeyTextColor: Int = NormalKeyColors.TEXT
     private var customSpecialKeyTextColor: Int = SpecialKeyColors.TEXT
 
     private var liquidGlassKeyAlphaEnable: Int = 255
@@ -423,7 +424,7 @@ class FlickKeyboardView @JvmOverloads constructor(
             roundedCellPath(
                 polygon,
                 insetPx = dpToPx(2).toFloat(),
-                cornerRadiusPx = dpToPx(14).toFloat(),
+                cornerRadiusPx = dpToPx(16).toFloat(),
                 reuse = morphPath,
             )
         for ((info, polygon) in morphCache) {
@@ -1146,6 +1147,14 @@ class FlickKeyboardView @JvmOverloads constructor(
         ) {
             // Default theme special keys are dark gray; the icon must be white.
             button.setColorFilter(SpecialKeyColors.TEXT)
+        } else if (themeMode != "custom" && keyboardSkinId == KeyboardSkinId.DEFAULT &&
+            KeyIconResolver.shouldTintIcon(keyData)
+        ) {
+            // Normal keys are neutral gray now; tint icons to match the label
+            // instead of leaving the drawable's own (tinted) color.
+            button.setColorFilter(
+                ContextCompat.getColor(context, com.kazumaproject.core.R.color.normal_key_text)
+            )
         } else {
             button.clearColorFilter()
         }
@@ -1311,6 +1320,8 @@ class FlickKeyboardView @JvmOverloads constructor(
         return when {
             themeMode == "custom" -> resolveKeyVisualPalette(keyData).textColor
             KeyVisualStyleResolver.usesSpecialSurface(keyData) -> SpecialKeyColors.TEXT
+            keyboardSkinId == KeyboardSkinId.DEFAULT ->
+                ContextCompat.getColor(context, com.kazumaproject.core.R.color.normal_key_text)
             else -> context.getColorFromAttr(R.attr.colorOnSurface)
         }
     }
@@ -1403,7 +1414,7 @@ class FlickKeyboardView @JvmOverloads constructor(
         val bottomInset = 0
 
         val isDarkTheme = context.isDarkThemeOn()
-        val commonCornerRadius = dpToPx(12).toFloat()
+        val commonCornerRadius = dpToPx(16).toFloat()
         val visualPalette = resolveKeyVisualPalette(keyData)
 
         val keyView: View = if (shouldRenderKeyAsImage(keyData)) {
@@ -1485,9 +1496,15 @@ class FlickKeyboardView @JvmOverloads constructor(
                 elevation = 0f
 
                 applyButtonText(this, keyData)
-                if (themeMode != "custom" && visualPalette.usesSpecialSurface) {
-                    // Default theme special keys are dark gray; the label must be white.
-                    setTextColor(SpecialKeyColors.TEXT)
+                if (themeMode != "custom" && keyboardSkinId == KeyboardSkinId.DEFAULT) {
+                    // Default theme: special keys are dark gray + white, normal
+                    // keys are neutral gray + normal_key_text (no dynamic tint).
+                    setTextColor(
+                        if (visualPalette.usesSpecialSurface) SpecialKeyColors.TEXT
+                        else ContextCompat.getColor(
+                            context, com.kazumaproject.core.R.color.normal_key_text
+                        )
+                    )
                 }
                 isPressed = keyData.isHiLighted
 

@@ -663,6 +663,11 @@ class EditableFlickKeyboardView @JvmOverloads constructor(
                     }
 
                     else -> {
+                        setTextColor(
+                            ContextCompat.getColor(
+                                context, com.kazumaproject.core.R.color.normal_key_text
+                            )
+                        )
                         ContextCompat.getDrawable(
                             context,
                             if (isDarkTheme) com.kazumaproject.core.R.drawable.ten_keys_center_bg_material else com.kazumaproject.core.R.drawable.ten_keys_center_bg_material_light

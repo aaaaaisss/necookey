@@ -210,6 +210,7 @@ import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.S9Discrim
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.NotationLayer
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.Phase1Diagnostics
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.PredictionRanker
+import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.ZeroQuerySuccessorPolicy
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.StructuredScreenContext
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.ScreenRole
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.ScreenSide
@@ -1689,6 +1690,11 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
     /** Input the bottom row currently belongs to; the row hides itself for any other input. */
     private var necookeyPredictionRowInput: String = ""
     private var necookeyPredictionRowCandidates: List<Candidate> = emptyList()
+    // 未入力時の後続候補（下段）。上段は戻す／クリップボード等の空状態のまま。
+    private var zeroQuerySuccessorCandidates: List<Candidate> = emptyList()
+    private var zeroQuerySuccessorLeftContext: String = ""
+    private var zeroQuerySuccessorJob: Job? = null
+    private val zeroQuerySuccessorRequestId = AtomicLong(0L)
     // 修正コスト実測: 下段表示件数の重複記録防止キー（読み・選択・総数・表示数）。
     private var lastLowerVisibleKey: String? = null
 
@@ -2104,6 +2110,10 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         }
         candidateRequestTracker.invalidate()
         candidateRefreshCoordinator.invalidate()
+        zeroQuerySuccessorRequestId.incrementAndGet()
+        zeroQuerySuccessorJob?.cancel()
+        zeroQuerySuccessorCandidates = emptyList()
+        zeroQuerySuccessorLeftContext = ""
         defaultInputFinalizeJob?.cancel()
         defaultInputFinalizeJob = null
         clearDirectCommitCompositionState("dictionary input target")
@@ -2703,15 +2713,9 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         mainView.shortcutToolbarRecyclerview.background = null
         val isDynamic = DynamicColors.isDynamicColorAvailable()
         if (isKeyboardRounded == true) {
-            val fallbackColor = getColor(com.kazumaproject.core.R.color.keyboard_bg)
-            val defaultColor = if (isDynamic) {
-                mainView.root.context.getThemeColorOrFallback(
-                    attrRes = MaterialR.attr.colorSurfaceContainer,
-                    fallbackColor = fallbackColor
-                )
-            } else {
-                fallbackColor
-            }
+            // Default theme surfaces are neutral gray only (no dynamic tint),
+            // matching the normal/special key grays.
+            val defaultColor = getColor(com.kazumaproject.core.R.color.keyboard_bg)
             val customColor = customThemeBgColor ?: Color.WHITE
             val backgroundColor = when (keyboardThemeMode) {
                 "custom" -> customColor
@@ -2896,6 +2900,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 suggestionRecyclerView.adapter = suggestionAdapter
                 candidatesRowView.adapter = suggestionAdapterFull
                 refreshCandidateStripContent(candidatesShown = false)
+                refreshZeroQuerySuccessors()
             }
             setMainSuggestionColumn(mainView)
         }
@@ -2936,6 +2941,10 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         flickInputPreviewCoordinator.cancel(restore = false)
         candidateRequestTracker.invalidate()
         candidateRefreshCoordinator.invalidate()
+        zeroQuerySuccessorRequestId.incrementAndGet()
+        zeroQuerySuccessorJob?.cancel()
+        zeroQuerySuccessorCandidates = emptyList()
+        zeroQuerySuccessorLeftContext = ""
         defaultInputFinalizeJob?.cancel()
         defaultInputFinalizeJob = null
         super.onFinishInputView(finishingInput)
@@ -3949,6 +3958,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         // previous conversion tab or candidates.
         if (stringInTail.get().isEmpty() && _inputString.value.isEmpty()) {
             clearSuggestionStateAfterEditorSelectionChange()
+            // カーソル移動・アプリ側確定の後も、左文脈に合う後続候補を下段へ。
+            refreshZeroQuerySuccessors()
         }
         refreshReconversionUi()
     }
@@ -5063,6 +5074,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         currentCandidateStripCandidates = currentCandidateStripCandidates.filterNot(sameWord)
         currentCandidateStripFullCandidates = currentCandidateStripFullCandidates.filterNot(sameWord)
         necookeyPredictionRowCandidates = necookeyPredictionRowCandidates.filterNot(sameWord)
+        zeroQuerySuccessorCandidates = zeroQuerySuccessorCandidates.filterNot(sameWord)
         refreshCandidateStripContent()
     }
 
@@ -8220,6 +8232,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                             candidatesShown = false,
                             resetCandidateTabSelection = resetCandidateTabSelection
                         )
+                        // 未入力: 上段は空状態のまま、下段に後続候補。
+                        refreshZeroQuerySuccessors()
                     }
 
                     CandidateShowFlag.Updating -> {
@@ -9161,7 +9175,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 bottomMargin = tenkeyBottomMarginPreferenceValue ?: 0,
                 positionIsEnd = tenkeyPositionPreferenceValue ?: true,
                 candidateHeight = (candidateViewHeightPreferenceValue ?: 60) + necookeyPredictionRowBudgetDp(),
-                candidateEmptyHeight = candidateViewHeightEmptyPreferenceValue ?: 60,
+                candidateEmptyHeight = (candidateViewHeightEmptyPreferenceValue ?: 60) + necookeyPredictionRowBudgetDp(),
                 keyboardMarginStart = tenkeyStartMarginPreferenceValue ?: 0,
                 keyboardMarginEnd = tenkeyEndMarginPreferenceValue ?: 0
             )
@@ -9172,7 +9186,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 bottomMargin = tenkeyLandScapeBottomMarginPreferenceValue ?: 0,
                 positionIsEnd = tenkeyLandScapePositionPreferenceValue ?: true,
                 candidateHeight = (candidateViewLandScapeHeightPreferenceValue ?: 60) + necookeyPredictionRowBudgetDp(),
-                candidateEmptyHeight = candidateViewLandScapeHeightEmptyPreferenceValue ?: 60,
+                candidateEmptyHeight = (candidateViewLandScapeHeightEmptyPreferenceValue ?: 60) + necookeyPredictionRowBudgetDp(),
                 keyboardMarginStart = tenkeyLandScapeStartMarginPreferenceValue ?: 0,
                 keyboardMarginEnd = tenkeyLandScapeEndMarginPreferenceValue ?: 0
             )
@@ -11203,7 +11217,11 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         necookeyPredictionAdapter?.let { adapter ->
             adapter.setOnItemClickListener { candidate, position ->
                 val insertString = inputString.value
-                if (insertString.isEmpty()) return@setOnItemClickListener
+                if (insertString.isEmpty()) {
+                    // 未入力時の下段は後続候補。そのまま確定する。
+                    commitZeroQuerySuccessor(candidate)
+                    return@setOnItemClickListener
+                }
                 // 変換中に出したままの古い予測行はタップさせない。
                 if (necookeyPredictionRowInput != insertString) return@setOnItemClickListener
                 if (handleChipBarLowerRowClick(candidate)) return@setOnItemClickListener
@@ -11217,8 +11235,21 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             }
             adapter.setOnItemLongClickListener { candidate, position ->
                 val insertString = inputString.value
+                if (insertString.isEmpty()) {
+                    // 後続候補の長押しは学習削除（助詞の定番は学習行が無いので何も出ない）。
+                    if (candidate in zeroQuerySuccessorCandidates &&
+                        shouldShowCandidateLongPressActions(candidate)
+                    ) {
+                        showCandidateLongPressActions(
+                            insertString = candidate.yomi.orEmpty(),
+                            candidate = candidate,
+                            candidatePosition = position,
+                        )
+                    }
+                    return@setOnItemLongClickListener
+                }
                 if (necookeyPredictionRowInput != insertString) return@setOnItemLongClickListener
-                if (insertString.isEmpty() || isNecookeyActionCandidate(candidate) ||
+                if (isNecookeyActionCandidate(candidate) ||
                     ChipBarPresenter.isChipCandidate(candidate)
                 ) {
                     return@setOnItemLongClickListener
@@ -14578,12 +14609,13 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
     private suspend fun lookupNextWords(
         leftContext: String,
         insertString: String,
+        limit: Int = NEXT_WORD_CANDIDATE_LIMIT,
     ): List<NextWordEntity> {
         if (isLearnDictionaryMode != true || leftContext.isBlank()) return emptyList()
         if (insertString.length > NextWordPolicy.MAX_READING_LENGTH) return emptyList()
         return try {
             withContext(Dispatchers.IO) {
-                nextWordRepository.lookup(leftContext, insertString, NEXT_WORD_CANDIDATE_LIMIT)
+                nextWordRepository.lookup(leftContext, insertString, limit)
             }
         } catch (e: CancellationException) {
             throw e
@@ -14591,6 +14623,127 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             Timber.w(e, "next word lookup failed")
             emptyList()
         }
+    }
+
+    /**
+     * 未入力時の後続候補を下段へ（2026-12-29）。上段は戻す／クリップボード等の
+     * 空状態のままにし、下段だけを左文脈の後続語＋助詞で埋める。
+     * 確定直後・カーソル移動・キーボード表示のたびに呼ぶ（80ms でまとめる）。
+     * 学習しない欄・パスワード・プライベートでは左文脈を読まない。
+     */
+    private fun refreshZeroQuerySuccessors() {
+        val requestId = zeroQuerySuccessorRequestId.incrementAndGet()
+        zeroQuerySuccessorJob?.cancel()
+        if (inputString.value.isNotEmpty() || stringInTail.get().isNotEmpty() ||
+            currentInputModeForSession != InputMode.ModeJapanese ||
+            keyboardSymbolViewState.value.isShown || suppressSuggestions ||
+            editorTextSelected || !isLearningWriteEnabled() || !screenContextAllowed()
+        ) {
+            if (zeroQuerySuccessorCandidates.isNotEmpty()) {
+                zeroQuerySuccessorCandidates = emptyList()
+                zeroQuerySuccessorLeftContext = ""
+                runOnMainThread { syncNecookeyPredictionRow(candidatesShown = false) }
+            }
+            return
+        }
+        val connection = currentInputConnection ?: return
+        zeroQuerySuccessorJob = scope.launch {
+            delay(80)
+            if (zeroQuerySuccessorRequestId.get() != requestId) return@launch
+            val leftContext = try {
+                withContext(Dispatchers.IO) {
+                    connection.getTextBeforeCursor(64, 0)?.toString().orEmpty()
+                        .substringAfterLast('\n')
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.w(e, "zero-query successor: left context failed")
+                return@launch
+            }
+            if (zeroQuerySuccessorRequestId.get() != requestId ||
+                inputString.value.isNotEmpty() || stringInTail.get().isNotEmpty()
+            ) {
+                return@launch
+            }
+            val learned = if (leftContext.isBlank()) {
+                emptyList()
+            } else {
+                lookupNextWords(leftContext, "", ZeroQuerySuccessorPolicy.DEFAULT_LIMIT)
+            }
+            if (zeroQuerySuccessorRequestId.get() != requestId ||
+                inputString.value.isNotEmpty() || stringInTail.get().isNotEmpty()
+            ) {
+                return@launch
+            }
+            val candidates = ZeroQuerySuccessorPolicy.plan(leftContext, learned).map { suggestion ->
+                Candidate(
+                    string = suggestion.surface,
+                    type = CANDIDATE_TYPE_NEXT_WORD,
+                    length = suggestion.reading.length.toUByte(),
+                    score = 0,
+                    yomi = suggestion.reading,
+                )
+            }
+            withContext(Dispatchers.Main.immediate) {
+                if (zeroQuerySuccessorRequestId.get() != requestId ||
+                    inputString.value.isNotEmpty() || stringInTail.get().isNotEmpty()
+                ) {
+                    return@withContext
+                }
+                zeroQuerySuccessorLeftContext = leftContext
+                zeroQuerySuccessorCandidates = candidates
+                syncNecookeyPredictionRow(candidatesShown = false)
+            }
+        }
+    }
+
+    /** 下段の後続候補タップ: そのまま確定し、後続語の連なりとして学習して次の後続を出す。 */
+    private fun commitZeroQuerySuccessor(candidate: Candidate) {
+        if (inputString.value.isNotEmpty() || stringInTail.get().isNotEmpty()) return
+        if (candidate !in zeroQuerySuccessorCandidates) return
+        val surface = candidate.commitText
+        if (surface.isEmpty()) return
+        val reading = candidate.yomi?.takeIf { it.isNotEmpty() } ?: surface
+        val leftContext = zeroQuerySuccessorLeftContext
+        zeroQuerySuccessorRequestId.incrementAndGet()
+        zeroQuerySuccessorJob?.cancel()
+        zeroQuerySuccessorCandidates = emptyList()
+        zeroQuerySuccessorLeftContext = ""
+        beginBatchEdit()
+        try {
+            commitText(surface, 1)
+        } finally {
+            endBatchEdit()
+        }
+        if (isLearningWriteEnabled()) {
+            val pairs = NextWordPolicy.pairs(
+                precedingBunsetsu = lastLearnedBunsetsuOutput
+                    ?.takeIf { leftContext.endsWith(it) } ?: leftContext,
+                bunsetsu = listOf(reading to surface),
+                timestamp = System.currentTimeMillis(),
+            )
+            lastLearnedBunsetsuOutput = surface
+            if (pairs.isNotEmpty()) {
+                ioScope.launch {
+                    try {
+                        nextWordRepository.record(pairs)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Timber.w(e, "Saving zero-query successor failed")
+                    }
+                }
+            }
+            if (screenContextAllowed()) {
+                ScreenContextStore.recordCommit(
+                    screenContextPackage(), surface, System.currentTimeMillis(),
+                )
+            }
+        }
+        rememberCommittedTextForReconversion(reading, surface)
+        refreshCandidateStripContent(candidatesShown = false)
+        refreshZeroQuerySuccessors()
     }
 
     private fun analyzeNecookeyBunsetsu(
@@ -14697,14 +14850,30 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         val adapter = necookeyPredictionAdapter ?: return
         // ちらつき対策: 次の読みの変換中（rowInput != 現在の入力）でも行を消さず、
         // 前の候補を出したまま最終結果で差し替える（消す→出すの繰り返しがチカチカになる）。
-        val show = candidatesShown &&
+        val composingShow = candidatesShown &&
             necookeyPredictionRowInput.isNotEmpty() &&
             inputString.value.isNotEmpty() &&
             shouldUseNecookeyTwoRowBar()
+        // 未入力時は下段に後続候補、上段は戻す／クリップボード等の空状態のまま。
+        val successorShow = !composingShow &&
+            inputString.value.isEmpty() &&
+            stringInTail.get().isEmpty() &&
+            zeroQuerySuccessorCandidates.isNotEmpty() &&
+            currentInputModeForSession == InputMode.ModeJapanese &&
+            !keyboardSymbolViewState.value.isShown &&
+            !suppressSuggestions &&
+            shouldUseNecookeyTwoRowBar()
+        val show = composingShow || successorShow
+        val rowCandidates = if (successorShow) {
+            zeroQuerySuccessorCandidates
+        } else {
+            necookeyPredictionRowCandidates
+        }
         // 変換中の古い候補は表示だけ残す。タップはクリック側で止める
         // （isEnabled を切り替えると見た目が毎打鍵で変わってちらつくため）。
         syncNecookeyChipStrip(binding, show)
-        syncNecookeyKanaButton(binding, show)
+        // 「かな」は変換中だけ。後続候補のときは上段右端を空状態のままにする。
+        syncNecookeyKanaButton(binding, composingShow)
         if (!show) {
             if (row.visibility != View.GONE) row.visibility = View.GONE
             if (adapter.suggestions.isNotEmpty()) adapter.suggestions = emptyList()
@@ -14726,8 +14895,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 row.layoutParams = params
             }
         }
-        if (adapter.suggestions != necookeyPredictionRowCandidates) {
-            adapter.suggestions = necookeyPredictionRowCandidates
+        if (adapter.suggestions != rowCandidates) {
+            adapter.suggestions = rowCandidates
             row.scrollToPosition(0)
         }
         if (row.visibility != View.VISIBLE) row.visibility = View.VISIBLE
@@ -16484,7 +16653,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         val listParams = list.layoutParams as? ConstraintLayout.LayoutParams ?: return
         if (show) {
             if (kana.visibility != wantVisible) {
-                kana.setTextColor(resolveCandidatePanelColors().text)
+                kana.setTextColor(SpecialKeyColors.TEXT)
                 kana.visibility = wantVisible
             }
             if (visParams.topToTop != R.id.necookey_prediction_row) {
@@ -16507,7 +16676,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 visParams.bottomToBottom = necookeyVisibilityOriginalBottomToBottom
                     ?: ConstraintLayout.LayoutParams.UNSET
                 necookeyVisibilityOriginalBottomToBottom = null
-                visParams.topMargin = applicationContext.dpToPx(6)
+                visParams.topMargin = applicationContext.dpToPx(8)
                 vis.layoutParams = visParams
             }
             if (listParams.endToStart != R.id.suggestion_visibility) {

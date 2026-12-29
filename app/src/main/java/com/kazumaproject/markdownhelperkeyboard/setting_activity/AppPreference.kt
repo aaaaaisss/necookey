@@ -10,6 +10,7 @@ import androidx.preference.PreferenceManager
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import com.kazumaproject.core.domain.skin.KeyboardSkinId
+import com.kazumaproject.core.ui.NormalKeyColors
 import com.kazumaproject.core.ui.SpecialKeyColors
 import com.kazumaproject.core.data.clicked_symbol.SymbolMode
 import com.kazumaproject.core.domain.flick.FlickThresholdShape
@@ -126,9 +127,9 @@ object AppPreference {
     private val SYSTEM_DICTIONARY_PREDICTION_ENABLE_PREFERENCE =
         Pair("system_dictionary_prediction_enable_preference", true)
     private val PREDICTION_MINIMUM_INPUT_LENGTH_PREFERENCE =
-        Pair("prediction_minimum_input_length_preference", 3)
+        Pair("prediction_minimum_input_length_preference", 2)
     private val SYSTEM_PREDICTION_CANDIDATE_LIMIT_PREFERENCE =
-        Pair("system_prediction_candidate_limit_preference", 4)
+        Pair("system_prediction_candidate_limit_preference", 8)
     private val PREDICTION_LOOKAHEAD_CHARACTER_COUNT_PREFERENCE =
         Pair("prediction_lookahead_preference", PREDICTION_LOOKAHEAD_CHARACTER_COUNT_DEFAULT)
     private val PREDICTION_AGGRESSIVENESS_PREFERENCE =
@@ -296,11 +297,11 @@ object AppPreference {
     private val KEYBOARD_THEME_MODE =
         Pair("keyboard_theme_mode_preference", "default") // default, light, dark, custom
     private val CUSTOM_THEME_BG_COLOR = Pair("custom_theme_bg_color_preference", Color.WHITE)
-    private val CUSTOM_THEME_KEY_COLOR = Pair("custom_theme_key_color_preference", Color.LTGRAY)
+    private val CUSTOM_THEME_KEY_COLOR = Pair("custom_theme_key_color_preference", NormalKeyColors.BACKGROUND)
     private val CUSTOM_THEME_SPECIAL_KEY_COLOR =
         Pair("custom_theme_special_key_color_preference", SpecialKeyColors.BACKGROUND)
     private val CUSTOM_THEME_KEY_TEXT_COLOR =
-        Pair("custom_theme_key_text_color_preference", Color.BLACK)
+        Pair("custom_theme_key_text_color_preference", NormalKeyColors.TEXT)
     private val CUSTOM_THEME_SPECIAL_KEY_TEXT_COLOR =
         Pair("custom_theme_special_key_text_color_preference", SpecialKeyColors.TEXT)
     private val CUSTOM_THEME_CANDIDATE_TEXT_COLOR =
@@ -1021,9 +1022,9 @@ object AppPreference {
         }
 
     var prediction_minimum_input_length_preference: Int
-        get() = PREDICTION_MINIMUM_INPUT_LENGTH_PREFERENCE.second.coerceIn(3, 8) // 予測設定UI削除: 既定値に固定
+        get() = PREDICTION_MINIMUM_INPUT_LENGTH_PREFERENCE.second.coerceIn(2, 8) // 予測設定UI削除: 既定値に固定
         set(value) = preferences.edit {
-            it.putInt(PREDICTION_MINIMUM_INPUT_LENGTH_PREFERENCE.first, value.coerceIn(3, 8))
+            it.putInt(PREDICTION_MINIMUM_INPUT_LENGTH_PREFERENCE.first, value.coerceIn(2, 8))
         }
 
     var system_prediction_candidate_limit_preference: Int

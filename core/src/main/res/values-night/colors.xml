@@ -10,23 +10,26 @@
     <color name="white">#FFFFFFFF</color>
     <color name="gray">#66708090</color>
 
-    <color name="keyboard_bg">#1C1F23</color>
-    <color name="keyboard_key_bg">#212529</color>
-    <color name="suggestion_view_bg">#1C1F23</color>
-    <color name="main_text_color">#D1D1D1</color>
-    <color name="sub_text_color">#4b595e</color>
-    <color name="keyboard_boarder_color">#3a3a3a</color>
+    <color name="keyboard_bg">#191919</color>
+    <color name="keyboard_key_bg">#2E2E2E</color>
+    <color name="suggestion_view_bg">#191919</color>
+    <color name="main_text_color">#F2F2F2</color>
+    <color name="sub_text_color">#A6A6A6</color>
+    <color name="keyboard_boarder_color">#3D3D3D</color>
     <color name="keyboard_icon_color">#B8B8B8</color>
     <color name="keyboard_prev_char_icon_color">#A5AFBF</color>
     <color name="keyboard_prev_char_icon_disabled_color">#A5AFBF</color>
     <color name="keyboard_enter_key_color">#FFFFFF</color>
 
-    <!-- 特殊キーは濃いグレー＋白文字に統一（ライト/ナイト共通） -->
+    <!-- キーは無彩色グレーだけに統一。通常=中間グレー、特殊=濃いグレー＋白文字 -->
+    <color name="normal_key_bg">#2E2E2E</color>
+    <color name="normal_key_pressed">#454545</color>
+    <color name="normal_key_text">#FFFFFF</color>
     <color name="special_key_bg">#3D3D3D</color>
     <color name="special_key_pressed">#545454</color>
     <color name="special_key_text">#FFFFFF</color>
 
-    <color name="qwerty_sub_text_color">#A5AFBF</color>
+    <color name="qwerty_sub_text_color">#A6A6A6</color>
 
     <color name="keyboard_icon_color_second">#929292</color>
 
@@ -52,13 +55,13 @@
     <color name="navy">#22303c</color>
 
     <color name="qwety_bg_color">#000000</color>
-    <color name="qwety_key_bg_color">#2D3134</color>
+    <color name="qwety_key_bg_color">#2E2E2E</color>
     <color name="qwety_key_bg_color_2">#3D3D3D</color>
-    <color name="keyShadowColor">#801C1F23</color>
+    <color name="keyShadowColor">#33000000</color>
     <color name="specialKeyShadowColor">#1A1D21</color>
-    <color name="qwety_suggestion_bg_color">#B8BFC9</color>
+    <color name="qwety_suggestion_bg_color">#454545</color>
 
-    <color name="qwety_cap_on_bg_color">#B8BFC9</color>
+    <color name="qwety_cap_on_bg_color">#454545</color>
 
     <color name="enter_key_bg">#C9E7FD</color>
     <color name="enter_key_press">#545454</color>
@@ -70,7 +73,7 @@
     <color name="selectedTabColor">#C9E7FD</color>
     <color name="tab_selected">#C9E7FD</color>
     <color name="tab_unselected">#B8B8B8</color>
-    <color name="button_color">#2D3134</color>
+    <color name="button_color">#454545</color>
     <color name="symbol_text_color">#B8B8B8</color>
 
     <!-- 紫系 -->

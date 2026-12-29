@@ -461,7 +461,7 @@ class CrossFlickPopupView(context: Context) : FrameLayout(context), KeyboardFont
         val all = candidates.map { it.second }
         val bounds = doubleArrayOf(0.0, 0.0, width.toDouble(), height.toDouble())
         fun polygonPath(polygon: List<AdaptiveKeyShape.Pt>): Path =
-            roundedCellPath(polygon, insetPx = 1.5f * density, cornerRadiusPx = 12f * density)
+            roundedCellPath(polygon, insetPx = 1.5f * density, cornerRadiusPx = 16f * density)
         val polygons = candidates.mapNotNull { (dir, self) ->
             val polygon = AdaptiveKeyShape.visualCellPolygon(
                 self, all, bounds, applyShape = false,
