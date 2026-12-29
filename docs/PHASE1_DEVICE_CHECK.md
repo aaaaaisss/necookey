@@ -60,7 +60,10 @@
 - `classical_kept`: 受け入れず古典のまま確定（無視と、下段で古典を
   明示選択した場合の両方。明示選択の回数は `explicit_classical` に別掲）
 - `other`: どちらでもない表記・かな確定で確定
-- `abandoned`: 確定せず次文の印が来た（ラベルなし。分母に入れない）
+- `abandoned`: ラベルを決められなかった印（分母に入れない）。印は文の途中で付くので、
+  続きを打って読みが伸びても共通接頭の中の印は保たれ、確定・送信時の最終表記で
+  ラベルが決まる。abandoned になるのは無関係な読みに移った・印の中が編集された場合で、
+  内訳は `teacher_abandoned_by:` 行（next_sentence / reading_edited / commit_unrelated 等）
 - `rate = accepted / (accepted+reverted+classical_kept+other)`
 
 相手文配線（2026-12-29、既定オフ）: 設定「相手の文をAIに渡す」をオンにすると、
@@ -103,7 +106,8 @@
 集計ファイル全体を貼れば足りるが、特に見るのは:
 - `teacher: shown / pending / explicit_classical`
 - `teacher_all` と `teacher_decision[AUTO_ADOPT]`・`[MARK]` の n と rate
-- `teacher_implicit:` の経路別件数（`external_end` = 確定せず送信等で確定した分）
+- `teacher_implicit:` の経路別件数（`external_end` = 確定せず送信等で確定した分）と
+  `teacher_abandoned_by:` の理由別件数（abandoned が増える場合はこちらで切り分ける）
 - `teacher_p[...]` 各帯の n と rate（pが高い帯ほど rate が高いか＝校正）
 - `teacher_span_margin[present]` と `[absent]` の n（区間margin充填確認）
 - `teacher_margin[...]` 各帯の n と rate

@@ -84,6 +84,10 @@
 
 実機確認: 診断ログの `teacher_implicit:` 行に経路別の件数が出る。普段どおり
 確定せずに送信して `external_end` が増え、`teacher_all` の abandoned が増えなければ効いている。
+なお印は打鍵が150ms止まった時点で文の途中の接頭に付くため、続きを打って読みが
+伸びた時点で印を捨てると通常の打ち方ではほぼ全件 abandoned になる（実機95/98、
+2026-12-29）。教師の pending は共通接頭の中の印を保持し、確定・送信時の最終表記で
+ラベルを決める。abandoned の理由は `teacher_abandoned_by:` 行に出る。
 
 ## 打ち直しを負の教師に（2026-11-01、IDEAS_NEXT_ACCURACY 4、`learning/RetypeCorrection.kt`）
 - 確定直後の後退で学習を取り消したとき（`revertLearningOnImmediateBackspace`）、その確定の読み・表記・文節を

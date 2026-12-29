@@ -103,12 +103,12 @@ class Phase1DiagnosticsTest {
             Phase1Diagnostics.noteTeacherExplicitClassical(0, 2)
             Phase1Diagnostics.resolveTeacherOnCommit(listOf(Triple(0, 2, "古典")))
             // 次文が来たら未確定は abandoned。保護区間は表示されず pending にならない。
-            Phase1Diagnostics.beginTeacher("よみ4", listOf(decision(0.9, 900.0)), setOf(0 to 2))
+            Phase1Diagnostics.beginTeacher("かきく", listOf(decision(0.9, 900.0)), setOf(0 to 2))
             val protectedDecision = S9Discriminator.ShadowDecision(
                 0, 2, "辞書", "別", 0.9, true,
                 ProtectedSegments.Decision.KEEP_CLASSICAL, margin = 800.0,
             )
-            Phase1Diagnostics.beginTeacher("よみ5", listOf(protectedDecision), emptySet())
+            Phase1Diagnostics.beginTeacher("さしす", listOf(protectedDecision), emptySet())
             val s = Phase1Diagnostics.summary()
             assertTrue(s.contains("teacher: shown=4 pending=0 explicit_classical=1"))
             assertTrue(s.contains("teacher_all: n=4 accepted=1 reverted=1 classical_kept=1 other=0 abandoned=1 rate=0.333"))
@@ -231,6 +231,82 @@ class Phase1DiagnosticsTest {
             Phase1Diagnostics.reset()
             repeat(600) { Phase1Diagnostics.recordKeystrokeLatency(5, predictionMs = 1) }
             assertTrue(Phase1Diagnostics.summary().contains("len<=8 pred_n=512"))
+        } finally {
+            Phase1Diagnostics.enabled = false
+            Phase1Diagnostics.reset()
+        }
+    }
+
+    @Test
+    fun teacherSurvivesReadingExtensionUntilSend() {
+        // 実機 95/98 abandoned の再現と修正: 印は文の途中の接頭で付き、続きを
+        // 打って読みが伸びてから未確定のまま送信されるのが通常の打ち方。
+        Phase1Diagnostics.enabled = true
+        Phase1Diagnostics.reset()
+        try {
+            fun decision(start: Int, end: Int, classical: String, s9: String) =
+                S9Discriminator.ShadowDecision(
+                    start, end, classical, s9, 0.9, false,
+                    ProtectedSegments.Decision.AUTO_ADOPT, margin = 1500.0,
+                )
+            // 接頭で印 → 続きを打って同じ範囲に付き直し（shown は二重に数えない）
+            // → さらに伸びて新しい範囲にも印 → 未確定のまま送信（external_end）。
+            Phase1Diagnostics.beginTeacher(
+                "なおす", listOf(decision(0, 3, "直す", "治す")), setOf(0 to 3))
+            Phase1Diagnostics.beginTeacher(
+                "なおすつもり", listOf(decision(0, 3, "直す", "治す")), setOf(0 to 3))
+            Phase1Diagnostics.beginTeacher(
+                "なおすつもりだった",
+                listOf(
+                    decision(0, 3, "直す", "治す"),
+                    decision(3, 6, "積もり", "つもり"),
+                ),
+                setOf(0 to 3, 3 to 6),
+            )
+            var s = Phase1Diagnostics.summary()
+            assertTrue(s, s.contains("teacher: shown=2 pending=2"))
+            assertTrue(s, s.contains("abandoned=0"))
+            // 区切りが合体していても最終表記で切り分ける（直す=古典のまま、
+            // つもり=S9表記で送られたので accepted）。
+            Phase1Diagnostics.resolveTeacherOnCommit(
+                listOf(Triple(0, 6, "直すつもり"), Triple(6, 9, "だった")),
+                reading = "なおすつもりだった", implicitRoute = "external_end",
+            )
+            s = Phase1Diagnostics.summary()
+            assertTrue(s, s.contains(
+                "teacher_all: n=2 accepted=1 reverted=0 classical_kept=1 other=0 abandoned=0"))
+            assertTrue(s, s.contains("teacher_implicit: external_end=2"))
+
+            // 付き直しが無くても、確定読みが印の読みの続きなら照合する。
+            Phase1Diagnostics.beginTeacher(
+                "なおす", listOf(decision(0, 3, "直す", "治す")), setOf(0 to 3))
+            Phase1Diagnostics.resolveTeacherOnCommit(
+                listOf(Triple(0, 3, "治す"), Triple(3, 5, "予定")),
+                reading = "なおすよてい", implicitRoute = "enter",
+            )
+            s = Phase1Diagnostics.summary()
+            assertTrue(s, s.contains("teacher_all: n=3 accepted=2"))
+            assertTrue(s, s.contains("abandoned=0"))
+            assertTrue(s, s.contains("enter=1"))
+
+            // 印より後ろの編集では保ち、印の中の編集では abandoned（理由つき）。
+            Phase1Diagnostics.beginTeacher(
+                "なおすか", listOf(decision(0, 3, "直す", "治す")), setOf(0 to 3))
+            Phase1Diagnostics.beginTeacher(
+                "なおすき", listOf(decision(0, 3, "直す", "治す")), setOf(0 to 3))
+            Phase1Diagnostics.resolveTeacherOnCommit(
+                listOf(Triple(0, 3, "直す"), Triple(3, 4, "き")),
+                reading = "なおすき",
+            )
+            Phase1Diagnostics.beginTeacher(
+                "なおす", listOf(decision(0, 3, "直す", "治す")), setOf(0 to 3))
+            Phase1Diagnostics.beginTeacher(
+                "なかす", listOf(decision(0, 3, "泣かす", "鳴かす")), setOf(0 to 3))
+            s = Phase1Diagnostics.summary()
+            assertTrue(s, s.contains("teacher: shown=6 pending=1"))
+            assertTrue(s, s.contains("abandoned=1"))
+            assertTrue(s, s.contains("teacher_abandoned_by: reading_edited=1"))
+            assertTrue(!s.contains("なおす") && !s.contains("直す"))
         } finally {
             Phase1Diagnostics.enabled = false
             Phase1Diagnostics.reset()

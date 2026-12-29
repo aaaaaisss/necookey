@@ -80,14 +80,15 @@ object Phase1Diagnostics {
     // ---- 実機受け入れ教師（2026-12-28）----
     // 印が出た区間について、利用者の最終行動を判別器p・marginと結び付けて数える。
     // pending はメモリ内だけ（表記は照合用に保持し、集計ファイル・summaryには出さない）。
-    // 確定で確定（finalize）し、次文の印が来たら未確定分は abandoned として数える。
+    // 確定で確定（finalize）する。印は文の途中で付くので、続きを打って読みが伸びても
+    // 共通接頭の中の印は保ち、無関係な読み・印の中の編集でだけ abandoned にする。
     enum class TeacherOutcome { ACCEPTED, REVERTED, CLASSICAL_KEPT, OTHER, ABANDONED }
 
     private class PendingMark(
-        val start: Int, val end: Int, val prob: Double,
-        val decision: ProtectedSegments.Decision, val margin: Double,
-        val spanMarginPresent: Boolean,
-        val classicalSurface: String, val s9Surface: String,
+        val start: Int, val end: Int, var prob: Double,
+        var decision: ProtectedSegments.Decision, var margin: Double,
+        var spanMarginPresent: Boolean,
+        var classicalSurface: String, var s9Surface: String,
     ) {
         var provisional: TeacherOutcome? = null
         var everAccepted = false
@@ -99,6 +100,9 @@ object Phase1Diagnostics {
     private var teacherExplicitClassical = 0
     // 確定せずに終わった経路（送信・欄離脱・確定キーで触っていない等）で確定した印の件数（経路名→件数）。
     private val teacherImplicitByRoute = HashMap<String, Int>()
+    // abandoned の理由別件数（next_sentence / reading_edited / commit_unrelated 等）。
+    // 「確定経路が来ていない」のか「読みが変わって照合を捨てた」のかを実機で切り分ける。
+    private val teacherAbandonedByReason = HashMap<String, Int>()
     // [outcome ordinal] 件数。p帯・判定・spanMargin有無・margin帯ごとにも同じ形で持つ。
     private val teacherByOutcome = IntArray(TeacherOutcome.values().size)
     private val teacherByPBucket = Array(P_BUCKETS.size) { IntArray(TeacherOutcome.values().size) }
@@ -151,6 +155,7 @@ object Phase1Diagnostics {
         keystrokeStale.fill(0); keystrokePredictionSkipped.fill(0)
         teacherReading = null; teacherPending.clear()
         teacherShown = 0; teacherExplicitClassical = 0; teacherImplicitByRoute.clear()
+        teacherAbandonedByReason.clear()
         teacherByOutcome.fill(0)
         teacherByPBucket.forEach { it.fill(0) }
         teacherByDecision.clear()
@@ -329,11 +334,28 @@ object Phase1Diagnostics {
     }
 
 
+    /** 読み同士の共通接頭の長さ。印の範囲がここに収まれば位置は変わっていない。 */
+    private fun commonPrefixLength(a: String, b: String): Int {
+        val n = minOf(a.length, b.length)
+        var i = 0
+        while (i < n && a[i] == b[i]) i++
+        return i
+    }
+
     /**
      * 印が表示された文の教師収集を開始する。[shownSpans] は実際に表示された印の範囲
-     * （保護区間は表示されないのでラベルは付かない）。同じ読み・同じ範囲で再計算
-     * された場合は進行中の pending を保ち、二重に数えない。前文の未確定分は
-     * ABANDONED として確定する。表記は照合用にメモリ内だけに置く。
+     * （保護区間は表示されないのでラベルは付かない）。表記は照合用にメモリ内だけに置く。
+     *
+     * 印は打鍵が停止判定（150ms）止まった時点で付くので、たいてい
+     * 文の途中（接頭の読み）で表示され、その後続きを打って読みが伸びる。読みが
+     * 変わっただけで前回の印を abandoned にすると、通常の打ち方ではほぼ全件が
+     * abandoned になる（実機 95/98、2026-12-29）。そのため、共通接頭の中に収まる
+     * 印（位置が変わっていない印）は読みが伸びても・末尾が消えても・印より後ろが
+     * 編集されても pending のまま保ち、確定時に最終表記でラベルを決める。
+     * 同じ範囲に印が付き直した場合は最新の判定で更新し、shown は二重に数えない
+     * （利用者が既に操作した印は、操作対象だった表記のまま保つ）。
+     * 共通接頭の外に出た印（印の中・前が編集された）と、無関係な読みの印だけを
+     * abandoned にする。
      */
     fun beginTeacher(
         reading: String,
@@ -343,18 +365,34 @@ object Phase1Diagnostics {
         if (!enabled) return
         synchronized(lock) {
             val labelable = decisions.filter { !it.protected && (it.start to it.end) in shownSpans }
-            if (teacherReading == reading &&
-                teacherPending.map { it.start to it.end }.toSet() ==
-                labelable.map { it.start to it.end }.toSet()
-            ) return
-            finalizeTeacherLocked { TeacherOutcome.ABANDONED }
+            val prev = teacherReading
+            if (prev != null && teacherPending.isNotEmpty()) {
+                val common = commonPrefixLength(prev, reading)
+                val stale = teacherPending.filter { it.end > common }
+                if (stale.isNotEmpty()) {
+                    finalizeTeacherLocked(stale, { TeacherOutcome.ABANDONED }) {
+                        if (common == 0) "next_sentence" else "reading_edited"
+                    }
+                }
+            }
             teacherReading = reading
             for (d in labelable) {
-                teacherPending += PendingMark(
-                    d.start, d.end, d.prob, d.decision, d.margin,
-                    d.spanMargin != null, d.classicalSurface, d.s9Surface,
-                )
-                teacherShown++
+                val existing = teacherPending.firstOrNull { it.start == d.start && it.end == d.end }
+                if (existing == null) {
+                    teacherPending += PendingMark(
+                        d.start, d.end, d.prob, d.decision, d.margin,
+                        d.spanMargin != null, d.classicalSurface, d.s9Surface,
+                    )
+                    teacherShown++
+                } else if (existing.provisional == null && !existing.everAccepted) {
+                    // 同じ範囲への付き直し: 最新の印（判定・表記）で更新する。
+                    existing.prob = d.prob
+                    existing.decision = d.decision
+                    existing.margin = d.margin
+                    existing.spanMarginPresent = d.spanMargin != null
+                    existing.classicalSurface = d.classicalSurface
+                    existing.s9Surface = d.s9Surface
+                }
             }
         }
     }
@@ -397,12 +435,17 @@ object Phase1Diagnostics {
      * 確定時の最終ラベル確定。[finalChips] は (読みの開始, 終了, 表記) で、読み全体を
      * 隙間なく覆う区間（チップ・候補の変換区間・文節）。暫定ラベルがあればそれを、
      * 無ければ印の範囲を覆う区間の表記を繋いで照合する（印が区間をまたいでも、
-     * 全体候補 1 区間でも同じ）。範囲をちょうど覆えなければ古典のままとして数える。
+     * 全体候補 1 区間でも同じ）。区切りが変わって印の範囲をちょうど覆えない場合は、
+     * 印に重なる区間の表記に古典／S9 のどちらが含まれるかで分ける（両方・どちらも
+     * 無ければ OTHER）。覆う区間自体が無ければ古典のままとして数える。
      *
-     * [reading] を渡すと、その読みの印だけを確定する。別の読みの未確定分が残っていたら
-     * この確定のものではないので ABANDONED にする（次文の確定で前文を誤って
-     * 受け入れ／却下として数えない）。
-     * [implicitRoute] は確定操作なしで終わった経路名（送信・欄離脱など）。集計に残す。
+     * [reading] は確定した読み全体。印は文の途中の接頭で付くことが多いので、
+     * 確定読みが印の読みより長くても（続きを打って送信）、共通接頭の中に収まる印は
+     * そのまま照合する。共通接頭の外の印（印の中・前が編集された／末尾削除で
+     * 消えた範囲）は、この確定のものとは言えないので ABANDONED にする
+     * （次文の確定で前文を受け入れ／却下と誤って数えないための歯止めは残す）。
+     * [implicitRoute] は確定操作なしで終わった経路名（送信・欄離脱など）。
+     * 実際にラベルが確定した印の件数だけを集計に残す。
      */
     fun resolveTeacherOnCommit(
         finalChips: List<Triple<Int, Int, String>>,
@@ -411,48 +454,89 @@ object Phase1Diagnostics {
     ) {
         if (!enabled) { synchronized(lock) { teacherPending.clear(); teacherReading = null }; return }
         synchronized(lock) {
-            if (reading != null && teacherReading != null && teacherReading != reading) {
-                finalizeTeacherLocked { TeacherOutcome.ABANDONED }
-                teacherReading = null
-                return
+            val common = if (reading != null && teacherReading != null) {
+                commonPrefixLength(teacherReading!!, reading)
+            } else {
+                Int.MAX_VALUE
             }
-            if (implicitRoute != null && teacherPending.isNotEmpty()) {
-                teacherImplicitByRoute[implicitRoute] =
-                    (teacherImplicitByRoute[implicitRoute] ?: 0) + teacherPending.size
-            }
-            finalizeTeacherLocked { m ->
-                m.provisional ?: run {
-                    val covering = finalChips
-                        .filter { it.first >= m.start && it.second <= m.end }
-                        .sortedBy { it.first }
-                    val surface = if (covering.isNotEmpty() &&
-                        covering.first().first == m.start && covering.last().second == m.end &&
-                        covering.zipWithNext().all { (a, b) -> a.second == b.first }
-                    ) {
-                        covering.joinToString("") { it.third }
-                    } else {
-                        null
-                    }
-                    when (surface) {
-                        null, m.classicalSurface -> TeacherOutcome.CLASSICAL_KEPT
-                        m.s9Surface -> TeacherOutcome.ACCEPTED
-                        else -> TeacherOutcome.OTHER
-                    }
+            if (implicitRoute != null) {
+                val resolved = teacherPending.count { it.end <= common }
+                if (resolved > 0) {
+                    teacherImplicitByRoute[implicitRoute] =
+                        (teacherImplicitByRoute[implicitRoute] ?: 0) + resolved
                 }
             }
+            finalizeTeacherLocked(
+                outcomeOf = { m ->
+                    if (m.end > common) {
+                        TeacherOutcome.ABANDONED
+                    } else {
+                        m.provisional ?: run {
+                            val covering = finalChips
+                                .filter { it.first >= m.start && it.second <= m.end }
+                                .sortedBy { it.first }
+                            val surface = if (covering.isNotEmpty() &&
+                                covering.first().first == m.start && covering.last().second == m.end &&
+                                covering.zipWithNext().all { (a, b) -> a.second == b.first }
+                            ) {
+                                covering.joinToString("") { it.third }
+                            } else {
+                                null
+                            }
+                            if (surface != null) {
+                                when (surface) {
+                                    m.classicalSurface -> TeacherOutcome.CLASSICAL_KEPT
+                                    m.s9Surface -> TeacherOutcome.ACCEPTED
+                                    else -> TeacherOutcome.OTHER
+                                }
+                            } else {
+                                // 区切りが変わって印の範囲をちょうど覆えない（文が伸びて
+                                // 区間が合体した等）。重なる区間の表記で切り分ける。
+                                val overlapping = finalChips
+                                    .filter { it.first < m.end && it.second > m.start }
+                                    .sortedBy { it.first }
+                                if (overlapping.isEmpty()) {
+                                    TeacherOutcome.CLASSICAL_KEPT
+                                } else {
+                                    val joined = overlapping.joinToString("") { it.third }
+                                    val hasClassical = m.classicalSurface.isNotEmpty() &&
+                                        joined.contains(m.classicalSurface)
+                                    val hasS9 = m.s9Surface.isNotEmpty() &&
+                                        joined.contains(m.s9Surface)
+                                    when {
+                                        hasS9 && !hasClassical -> TeacherOutcome.ACCEPTED
+                                        hasClassical && !hasS9 -> TeacherOutcome.CLASSICAL_KEPT
+                                        else -> TeacherOutcome.OTHER
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                abandonedReasonOf = { if (common == 0) "commit_unrelated" else "reading_edited" },
+            )
             teacherReading = null
         }
     }
 
-    /** かな確定など、チップ表記で確定しなかった場合（全て OTHER）。[reading] の照合は [resolveTeacherOnCommit] と同じ。 */
+    /**
+     * かな確定など、チップ表記で確定しなかった場合（共通接頭の中の印は全て OTHER）。
+     * [reading] の照合は [resolveTeacherOnCommit] と同じ。
+     */
     fun resolveTeacherOther(reading: String? = null) {
         if (!enabled) { synchronized(lock) { teacherPending.clear(); teacherReading = null }; return }
         synchronized(lock) {
-            if (reading != null && teacherReading != null && teacherReading != reading) {
-                finalizeTeacherLocked { TeacherOutcome.ABANDONED }
+            val common = if (reading != null && teacherReading != null) {
+                commonPrefixLength(teacherReading!!, reading)
             } else {
-                finalizeTeacherLocked { TeacherOutcome.OTHER }
+                Int.MAX_VALUE
             }
+            finalizeTeacherLocked(
+                outcomeOf = { m ->
+                    if (m.end > common) TeacherOutcome.ABANDONED else TeacherOutcome.OTHER
+                },
+                abandonedReasonOf = { if (common == 0) "other_unrelated" else "reading_edited" },
+            )
             teacherReading = null
         }
     }
@@ -532,9 +616,19 @@ object Phase1Diagnostics {
         }
     }
 
-    private fun finalizeTeacherLocked(outcomeOf: (PendingMark) -> TeacherOutcome) {
-        for (m in teacherPending) {
+    private fun finalizeTeacherLocked(
+        marks: List<PendingMark> = teacherPending.toList(),
+        outcomeOf: (PendingMark) -> TeacherOutcome,
+        abandonedReasonOf: (PendingMark) -> String? = { null },
+    ) {
+        for (m in marks) {
             val o = outcomeOf(m)
+            if (o == TeacherOutcome.ABANDONED) {
+                abandonedReasonOf(m)?.let { reason ->
+                    teacherAbandonedByReason[reason] =
+                        (teacherAbandonedByReason[reason] ?: 0) + 1
+                }
+            }
             teacherByOutcome[o.ordinal]++
             val pb = P_BUCKETS.indexOfFirst { m.prob >= it.first && m.prob < it.second }
                 .takeIf { it >= 0 } ?: P_BUCKETS.lastIndex
@@ -550,7 +644,7 @@ object Phase1Diagnostics {
                 a[if (o == TeacherOutcome.ACCEPTED) 0 else 1]++
             }
         }
-        teacherPending.clear()
+        teacherPending.removeAll(marks.toSet())
     }
 
     private fun percentile(samples: List<Long>, p: Double): Long {
@@ -687,6 +781,12 @@ object Phase1Diagnostics {
         if (teacherImplicitByRoute.isNotEmpty()) {
             sb.appendLine(
                 "teacher_implicit: " + teacherImplicitByRoute.entries
+                    .sortedBy { it.key }.joinToString(" ") { "${it.key}=${it.value}" }
+            )
+        }
+        if (teacherAbandonedByReason.isNotEmpty()) {
+            sb.appendLine(
+                "teacher_abandoned_by: " + teacherAbandonedByReason.entries
                     .sortedBy { it.key }.joinToString(" ") { "${it.key}=${it.value}" }
             )
         }
