@@ -237,4 +237,43 @@ class NecookeyCandidateBarTest {
     fun emptyInputGivesEmptyBar() {
         assertEquals(TwoRowCandidateBar.EMPTY, TwoRowCandidateBarPlanner.plan("", conversionList, null, null, conversionList))
     }
+
+    // ---------------------------------------------------------------- 長文高速化（2026-12-29）
+
+    @Test
+    fun predictionEngineSkippedOnlyOver20Chars() {
+        val config = NecookeyCandidateBarConfig.DEFAULT
+        assertFalse(config.shouldSkipPredictionEngine(0))
+        assertFalse(config.shouldSkipPredictionEngine(20))
+        assertTrue(config.shouldSkipPredictionEngine(21))
+        assertTrue(config.shouldSkipPredictionEngine(100))
+    }
+
+    @Test
+    fun conversionNBestCappedOnlyForLongReadings() {
+        val config = NecookeyCandidateBarConfig.DEFAULT
+        // 20字以下は従来どおり maxOf(設定値 ?: 4, conversionNBest=8)
+        assertEquals(8, config.conversionNBestFor(20, null))
+        assertEquals(8, config.conversionNBestFor(1, 4))
+        assertEquals(12, config.conversionNBestFor(20, 12))
+        // 21〜32字は6、33字以上は4（設定で大きくしていても上限が効く）
+        assertEquals(6, config.conversionNBestFor(21, null))
+        assertEquals(6, config.conversionNBestFor(32, 12))
+        assertEquals(4, config.conversionNBestFor(33, null))
+        assertEquals(4, config.conversionNBestFor(100, 12))
+        // conversionNBest 自体が小さい設定では、長い読みでも増やさない
+        val small = NecookeyCandidateBarConfig(conversionNBest = 3)
+        assertEquals(4, small.conversionNBestFor(20, null))
+        assertEquals(4, small.conversionNBestFor(21, null))
+        assertEquals(4, small.conversionNBestFor(33, null))
+    }
+
+    @Test
+    fun hybridReadingLengthCappedAt48() {
+        val config = NecookeyCandidateBarConfig.DEFAULT
+        assertTrue(config.isHybridReadingLength(2))
+        assertTrue(config.isHybridReadingLength(48))
+        assertFalse(config.isHybridReadingLength(49))
+        assertFalse(config.isHybridReadingLength(100))
+    }
 }

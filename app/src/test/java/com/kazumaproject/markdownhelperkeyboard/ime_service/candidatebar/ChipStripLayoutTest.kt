@@ -288,4 +288,116 @@ class ChipStripLayoutTest {
         assertEquals(listOf(ChipStripLayout.Box(6f, 46f)), c.chips)
     }
 
+    // ---- 読み仮名（ルビ）の割り当て ----
+
+    private fun ruby(label: String, reading: String) =
+        ChipStripLayout.rubySegments(label, reading).map { it.label to it.reading }
+
+    @Test
+    fun rubySegmentsAlignReadingOverKanjiRuns() {
+        // 送り仮名の上には読みを載せない
+        assertEquals(listOf("食" to "た", "べる" to ""), ruby("食べる", "たべる"))
+        assertEquals(
+            listOf("学校" to "がっこう", "行" to "い", "った" to ""),
+            ruby("学校行った", "がっこういった"),
+        )
+        // 全部漢字なら全体に読み全体
+        assertEquals(listOf("治療" to "ちりょう"), ruby("治療", "ちりょう"))
+        assertEquals(listOf("駅" to "えき"), ruby("駅", "えき"))
+        // 先頭のかな（接頭辞）の上には載せない
+        assertEquals(listOf("お" to "", "金" to "かね"), ruby("お金", "おかね"))
+        // カタカナ表記はひらがな化してアンカー照合する
+        assertEquals(listOf("行" to "い", "ッタ" to ""), ruby("行ッタ", "いった"))
+        assertEquals(listOf("漢字" to "かんじ", "カナ" to ""), ruby("漢字カナ", "かんじかな"))
+    }
+
+    @Test
+    fun rubySegmentsPickNaturalAnchorPosition() {
+        // 「の」の最初の出現（きのうの中）を取ると 昨日=き・夜=うのよる になってしまう。
+        // 非かな 1 文字あたりの読み長が自然な割り当てを選ぶ。
+        assertEquals(
+            listOf("昨日" to "きのう", "の" to "", "夜" to "よる"),
+            ruby("昨日の夜", "きのうのよる"),
+        )
+        assertEquals(
+            listOf("野" to "の", "の" to "", "花" to "はな"),
+            ruby("野の花", "ののはな"),
+        )
+        // 非かなラン 3 文字以上＋送り仮名は最後の 1 文字を語幹に分け、長音を割らない
+        // （今日=きょ・食=うた や 大学=だいが・行=くい にならない）
+        assertEquals(
+            listOf("今日" to "きょう", "食" to "た", "べる" to ""),
+            ruby("今日食べる", "きょうたべる"),
+        )
+        assertEquals(
+            listOf("大学" to "だいがく", "行" to "い", "く" to ""),
+            ruby("大学行く", "だいがくいく"),
+        )
+        // 2 文字の熟字訓＋助詞は分けない
+        assertEquals(listOf("明日" to "あした", "は" to ""), ruby("明日は", "あしたは"))
+    }
+
+    @Test
+    fun rubySegmentsFallBackToWholeLabel() {
+        // アンカー（べる）が読みに無い → 表記全体に読み全体（中央揃えで描く）
+        assertEquals(listOf("食べる" to "のむ"), ruby("食べる", "のむ"))
+        // 全部かなで読みと違う
+        assertEquals(listOf("では" to "きもの"), ruby("では", "きもの"))
+    }
+
+    @Test
+    fun rubySegmentsNoneForKanaChipOrEmptyReading() {
+        assertEquals(listOf("では" to ""), ruby("では", "では"))
+        // カタカナ表記 / ひらがな読みで同じ読みならルビなし
+        assertEquals(listOf("カタカナ" to ""), ruby("カタカナ", "かたかな"))
+        assertEquals(listOf("着物" to ""), ruby("着物", ""))
+    }
+
+    @Test
+    fun layoutPlacesRubySegmentsOverTheirLabelRuns() {
+        // 学校行った/がっこういった: 学校 max(20, 40×0.55=22)=22、行 max(10, 5.5)=10、った 20
+        // 内容 52、チップ [6, 78)。セグメント left はチップ左端から（padding 10 込み）
+        val laid = spec.layout(ChipStripData(listOf(item("学校行った", "がっこういった"))), measure)
+        assertEquals(6f, laid.chips[0].left, 0.01f)
+        assertEquals(78f, laid.chips[0].right, 0.01f)
+        val segs = laid.segments[0]
+        assertEquals(listOf("学校", "行", "った"), segs.map { it.label })
+        assertEquals(listOf("がっこう", "い", ""), segs.map { it.reading })
+        assertEquals(10f, segs[0].left, 0.01f); assertEquals(22f, segs[0].width, 0.01f)
+        assertEquals(21f, segs[0].center, 0.01f) // がっこう の中央 = 学校 の中央
+        assertEquals(32f, segs[1].left, 0.01f); assertEquals(10f, segs[1].width, 0.01f)
+        assertEquals(37f, segs[1].center, 0.01f)
+        assertEquals(42f, segs[2].left, 0.01f); assertEquals(20f, segs[2].width, 0.01f)
+    }
+
+    @Test
+    fun layoutRubyWidensOnlyItsOwnSegment() {
+        // お金/おかね: お 10、金 max(10, 20×0.55=11)=11 → チップ [6, 47)
+        val a = spec.layout(ChipStripData(listOf(item("お金", "おかね"))), measure)
+        assertEquals(47f, a.chips[0].right, 0.01f)
+        assertEquals(10f, a.segments[0][0].left, 0.01f)
+        assertEquals(10f, a.segments[0][0].width, 0.01f)
+        assertEquals(20f, a.segments[0][1].left, 0.01f)
+        assertEquals(11f, a.segments[0][1].width, 0.01f)
+        // 食べる/たべる: 食 max(10, 5.5)=10、べる 20 → 表記幅のままチップ [6, 56)
+        val b = spec.layout(ChipStripData(listOf(item("食べる", "たべる"))), measure)
+        assertEquals(56f, b.chips[0].right, 0.01f)
+        assertEquals(listOf("た", ""), b.segments[0].map { it.reading })
+        // 駅/えき: セグメント幅は読み勝ちで 11
+        val c = spec.layout(ChipStripData(listOf(item("駅", "えき"))), measure)
+        assertEquals(11f, c.segments[0][0].width, 0.01f)
+        // かなチップ: ルビなし 1 セグメント、表記幅のまま
+        val d = spec.layout(ChipStripData(listOf(item("では", "では"))), measure)
+        assertEquals(listOf(ChipStripLayout.Box(6f, 46f)), d.chips)
+        assertEquals(1, d.segments[0].size)
+        assertEquals("", d.segments[0][0].reading)
+        assertEquals(20f, d.segments[0][0].width, 0.01f)
+        // フォールバック: 全体 1 セグメント、幅は表記と読み全体の大きい方
+        val e = spec.layout(ChipStripData(listOf(item("食べる", "のむ"))), measure)
+        assertEquals(1, e.segments[0].size)
+        assertEquals("のむ", e.segments[0][0].reading)
+        assertEquals(30f, e.segments[0][0].width, 0.01f)
+        assertEquals(56f, e.chips[0].right, 0.01f)
+    }
+
 }

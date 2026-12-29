@@ -191,4 +191,49 @@ class Phase1DiagnosticsTest {
             Phase1Diagnostics.reset()
         }
     }
+
+    @Test
+    fun keystrokeLatencyBucketsStaleAndSkipAreNumbersOnly() {
+        // オフの間は記録しない
+        Phase1Diagnostics.enabled = false
+        Phase1Diagnostics.reset()
+        Phase1Diagnostics.recordKeystrokeLatency(5, predictionMs = 10, conversionMs = 20)
+        Phase1Diagnostics.recordKeystrokeStale(5)
+        assertTrue(Phase1Diagnostics.summary().contains("keystroke_ms: len<=8 pred_n=0"))
+        assertTrue(Phase1Diagnostics.summary().contains("stale=0"))
+
+        Phase1Diagnostics.enabled = true
+        try {
+            // バケット境界: 8 / 9・16 / 17・32 / 33
+            Phase1Diagnostics.recordKeystrokeLatency(8, predictionMs = 10, conversionMs = 20)
+            Phase1Diagnostics.recordKeystrokeLatency(9, predictionMs = 11)
+            Phase1Diagnostics.recordKeystrokeLatency(16, predictionMs = 13)
+            Phase1Diagnostics.recordKeystrokeLatency(17, predictionMs = 17)
+            Phase1Diagnostics.recordKeystrokeLatency(32, predictionMs = 32)
+            Phase1Diagnostics.recordKeystrokeLatency(
+                33, predictionMs = 33, predictionEngineSkipped = true)
+            Phase1Diagnostics.recordKeystrokeStale(8)
+            Phase1Diagnostics.recordKeystrokeStale(40)
+            Phase1Diagnostics.recordKeystrokeStale(40)
+            // 不正な値は数えない
+            Phase1Diagnostics.recordKeystrokeLatency(0, predictionMs = 5)
+            Phase1Diagnostics.recordKeystrokeLatency(5, predictionMs = -1)
+            val s = Phase1Diagnostics.summary()
+            assertTrue(s.contains(
+                "len<=8 pred_n=1 pred_p50=10 pred_p95=10 pred_skip=0 " +
+                    "conv_n=1 conv_p50=20 conv_p95=20 stale=1"))
+            assertTrue(s.contains("len9-16 pred_n=2 pred_p50=11"))
+            assertTrue(s.contains("len17-32 pred_n=2 pred_p50=17"))
+            assertTrue(s.contains(
+                "len33+ pred_n=1 pred_p50=33 pred_p95=33 pred_skip=1 " +
+                    "conv_n=0 conv_p50=-1 conv_p95=-1 stale=2"))
+            // サンプル上限（MAX_SAMPLES=512）を超えて溜めない
+            Phase1Diagnostics.reset()
+            repeat(600) { Phase1Diagnostics.recordKeystrokeLatency(5, predictionMs = 1) }
+            assertTrue(Phase1Diagnostics.summary().contains("len<=8 pred_n=512"))
+        } finally {
+            Phase1Diagnostics.enabled = false
+            Phase1Diagnostics.reset()
+        }
+    }
 }

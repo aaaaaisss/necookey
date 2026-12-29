@@ -69,6 +69,12 @@ object Phase1Diagnostics {
     private var pauseChanged = 0
     private val s9Ms = ArrayList<Long>()
     private val pauseMs = ArrayList<Long>()
+    // 打鍵ごとの予測/変換所要ms（読み長バケット別、2026-12-29 長文高速化の実測用）。
+    // バケット: <=8 / 9-16 / 17-32 / 33+。数字のみ、サンプル上限は MAX_SAMPLES。
+    private val keystrokePredictionMs = Array(4) { ArrayList<Long>() }
+    private val keystrokeConversionMs = Array(4) { ArrayList<Long>() }
+    private val keystrokeStale = IntArray(4)
+    private val keystrokePredictionSkipped = IntArray(4)
     private val acceptance = HashMap<Provenance, IntArray>() // [accepted, rejected]
 
     // ---- 実機受け入れ教師（2026-12-28）----
@@ -140,6 +146,9 @@ object Phase1Diagnostics {
         protectionSourceCounts.clear(); protectedByCounts.clear()
         pauseRuns = 0; pauseChanged = 0
         s9Ms.clear(); pauseMs.clear(); acceptance.clear()
+        keystrokePredictionMs.forEach { it.clear() }
+        keystrokeConversionMs.forEach { it.clear() }
+        keystrokeStale.fill(0); keystrokePredictionSkipped.fill(0)
         teacherReading = null; teacherPending.clear()
         teacherShown = 0; teacherExplicitClassical = 0; teacherImplicitByRoute.clear()
         teacherByOutcome.fill(0)
@@ -265,6 +274,49 @@ object Phase1Diagnostics {
             if (topChanged) pauseChanged++
             if (ms >= 0 && pauseMs.size < MAX_SAMPLES) pauseMs += ms
         }
+    }
+
+    private fun keystrokeBucket(readingLength: Int): Int = when {
+        readingLength <= 8 -> 0
+        readingLength <= 16 -> 1
+        readingLength <= 32 -> 2
+        else -> 3
+    }
+
+    /**
+     * 1打鍵分の予測/変換所要ms（読み長バケット別）。片方だけ測れた場合は
+     * 他方を null にする（予測の時点で古くなって捨てた打鍵は変換サンプルが無い）。
+     * [predictionEngineSkipped] は長文で予測エンジンを省略した打鍵で、予測を
+     * 記録する呼び出しでだけ渡す（17-32帯が20字の閾値をまたぐため内訳が要る）。
+     * オフの間は記録しない。
+     */
+    fun recordKeystrokeLatency(
+        readingLength: Int,
+        predictionMs: Long? = null,
+        conversionMs: Long? = null,
+        predictionEngineSkipped: Boolean = false,
+    ) {
+        if (!enabled || readingLength <= 0) return
+        synchronized(lock) {
+            val b = keystrokeBucket(readingLength)
+            if (predictionMs != null && predictionMs >= 0 &&
+                keystrokePredictionMs[b].size < MAX_SAMPLES
+            ) {
+                keystrokePredictionMs[b] += predictionMs
+            }
+            if (conversionMs != null && conversionMs >= 0 &&
+                keystrokeConversionMs[b].size < MAX_SAMPLES
+            ) {
+                keystrokeConversionMs[b] += conversionMs
+            }
+            if (predictionEngineSkipped) keystrokePredictionSkipped[b]++
+        }
+    }
+
+    /** 計算が終わった時点で古い打鍵になっていて結果を捨てた回数（読み長バケット別）。 */
+    fun recordKeystrokeStale(readingLength: Int) {
+        if (!enabled || readingLength <= 0) return
+        synchronized(lock) { keystrokeStale[keystrokeBucket(readingLength)]++ }
     }
 
     /** 自動採用・印選択などの受け入れ/却下を由来つきで数える（本文は残さない）。 */
@@ -569,6 +621,18 @@ object Phase1Diagnostics {
         )
         sb.appendLine(
             "pause_pool: runs=$pauseRuns top_changed=$pauseChanged changed_rate=${ratio(pauseChanged, pauseRuns)}"
+        )
+        // 打鍵ごとの予測/変換所要ms（読み長バケット別）。pred_skip は予測エンジン省略の打鍵数。
+        val keystrokeLabels = listOf("len<=8", "len9-16", "len17-32", "len33+")
+        sb.appendLine(
+            "keystroke_ms: " + keystrokeLabels.indices.joinToString("; ") { b ->
+                val pred = keystrokePredictionMs[b]
+                val conv = keystrokeConversionMs[b]
+                "${keystrokeLabels[b]} pred_n=${pred.size} pred_p50=${percentile(pred, 0.50)} " +
+                    "pred_p95=${percentile(pred, 0.95)} pred_skip=${keystrokePredictionSkipped[b]} " +
+                    "conv_n=${conv.size} conv_p50=${percentile(conv, 0.50)} " +
+                    "conv_p95=${percentile(conv, 0.95)} stale=${keystrokeStale[b]}"
+            }
         )
         for (p in Provenance.values()) {
             val a = acceptance[p] ?: continue

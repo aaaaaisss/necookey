@@ -84,6 +84,23 @@ class ChipStripView @JvmOverloads constructor(
         strokeJoin = Paint.Join.ROUND
     }
     private val rect = RectF()
+
+    /**
+     * measureText のキャッシュ（テキスト+文字サイズ、上限付き）。relayout のたびに同じ文字列を測り直さない。
+     * textPaint / readingPaint は書体が同じで文字サイズだけ違うので、キーはサイズで足りる。UI スレッド専用。
+     */
+    private val measureCache = LinkedHashMap<Pair<String, Float>, Float>(64, 0.75f, true)
+
+    private fun measureCached(paint: Paint, text: String): Float {
+        if (text.isEmpty()) return 0f
+        val key = text to paint.textSize
+        measureCache[key]?.let { return it }
+        val w = paint.measureText(text)
+        measureCache[key] = w
+        while (measureCache.size > MEASURE_CACHE_MAX) measureCache.remove(measureCache.keys.first())
+        return w
+    }
+
     private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND }
     private val handleRing = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
 
@@ -342,11 +359,11 @@ class ChipStripView @JvmOverloads constructor(
     private fun relayout(reveal: Boolean = true, followEnd: Boolean = !userScrolled) {
         val available = (width.toFloat() - confirmWidth).coerceAtLeast(0f)
         textPaint.textSize = baseTextSize
-        var result = layoutSpec.layout(data) { textPaint.measureText(it) }
+        var result = layoutSpec.layout(data) { measureCached(textPaint, it) }
         if (available > 0f && result.width > available) {
             val scale = (available / result.width).coerceAtLeast(MIN_TEXT_SCALE)
             textPaint.textSize = baseTextSize * scale
-            result = layoutSpec.layout(data) { textPaint.measureText(it) }
+            result = layoutSpec.layout(data) { measureCached(textPaint, it) }
         }
         laid = result
         laidTextSize = textPaint.textSize
@@ -367,7 +384,12 @@ class ChipStripView @JvmOverloads constructor(
         if (data.items.isEmpty()) return
         val h = height.toFloat()
         // 読み仮名があるときは上下の余白を詰めて2行分の高さを確保する。
-        val hasReading = data.items.any { it.reading.isNotEmpty() && it.reading != it.label }
+        // （カタカナ表記/ひらがな読みのようにルビが出ないものは数えない）
+        val hasReading = if (laid.segments.isNotEmpty()) {
+            laid.segments.any { chip -> chip.any { it.reading.isNotEmpty() } }
+        } else {
+            data.items.any { it.reading.isNotEmpty() && it.reading != it.label }
+        }
         val vPad = if (hasReading) {
             (h * 0.07f).coerceAtMost(4f * density)
         } else {
@@ -402,20 +424,45 @@ class ChipStripView @JvmOverloads constructor(
         canvas.save()
         canvas.clipRect(0f, 0f, contentRight(), h)
         canvas.translate(-scroll, 0f)
+        // 表示範囲（スクロール込みの座標）。範囲外のチップは描かない。
+        val viewLeft = scroll
+        val viewRight = scroll + contentRight()
+        // レイアウト時の文字サイズに対する描画時の倍率（2 行に収めるための縮小）。
+        // セグメント位置にも同じ倍率を掛けるので、縮んでも読みと表記の中央がずれない。
+        val drawScale = if (laidTextSize > 0f) textPaint.textSize / laidTextSize else 1f
         data.items.forEachIndexed { i, item ->
             val box = laid.chips.getOrNull(i) ?: return@forEachIndexed
+            if (box.right <= viewLeft || box.left >= viewRight) return@forEachIndexed
             fillPaint.color = if (item.selected) selectedFill else chipFill
             rect.set(box.left, vPad, box.right, h - vPad)
             canvas.drawRoundRect(rect, radius, radius, fillPaint)
             textPaint.color = if (item.selected) selectedText else chipText
-            if (item.reading.isNotEmpty() && item.reading != item.label) {
-                // 上に小さく読み仮名（表記と揃えて左寄せ、少し薄く）。
-                readingPaint.color = ColorUtils.setAlphaComponent(textPaint.color, 0xB3)
-                canvas.drawText(
-                    item.reading, box.left + layoutSpec.chipPadding, readingBaseline, readingPaint,
-                )
+            readingPaint.color = ColorUtils.setAlphaComponent(textPaint.color, 0xB3)
+            val segs = laid.segments.getOrNull(i)
+            if (segs.isNullOrEmpty()) {
+                // セグメントが無いとき（通常は起きない）: 表記全体・読み全体をチップ中央に
+                if (item.reading.isNotEmpty() && item.reading != item.label) {
+                    val rw = measureCached(readingPaint, item.reading)
+                    canvas.drawText(item.reading, box.center - rw / 2f, readingBaseline, readingPaint)
+                }
+                val lw = measureCached(textPaint, item.label)
+                canvas.drawText(item.label, box.center - lw / 2f, labelBaseline, textPaint)
+            } else {
+                // セグメントごとに表記をその中央、読み仮名をその真上中央に描く。
+                // 内容全体（セグメント列）はチップ中央に置く。
+                val contentLeft0 = segs.first().left
+                val contentWidth = segs.last().right - contentLeft0
+                val contentLeft = box.center - contentWidth * drawScale / 2f
+                for (seg in segs) {
+                    val segCenter = contentLeft + (seg.center - contentLeft0) * drawScale
+                    if (seg.reading.isNotEmpty()) {
+                        val rw = measureCached(readingPaint, seg.reading)
+                        canvas.drawText(seg.reading, segCenter - rw / 2f, readingBaseline, readingPaint)
+                    }
+                    val lw = measureCached(textPaint, seg.label)
+                    canvas.drawText(seg.label, segCenter - lw / 2f, labelBaseline, textPaint)
+                }
             }
-            canvas.drawText(item.label, box.left + layoutSpec.chipPadding, labelBaseline, textPaint)
             if (item.marked) {
                 // AI の印: チップの右上に小さく薄い点（タップで S9 の表記を受け入れる）
                 markPaint.color = ColorUtils.setAlphaComponent(textPaint.color, 0x99)
@@ -443,6 +490,7 @@ class ChipStripView @JvmOverloads constructor(
     private fun drawHandles(canvas: Canvas, h: Float, vPad: Float) {
         val sel = data.selectedIndex
         val box = laid.chips.getOrNull(sel) ?: return
+        if (box.right <= scroll || box.left >= scroll + contentRight()) return // 画面外
         if (holding && holdMove == null) return
         val r = HANDLE_KNOB_DP * density
         val cy = h - vPad - r * 0.2f
@@ -617,6 +665,8 @@ class ChipStripView @JvmOverloads constructor(
 
     companion object {
         const val MIN_TEXT_SCALE = 0.7f
+        /** measureText キャッシュの上限（テキスト+文字サイズの組）。 */
+        const val MEASURE_CACHE_MAX = 512
         const val JOIN_EDGE_SLOP_DP = 6f
         /** ポップアップの 1 字のマスの幅。 */
         const val HOLD_CELL_DP = 30f

@@ -22,9 +22,29 @@ class ChipStripLayout(
         operator fun contains(x: Float): Boolean = x >= left && x < right
     }
 
+    /** 表記の 1 区切りと、その真上に出す読み仮名（reading が空ならルビなし）。rubySegments の結果。 */
+    data class RubySegment(val label: String, val reading: String)
+
+    /**
+     * チップ内の 1 セグメントの置き場所。left はチップ左端からの相対位置（chipPadding 込み）、
+     * width は表記セグメント幅と読みセグメント幅（READING_TEXT_SCALE 倍）の大きい方。
+     * 表記も読みもこのセグメントの中央に描くので、読みが対応する漢字等の真上に来る。
+     */
+    data class SegmentBox(
+        val label: String,
+        val reading: String,
+        val left: Float,
+        val width: Float,
+    ) {
+        val right: Float get() = left + width
+        val center: Float get() = left + width / 2f
+    }
+
     data class Laid(
         val chips: List<Box>,
         val width: Float,
+        /** チップごとのセグメント（[chips] と同じ並び・同じ数）。 */
+        val segments: List<List<SegmentBox>> = emptyList(),
     ) {
         companion object {
             val EMPTY = Laid(emptyList(), 0f)
@@ -34,21 +54,30 @@ class ChipStripLayout(
     fun layout(data: ChipStripData, measure: (String) -> Float): Laid {
         if (data.items.isEmpty()) return Laid.EMPTY
         val chips = ArrayList<Box>(data.items.size)
+        val allSegments = ArrayList<List<SegmentBox>>(data.items.size)
         var x = gap
         for (item in data.items) {
-            val left = x
-            // チップの上に小さく読み仮名を出す分、読みの幅も確保する
-            // （表記と同じ読みは出さないので幅に数えない）。
-            val readingWidth = if (item.reading.isNotEmpty() && item.reading != item.label) {
-                measure(item.reading) * READING_TEXT_SCALE
-            } else {
-                0f
+            // セグメントごとに、表記とその上の読み仮名の広い方で幅を確保する
+            // （読み全体でなく対応する区切りごとに確保するので、送り仮名の上に読みが被らない）。
+            val segBoxes = ArrayList<SegmentBox>()
+            var segX = chipPadding
+            for (seg in rubySegments(item.label, item.reading)) {
+                val readingWidth = if (seg.reading.isNotEmpty()) {
+                    measure(seg.reading) * READING_TEXT_SCALE
+                } else {
+                    0f
+                }
+                val w = maxOf(measure(seg.label), readingWidth)
+                segBoxes += SegmentBox(seg.label, seg.reading, segX, w)
+                segX += w
             }
-            x += maxOf(measure(item.label), readingWidth) + chipPadding * 2f
+            val left = x
+            x += segX + chipPadding
             chips += Box(left, x)
+            allSegments += segBoxes
             x += gap
         }
-        return Laid(chips, x)
+        return Laid(chips, x, allSegments)
     }
 
     /** 指の [x]（チップ列の座標 = スクロール込み）の下のチップ。チップの外（隙間・余白）は -1。 */
@@ -200,6 +229,214 @@ class ChipStripLayout(
                 i = next
             }
             return out
+        }
+
+        // ---- 読み仮名（ルビ）の割り当て ----
+
+        /** [rubySegments] の結果キャッシュ（上限付き、古いものから捨てる）。relayout のたびに割り当て直さない。 */
+        private val rubyCache = LinkedHashMap<Pair<String, String>, List<RubySegment>>(64, 0.75f, true)
+        private const val RUBY_CACHE_MAX = 256
+
+        /** 非かな 1 文字あたりの読みがこれを超えたら割り当て失敗とみなす（熟字訓・長い訓読みは 5 程度までありうる）。 */
+        private const val RUBY_MAX_PER_LETTER = 6.0
+
+        /**
+         * 表記 [label] を、真上に読み仮名を出す区切りに分ける。
+         *
+         * 表記をかなラン（送り仮名・助詞。カタカナはひらがな化して照合）と非かなラン（漢字等）に分け、
+         * かなランを読みの中のアンカーにして、間の非かなランに対応する読み部分を割り当てる。
+         * 例: 食べる/たべる → 食=た・べる=なし、学校行った/がっこういった → 学校=がっこう・行=い・った=なし、
+         * お金/おかね → お=なし・金=かね。
+         *
+         * アンカーの位置は最初の出現で決めない（昨日の夜/きのうのよる で「の」の最初の出現を取ると
+         * 昨日=き・夜=うのよる になる）。割り当て全体を DP で最適化し、非かな 1 文字あたりの読み長が
+         * 自然（目安 1〜3 かな）な割り当てを選ぶ。同点ならアンカーが早い方。
+         *
+         * 非かなランが 3 文字以上で送り仮名らしいかなランが続くときは、最後の 1 文字を語幹として分ける
+         * （学校行った → 学校・行・った。明日は のような 2 文字の熟字訓や、助詞が続く 図書館は は分けない）。
+         * 語幹との境界では長音を割る割り当て（学校=がっこ・行=うい）にペナルティを付ける。
+         *
+         * 読みが空・表記と同一（カタカナ/ひらがなの違いだけも含む）ならルビなしの 1 セグメント。
+         * アンカーが見つからない・割り当てが不自然すぎる場合は、表記全体に読み全体を載せる
+         * 1 セグメントにフォールバックする（描画側で中央揃え）。
+         */
+        fun rubySegments(label: String, reading: String): List<RubySegment> {
+            if (label.isEmpty()) return emptyList()
+            if (reading.isEmpty() || reading == label) return listOf(RubySegment(label, ""))
+            val key = label to reading
+            synchronized(rubyCache) { rubyCache[key]?.let { return it } }
+            val result = computeRubySegments(label, reading)
+            synchronized(rubyCache) {
+                rubyCache[key] = result
+                while (rubyCache.size > RUBY_CACHE_MAX) rubyCache.remove(rubyCache.keys.first())
+            }
+            return result
+        }
+
+        private fun computeRubySegments(label: String, reading: String): List<RubySegment> {
+            val fallback = listOf(RubySegment(label, reading))
+            val normReading = normalizeKana(reading)
+            if (normalizeKana(label) == normReading) return listOf(RubySegment(label, ""))
+            // 表記をかなラン / 非かなランに分ける
+            val rawTexts = ArrayList<String>()
+            val rawKana = ArrayList<Boolean>()
+            var i = 0
+            while (i < label.length) {
+                val kana = isKana(label[i])
+                var j = i + 1
+                while (j < label.length && isKana(label[j]) == kana) j++
+                rawTexts += label.substring(i, j)
+                rawKana += kana
+                i = j
+            }
+            // 非かなラン 3 文字以上＋送り仮名らしいかなラン: 最後の 1 文字を語幹として分ける
+            // （学校行った → 学校・行・った）。助詞・接尾辞が続くときは分けない（図書館は・山田さん）。
+            val runTexts = ArrayList<String>()
+            val runKana = ArrayList<Boolean>()
+            for (r in rawTexts.indices) {
+                val text = rawTexts[r]
+                val nextKana = if (r + 1 < rawTexts.size && rawKana[r + 1]) normalizeKana(rawTexts[r + 1]) else null
+                val letters = codePoints(text)
+                if (!rawKana[r] && letters.size >= 3 && nextKana != null && nextKana !in RUBY_NO_STEM_SPLIT) {
+                    runTexts += letters.dropLast(1).joinToString("")
+                    runKana += false
+                    runTexts += letters.last()
+                    runKana += false
+                } else {
+                    runTexts += text
+                    runKana += rawKana[r]
+                }
+            }
+            // 全部かなで読みと違う（上の同一チェックで弾けなかった）なら割り当てようがない
+            if (runKana.all { it }) return fallback
+            val normRuns = runTexts.map { normalizeKana(it) }
+            val runLetters = runTexts.map { codePoints(it).size }
+
+            // DP: (ラン番号, 読みの位置) → 残りの割り当ての最小コスト。
+            // かなランは読みのその位置にアンカーとして一致しなければならず、
+            // 非かなランは読みを k 文字（0 も可）受け持つ。k の選び方でアンカー位置が決まる。
+            val inf = Double.POSITIVE_INFINITY
+            val stride = reading.length + 1
+            val memo = HashMap<Int, Double>()
+            val choice = HashMap<Int, Int>() // 非かなランが受け持つ読みの文字数 k
+            fun solve(run: Int, pos: Int): Double {
+                if (run == runTexts.size) return if (pos == reading.length) 0.0 else inf
+                val key = run * stride + pos
+                memo[key]?.let { return it }
+                var best = inf
+                var bestK = -1
+                if (runKana[run]) {
+                    val anchor = normRuns[run]
+                    if (normReading.startsWith(anchor, pos)) {
+                        best = solve(run + 1, pos + anchor.length)
+                    }
+                } else {
+                    for (k in 0..(reading.length - pos)) {
+                        val rest = solve(run + 1, pos + k)
+                        if (rest == inf) continue
+                        var cost = rubyRunCost(k, runLetters[run]) + rest
+                        // 直前も非かなラン（語幹との境界）なら、境界の置き方自体の自然さも見る
+                        if (k > 0 && pos > 0 && run > 0 && !runKana[run - 1]) {
+                            cost += rubyBoundaryCost(
+                                normalizeKanaChar(reading[pos - 1]),
+                                normalizeKanaChar(reading[pos]),
+                            )
+                        }
+                        // 同点は k が小さい方（アンカーが早い方）を残す
+                        if (cost < best) {
+                            best = cost
+                            bestK = k
+                        }
+                    }
+                }
+                memo[key] = best
+                choice[key] = bestK
+                return best
+            }
+            if (solve(0, 0) == inf) return fallback
+
+            val out = ArrayList<RubySegment>(runTexts.size)
+            var pos = 0
+            for (run in runTexts.indices) {
+                if (runKana[run]) {
+                    out += RubySegment(runTexts[run], "")
+                    pos += normRuns[run].length
+                } else {
+                    val k = choice[run * stride + pos] ?: return fallback
+                    if (k < 0) return fallback
+                    if (k > 0 && k.toDouble() / runLetters[run] > RUBY_MAX_PER_LETTER) return fallback
+                    out += RubySegment(runTexts[run], reading.substring(pos, pos + k))
+                    pos += k
+                }
+            }
+            if (pos != reading.length) return fallback
+            return out
+        }
+
+        /**
+         * 非かなラン（[labelLetters] 文字）に読み [readingLetters] 文字を割り当てる不自然さ。
+         * 1 文字あたり 1〜3 かなを自然とし（中心は 1.6 程度）、外れるほど重くする。
+         * 0 文字（読みの無い記号等）も許すが、読みがあるのに 0 に逃げる割り当ては選ばれないよう重くする。
+         */
+        private fun rubyRunCost(readingLetters: Int, labelLetters: Int): Double {
+            if (readingLetters == 0) return 8.0
+            val per = readingLetters.toDouble() / labelLetters
+            return when {
+                per < 1.0 -> 4.0 + (1.0 - per) * 8.0
+                per <= 3.0 -> abs(per - 1.6) * 0.5
+                else -> 0.7 + (per - 3.0) * 2.0
+            }
+        }
+
+        /**
+         * 語幹分割をしないかなラン（助詞・接尾辞）。これが続く非かなランは 1 語とみなす
+         * （図書館は・大学生では・山田さん・子供たち）。
+         */
+        private val RUBY_NO_STEM_SPLIT = setOf(
+            "は", "の", "に", "を", "が", "と", "へ", "も", "で", "や", "か", "な", "ね", "よ", "さ", "わ", "ぞ", "ぜ",
+            "だけ", "しか", "ほど", "くらい", "ぐらい", "など", "って", "とか", "から", "まで", "より",
+            "ばかり", "こそ", "でも", "には", "では", "ので", "のに", "けど", "けれど",
+            "さん", "たち", "みたい", "らしい", "っぽい", "ごと", "おき", "ながら", "つつ",
+        )
+
+        /**
+         * 非かなラン同士の境界（語幹分割の境目）の不自然さ。[prev] は前のセグメントの読みの最後の字、
+         * [first] はこのセグメントの読みの最初の字（どちらも正規化済み）。
+         * 長音を割る（がっこ|うい、せんせ|いい）、促音で終わる、ん・っ・ーで始まる境界は重くし、
+         * く・き・つ・ちで終わる（音読みの熟語の終わりらしい）境界は軽くする（だいがく|い）。
+         */
+        private fun rubyBoundaryCost(prev: Char, first: Char): Double = when {
+            prev == 'っ' || first == 'ん' || first == 'っ' || first == 'ー' -> 2.0
+            first == 'う' && prev in "おこそとのほもよろをごぞどぼぽょ" -> 1.5
+            first == 'い' && prev in "えけせてねへめれゑげぜでべぺぇ" -> 1.5
+            prev in "くきつち" -> -0.4
+            else -> 0.0
+        }
+
+        private fun isKana(c: Char): Boolean =
+            // ヵヶ は読みが か/が/け/げ と揺れてアンカーにならないので非かな扱い（霞ヶ関・一ヶ月）
+            c != 'ヵ' && c != 'ヶ' && (c in 'ぁ'..'ゟ' || c in 'ァ'..'ヺ' || c in 'ー'..'ヿ')
+
+        /** 照合用の正規化（1 文字 → 1 文字なので位置は変わらない）: カタカナ→ひらがな、ヵヶ→かけ、づぢ→ずじ。 */
+        private fun normalizeKana(s: String): String {
+            val sb = StringBuilder(s.length)
+            for (c in s) sb.append(normalizeKanaChar(c))
+            return sb.toString()
+        }
+
+        private fun normalizeKanaChar(c: Char): Char = when (c) {
+            'ヵ', 'ゕ' -> 'か'
+            'ヶ', 'ゖ' -> 'け'
+            'ヷ' -> 'わ'
+            'ヸ' -> 'ゐ'
+            'ヹ' -> 'ゑ'
+            'ヺ' -> 'を'
+            'ヽ' -> 'ゝ'
+            'ヾ' -> 'ゞ'
+            'づ' -> 'ず'
+            'ぢ' -> 'じ'
+            in 'ァ'..'ヶ' -> (c.code - 0x60).toChar()
+            else -> c
         }
 
         // ---- 区切り編集モード ----

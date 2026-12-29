@@ -9050,9 +9050,13 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         return scr
     }
 
-    /** 画面文脈の同音の対の段の対象か: 並べ替えと同じ入力の種類（並べ替えの 32 字を超えてよい）。 */
+    /**
+     * 画面文脈の同音の対の段の対象か: 並べ替えと同じ入力の種類（並べ替えの 32 字を超えてよいが、
+     * 長文高速化のため 48 字まで。それ以上は pool クエリ＝3回目の全文ラティスを回さない）。
+     */
     private fun isHybridEligible(insertString: String): Boolean =
         insertString.length >= 2 &&
+            necookeyCandidateBarConfig.isHybridReadingLength(insertString.length) &&
             insertString.isAllHiraganaWithSymbols() &&
             currentInputType !in passwordTypes
 
@@ -14302,17 +14306,41 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
 
         // Prediction first: both lookups update the shared bunsetsu state, and the conversion
         // result must be the one left behind for space / henkan handling.
-        val predictions = getSuggestionList(insertString, mainView, token)
-        if (!shouldApplyCandidateResult(insertString, token)) return
+        // 長文高速化: 20字超は予測のエンジンクエリ（全文ラティス）を省略し安い予測だけ残す。
+        // 計測は Phase1Diagnostics（既定オフ、数字のみ）へ読み長バケット別に記録する。
+        val skipPredictionEngine =
+            necookeyCandidateBarConfig.shouldSkipPredictionEngine(insertString.length)
+        val predictionStartMs = SystemClock.uptimeMillis()
+        val predictions = getSuggestionList(
+            insertString, mainView, token,
+            skipEnginePrediction = skipPredictionEngine,
+        )
+        Phase1Diagnostics.recordKeystrokeLatency(
+            insertString.length,
+            predictionMs = SystemClock.uptimeMillis() - predictionStartMs,
+            predictionEngineSkipped = skipPredictionEngine,
+        )
+        if (!shouldApplyCandidateResult(insertString, token)) {
+            Phase1Diagnostics.recordKeystrokeStale(insertString.length)
+            return
+        }
 
         var core: KanaKanjiQueryResult? = null
+        val conversionStartMs = SystemClock.uptimeMillis()
         val conversion = getSuggestionListWithoutPrediction(
             insertString = insertString,
             token = token,
-            nBestOverride = maxOf(nBest ?: 4, necookeyCandidateBarConfig.conversionNBest),
+            nBestOverride = necookeyCandidateBarConfig.conversionNBestFor(insertString.length, nBest),
             coreResultSink = { core = it },
         )
-        if (!shouldApplyCandidateResult(insertString, token)) return
+        Phase1Diagnostics.recordKeystrokeLatency(
+            insertString.length,
+            conversionMs = SystemClock.uptimeMillis() - conversionStartMs,
+        )
+        if (!shouldApplyCandidateResult(insertString, token)) {
+            Phase1Diagnostics.recordKeystrokeStale(insertString.length)
+            return
+        }
 
         val baseAnalysis = core?.let { result -> analyzeNecookeyBunsetsu(insertString, result) }
         necookeyLearningAnalysis = baseAnalysis
@@ -16707,10 +16735,16 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         return orderedCandidates
     }
 
+    /**
+     * [skipEnginePrediction] が true のときはエンジンの予測クエリ（全文ラティス）を
+     * 回さず、ユーザー辞書・学習・履歴・ローマ字の安い予測だけ返す（長文高速化、
+     * 2段バーが20字超で使う）。既定 false では従来どおりで他モードは不変。
+     */
     private suspend fun getSuggestionList(
         insertString: String,
         mainView: MainLayoutBinding,
         token: CandidateRequestToken? = null,
+        skipEnginePrediction: Boolean = false,
     ): List<Candidate> = measureDebugStage("IMEService.getSuggestionList") { coroutineScope {
         // These lookups do not depend on one another. Starting them together moves Room and
         // template latency under the converter's CPU time instead of paying it serially first.
@@ -16778,13 +16812,17 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             if (isNgWordEnable == true) ngWordsList.value else emptyList()
         }
 
-        val coreResultDeferred = async(kanaKanjiConversionDispatcher) {
-            measureDebugStage("IMEService.getSuggestionList.kanaKanjiEngine") {
-                queryKanaKanjiCore(
-                    input = insertString,
-                    mode = CandidateQueryMode.PREDICTION,
-                    learnRepository = suggestionLearnRepository,
-                )
+        val coreResultDeferred = if (skipEnginePrediction) {
+            async { KanaKanjiQueryResult(candidates = emptyList()) }
+        } else {
+            async(kanaKanjiConversionDispatcher) {
+                measureDebugStage("IMEService.getSuggestionList.kanaKanjiEngine") {
+                    queryKanaKanjiCore(
+                        input = insertString,
+                        mode = CandidateQueryMode.PREDICTION,
+                        learnRepository = suggestionLearnRepository,
+                    )
+                }
             }
         }
         val coreResult = coreResultDeferred.await()
@@ -16825,7 +16863,9 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             candidateSegmentsByString = coreResult.candidateSegmentsByString,
         )
 
-        if (token == null || candidateRequestTracker.isCurrent(token)) {
+        // エンジン省略時は文節状態に触らない（直後の変換が上書きする。空結果で
+        // 消すと変換が終わるまでの間、文節状態が空になってしまう）。
+        if (!skipEnginePrediction && (token == null || candidateRequestTracker.isCurrent(token))) {
             updateBunsetsuStateAfterCandidateMerge(
                 input = insertString,
                 mergedCandidates = orderedCandidates,
