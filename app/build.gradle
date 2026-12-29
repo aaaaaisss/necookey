@@ -173,7 +173,8 @@ android {
         // These assets are already compact binary images. Keeping them stored lets
         // Android read them directly instead of inflating them on the IME's cold path.
         // nkt（並べ替えの小表 NKT1）と i8（disc_rerank/dv.i8）は IMEService が openFd → mmap する（ヒープに展開しない）。
-        noCompress += ['kdict', 'compact', 'index', 'nkt', 'i8']
+        // nksh（旧 system 辞書タプルのハッシュ集合）も S9DiffLexicon が openFd → mmap する。
+        noCompress += ['kdict', 'compact', 'index', 'nkt', 'i8', 'nksh']
         // SUMIRE-LM 表（アセット sumire_lm/）は全ファイル無圧縮: IMEService が openFd の位置のまま mmap する（内部 files/ へコピーしない）。
         // 表の本体 pd/pe/pr（packed1・typed1）と旧形式 od の fp/dir/rel/lp/bw/cnt は拡張子で、tsv は sumire_lm/ の下の名前で
         // （noCompress はパスの末尾一致。他のアセットの .tsv は圧縮のまま）。
@@ -185,6 +186,7 @@ android {
         // 辞書共通化: system 辞書・接続行列は生成しない（主辞書は読み込み済み S9 辞書）。
         // compactSystemDictionary には小さい補助辞書（単漢字・絵文字等）だけが入る。
         main.assets.srcDir(layout.buildDirectory.dir("generated/compactSystemDictionary/assets"))
+        main.assets.srcDir(layout.buildDirectory.dir("generated/systemTupleHash/assets"))
         main.assets.srcDir(layout.buildDirectory.dir("generated/latticeLmTable/assets"))
         main.assets.srcDir(layout.buildDirectory.dir("generated/sumireLmTable/assets"))
     }
@@ -522,6 +524,90 @@ tasks.register("generateCompactSystemDictionary") {
 
 tasks.named("preBuild").configure {
     dependsOn("generateCompactSystemDictionary")
+}
+
+// 差分辺の罰（S9DiffLexicon.penaltyFor）用: 旧 system 辞書タプル（読み,表記,左ID,右ID,コスト）の
+// ソート済み 32bit ハッシュ集合アセットを dictionary-src/system/ からビルド時に生成する。
+// 旧辞書自体は APK に戻さない（約 129 万件 → 約 5MB、偽陽性約 0.03% で差分辺が罰を逃れるだけ）。
+// タプル列挙は実行時の辞書引きと同じ LOUDS 走査（読みトライ DFS → termId → token 範囲、
+// 表記は nodeId -2=読みそのまま / -1=カタカナ化 / それ以外は表記トライの getLetter）。
+// 影評価の devsys タプル集合と完全一致を Python 原型で確認済み（1,287,681 件）。
+def systemTupleHashAsset = layout.buildDirectory.file(
+    "generated/systemTupleHash/assets/system/system_tuple_hash.nksh"
+)
+def systemDictionarySrcDir = file("dictionary-src/system")
+
+tasks.register("generateSystemTupleHash") {
+    inputs.files(
+        new File(systemDictionarySrcDir, "yomi.dat.zip"),
+        new File(systemDictionarySrcDir, "tango.dat.zip"),
+        new File(systemDictionarySrcDir, "token.dat.zip"),
+        bundledPosTable,
+    )
+    outputs.file(systemTupleHashAsset)
+
+    doLast {
+        def readObjects = { File source, boolean zipped, int objectCount ->
+            InputStream input = new BufferedInputStream(new FileInputStream(source))
+            if (zipped) {
+                def zip = new java.util.zip.ZipInputStream(input)
+                def entry = zip.nextEntry
+                while (entry != null && entry.directory) {
+                    entry = zip.nextEntry
+                }
+                if (entry == null) {
+                    zip.close()
+                    throw new GradleException("${source.name} has no readable ZIP entry")
+                }
+                input = zip
+            }
+            def result = new ArrayList(objectCount)
+            new ObjectInputStream(input).withCloseable { objectInput ->
+                for (int index = 0; index < objectCount; index++) {
+                    result.add(objectInput.readObject())
+                }
+            }
+            result
+        }
+
+        def yomi = readObjects(new File(systemDictionarySrcDir, "yomi.dat.zip"), true, 4)
+        def tango = readObjects(new File(systemDictionarySrcDir, "tango.dat.zip"), true, 3)
+        def token = readObjects(new File(systemDictionarySrcDir, "token.dat.zip"), true, 4)
+        def posTable = readObjects(bundledPosTable, false, 2)
+
+        int[] hashes = SystemTupleHashGen.generate(
+            (BitSet) yomi[0], (BitSet) yomi[1], (char[]) yomi[2], (int[]) yomi[3],
+            (BitSet) tango[0], (char[]) tango[2],
+            (short[]) token[0], (short[]) token[1], (int[]) token[2], (BitSet) token[3],
+            (short[]) posTable[0], (short[]) posTable[1],
+        )
+        if (hashes.length < 100_000) {
+            throw new GradleException("System tuple hash set too small: ${hashes.length}")
+        }
+
+        def destination = systemTupleHashAsset.get().asFile
+        destination.parentFile.mkdirs()
+        def buffer = java.nio.ByteBuffer.allocate(12 + hashes.length * 4)
+            .order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        buffer.put("NKSH".getBytes("US-ASCII"))
+        buffer.putInt(1)
+        buffer.putInt(hashes.length)
+        for (int hash : hashes) {
+            buffer.putInt(hash)
+        }
+        buffer.flip()
+        new FileOutputStream(destination).withCloseable { output ->
+            output.channel.write(buffer)
+        }
+        if (destination.length() != 12L + hashes.length * 4L) {
+            throw new GradleException("System tuple hash asset was not generated")
+        }
+        logger.lifecycle("generateSystemTupleHash: ${hashes.length} hashes, ${destination.length()} bytes")
+    }
+}
+
+tasks.named("preBuild").configure {
+    dependsOn("generateSystemTupleHash")
 }
 
 // SUMIRE-LM 案2: ラティス辺コスト表（LatticeLmCost、SLC2）をビルド時に孤立ブランチ lm-data の固定コミットから取得し、
@@ -1175,15 +1261,14 @@ def releaseOnlyCompactDictionaryInputs = [
         "english_reading/tango.dat.zip", "english_reading/yomi.dat.zip", "english_reading/token.dat.zip",
         "mozc/segmenter_manifest.json", "mozc/node_attribute_manifest.json",
 ]
-// 辞書共通化: 補助辞書（wiki・地名・人名、APK 内で合計約 5.3MiB）は全 variant で APK から外す。
-// 既定オフで、読み+表記の約 47% は S9 辞書にもある。品詞 ID 体系が S9 と違うため共通化の対象にせず、
-// ファイル自体はリポジトリに残す（将来のリリースで戻すときはこの一覧から外す）。
-// 実行時は DictionarySourceResolver が Missing を返し、設定でオンでも読みに行かない。
-def apkExcludedDictionaryAssets = [
-        "wiki/tango_wiki.dat.zip", "wiki/yomi_wiki.dat.zip", "wiki/token_wiki.dat.zip",
-        "places/tango_places.dat.zip", "places/yomi_places.dat.zip", "places/token_places.dat.zip",
-        "person_name/tango_person_names.dat", "person_name/yomi_person_names.dat", "person_name/token_person_names.dat",
-]
+// 補助辞書（wiki・地名・人名）は 2026-12-29 に APK へ戻した。影評価の devcore（system+補助）が
+// 基準で、S9 主辞書+差分辺罰 500+補助の形が exact 最大級だったため（S9DiffLexicon 参照）。
+// 実効既定はオン: DictionaryOverrideStore.ALWAYS_ENABLED_OPTIONAL_DICTIONARIES に 3 カテゴリが
+// 入っており、アセットがあれば load state は Bundled、ut_*_enabled の既定も true。
+// （mozc_ut_* の既定 false は resolver が無い場合の旧値で、通常経路では使われない。）
+// wiki・人名は GraphBuilder のラティス辺、地名は予測候補のみ（従来どおり）。
+// 再び外す場合はここにパスを戻す（実行時は DictionarySourceResolver が Missing を返す）。
+def apkExcludedDictionaryAssets = []
 tasks.withType(com.android.build.gradle.tasks.MergeSourceSetFolders).configureEach { mergeTask ->
     if (mergeTask.name.startsWith("merge") && mergeTask.name.endsWith("Assets")) {
         def isRelease = mergeTask.name.endsWith("ReleaseAssets")
@@ -1192,5 +1277,231 @@ tasks.withType(com.android.build.gradle.tasks.MergeSourceSetFolders).configureEa
             def out = task.outputDir.get().asFile
             excluded.each { path -> new File(out, path).delete() }
         }
+    }
+}
+
+/**
+ * 旧 system 辞書の全タプル（読み,表記,左ID,右ID,コスト）を LOUDS 3 点セットから列挙し、
+ * ソート済み・重複除去済みの 32bit ハッシュ配列を返す（generateSystemTupleHash 用）。
+ * ハッシュ計算は S9DiffLexicon.tupleHash と同一。変えるときは両方を同時に変えること。
+ * 列挙は実行時の辞書引き（GraphBuilder の system 辺・TokenArray・LOUDS.getLetter）と同じ意味論:
+ * rank1 は index を含む数、select は 1 始まりの k 番目、表記 nodeId -2 は読みそのまま、
+ * -1 は読みのカタカナ化（ぁ..ゖ に 0x60 を加算。影評価 devsys の再構成と一致する形）。
+ */
+@groovy.transform.CompileStatic
+class SystemTupleHashGen {
+    private BitSet yLbs
+    private char[] yLabels
+    private int[] termIds
+    private BitSet tLbs
+    private char[] tLabels
+    private short[] posIdx
+    private short[] wordCost
+    private int[] nodeIds
+    private short[] leftIds
+    private short[] rightIds
+    private int[] yRank
+    private int[] yLeafRank
+    private int[] tRank
+    private int[] tokRank
+    private int[] ySelect0
+    private int[] tSelect1
+    private int[] tokSelect0
+    private BitSet yLeaf
+    private final HashMap<Integer, String> tangoCache = new HashMap<Integer, String>()
+    private int[] hashes = new int[1 << 20]
+    private int hashCount = 0
+    private int terminals = 0
+    private int tokens = 0
+
+    static int[] generate(
+        BitSet yLbs, BitSet yLeaf, char[] yLabels, int[] termIds,
+        BitSet tLbs, char[] tLabels,
+        short[] posIdx, short[] wordCost, int[] nodeIds, BitSet tokBv,
+        short[] leftIds, short[] rightIds
+    ) {
+        SystemTupleHashGen gen = new SystemTupleHashGen()
+        gen.yLbs = yLbs
+        gen.yLeaf = yLeaf
+        gen.yLabels = yLabels
+        gen.termIds = termIds
+        gen.tLbs = tLbs
+        gen.tLabels = tLabels
+        gen.posIdx = posIdx
+        gen.wordCost = wordCost
+        gen.nodeIds = nodeIds
+        gen.leftIds = leftIds
+        gen.rightIds = rightIds
+        gen.yRank = rankPrefix(yLbs)
+        gen.yLeafRank = rankPrefix(yLeaf)
+        gen.tRank = rankPrefix(tLbs)
+        gen.tokRank = rankPrefix(tokBv)
+        gen.ySelect0 = selectPositions(yLbs, false)
+        gen.tSelect1 = selectPositions(tLbs, true)
+        gen.tokSelect0 = selectPositions(tokBv, false)
+
+        gen.visit(0, new StringBuilder())
+        if (gen.terminals != termIds.length) {
+            throw new IllegalStateException(
+                "yomi terminals " + gen.terminals + " != termIds " + termIds.length)
+        }
+        if (gen.tokens != posIdx.length) {
+            throw new IllegalStateException(
+                "tokens reached " + gen.tokens + " != token count " + posIdx.length)
+        }
+        int[] result = Arrays.copyOf(gen.hashes, gen.hashCount)
+        Arrays.sort(result)
+        int unique = 0
+        for (int i = 0; i < result.length; i++) {
+            if (i == 0 || result[i] != result[i - 1]) {
+                result[unique++] = result[i]
+            }
+        }
+        return Arrays.copyOf(result, unique)
+    }
+
+    /** rank[i] = [0, i) の 1 の数。rank1Incl(i) = rank[i + 1]。 */
+    private static int[] rankPrefix(BitSet bs) {
+        int n = bs.size()
+        int[] rank = new int[n + 1]
+        int count = 0
+        for (int i = 0; i < n; i++) {
+            rank[i] = count
+            if (bs.get(i)) {
+                count++
+            }
+        }
+        rank[n] = count
+        return rank
+    }
+
+    /** pos[k] = k 番目（1 始まり）の one/zero の位置。pos[0] = -1。 */
+    private static int[] selectPositions(BitSet bs, boolean one) {
+        int n = bs.size()
+        int[] rank = rankPrefix(bs)
+        int total = one ? rank[n] : n - rank[n]
+        int[] pos = new int[total + 1]
+        pos[0] = -1
+        int k = 1
+        for (int i = 0; i < n; i++) {
+            if (bs.get(i) == one) {
+                pos[k++] = i
+            }
+        }
+        return pos
+    }
+
+    private static int rank1Incl(int[] rank, int index) {
+        if (index < 0) {
+            return 0
+        }
+        int i = index + 1
+        return rank[i < rank.length ? i : rank.length - 1]
+    }
+
+    private static int select(int[] pos, int k) {
+        return (k < 1 || k >= pos.length) ? -1 : pos[k]
+    }
+
+    private int firstChild(int pos) {
+        int delimiter = select(ySelect0, rank1Incl(yRank, pos))
+        if (pos < 0 || delimiter < 0) {
+            return -1
+        }
+        int child = delimiter + 1
+        return (child > pos && yLbs.get(child)) ? child : -1
+    }
+
+    private void visit(int pos, StringBuilder path) {
+        int child = firstChild(pos)
+        while (child != -1 && yLbs.get(child)) {
+            path.append(yLabels[rank1Incl(yRank, child)])
+            if (yLeaf.get(child)) {
+                terminals++
+                emit(path.toString(), child)
+            }
+            visit(child, path)
+            path.deleteCharAt(path.length() - 1)
+            child++
+        }
+    }
+
+    private void emit(String yomi, int yomiPos) {
+        int termId = termIds[rank1Incl(yLeafRank, yomiPos) - 1]
+        int start = rank1Incl(tokRank, select(tokSelect0, termId))
+        int end = rank1Incl(tokRank, select(tokSelect0, termId + 1))
+        for (int i = start; i < end; i++) {
+            int nodeId = nodeIds[i]
+            String tango
+            if (nodeId == -2) {
+                tango = yomi
+            } else if (nodeId == -1) {
+                tango = hiraToKata(yomi)
+            } else {
+                tango = tangoAt(nodeId)
+            }
+            int pi = posIdx[i]
+            addHash(tupleHash(yomi, tango, leftIds[pi], rightIds[pi], wordCost[i]))
+            tokens++
+        }
+    }
+
+    /** 表記トライの getLetter（nodeId は LBS 上の位置）。 */
+    private String tangoAt(int nodeIndex) {
+        String cached = tangoCache.get(nodeIndex)
+        if (cached != null) {
+            return cached
+        }
+        StringBuilder reversed = new StringBuilder()
+        int current = nodeIndex
+        for (int step = 0; step < 128; step++) {
+            int nodeId = rank1Incl(tRank, current)
+            if (nodeId > 1) {
+                reversed.append(tLabels[nodeId])
+            }
+            if (nodeId == 0) {
+                String tango = reversed.reverse().toString()
+                tangoCache.put(nodeIndex, tango)
+                return tango
+            }
+            int rank0 = current + 1 - nodeId
+            current = select(tSelect1, rank0)
+        }
+        throw new IllegalStateException("tango trie walk too long at " + nodeIndex)
+    }
+
+    private static String hiraToKata(String s) {
+        StringBuilder out = new StringBuilder(s.length())
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i)
+            out.append(c >= 0x3041 && c <= 0x3096 ? (char) (c + 0x60) : c)
+        }
+        return out.toString()
+    }
+
+    private void addHash(int hash) {
+        if (hashCount == hashes.length) {
+            hashes = Arrays.copyOf(hashes, hashes.length * 2)
+        }
+        hashes[hashCount++] = hash
+    }
+
+    /** S9DiffLexicon.tupleHash と同一（FNV-1a + fmix 系、UTF-16 コード単位）。 */
+    static int tupleHash(String yomi, String tango, int lid, int rid, int cost) {
+        int h = (int) 0x811c9dc5L
+        for (int i = 0; i < yomi.length(); i++) {
+            h = (h ^ yomi.charAt(i)) * 0x01000193
+        }
+        h = (h ^ 0x1f) * 0x01000193
+        for (int i = 0; i < tango.length(); i++) {
+            h = (h ^ tango.charAt(i)) * 0x01000193
+        }
+        h = (h ^ lid) * 0x01000193
+        h = (h ^ rid) * 0x01000193
+        h = (h ^ cost) * 0x01000193
+        h = h ^ (h >>> 16)
+        h = h * 0x7feb352d
+        h = h ^ (h >>> 15)
+        return h
     }
 }

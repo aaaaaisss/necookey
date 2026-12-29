@@ -102,8 +102,8 @@ class DictionarySourceResolver @Inject constructor(
             return DictionaryCategoryLoadState.Disabled
         }
         if (hasInvalid) return DictionaryCategoryLoadState.Invalid
-        // APK に同梱していない補助辞書（wiki・地名・人名・neologd・web）は、外部辞書が
-        // 無ければ Missing。設定でオンにされていても読みに行って落ちないようにする。
+        // wiki・地名・人名は同梱に戻した（2026-12-29）。neologd・web等、同梱していない
+        // 補助辞書は外部辞書が無ければ Missing。設定でオンでも読みに行って落ちないようにする。
         if (category.isOptionalMozcUt() && !validAll &&
             specs.none { bundledAssetExists(it.bundledAssetPath) }
         ) {

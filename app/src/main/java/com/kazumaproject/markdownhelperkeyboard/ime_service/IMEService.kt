@@ -214,6 +214,8 @@ import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.S9Context
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.S9Discriminator
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.NotationLayer
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.Phase1Diagnostics
+import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.FullTextCheck
+import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.CANDIDATE_TYPE_FULL_TEXT_CHECK
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.PredictionRanker
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.ZeroQuerySuccessorPolicy
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.StructuredScreenContext
@@ -1734,6 +1736,15 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
     /** 再変換のときリランカーに渡す入力欄の左文脈（チップ左側の表記はこの後ろに足す）。 */
     @Volatile
     private var chipBarEditorLeftContext: String = ""
+
+    // ---- Hark案D「送信前の全文チェック」（既定オフ）。詳細は FullTextCheck。 ----
+    /** 確定済みの塊（読み・表記）の追跡。メモリ内だけ、保存しない。 */
+    private val fullTextTracker = FullTextCheck.Tracker()
+    private var fullTextCheckJob: Job? = null
+
+    /** 下段に出している提示と、その時点の追跡表記全体（置換前の照合用）。 */
+    private var fullTextShown: List<FullTextCheck.Suggestion> = emptyList()
+    private var fullTextShownSurface: String = ""
     private val chipBarOpMutex = Mutex()
     private var chipStripDecorated = false
     /** 打ち足し・後退の前にチップを変えていた状態（新しい読みへまだ引き継げていないとき。Main）。 */
@@ -2192,6 +2203,10 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         // 前の欄の未確定文（送信して次の欄・同じ欄の再開等）は、捨てる前に
         // 見えていた変換を受け入れたものとして学習・教師へ流す。新しい欄へは書かない。
         learnVisibleComposingAsAccepted("start_input")
+        // Hark案D: 前の欄の追跡と提示は持ち越さない。
+        fullTextCheckJob?.cancel()
+        clearFullTextShown(countRejected = true)
+        fullTextTracker.clear()
         dismissKeyboardSelectionPopups()
         clearComposingGate()
         heldCandidateUi.clear()
@@ -2586,7 +2601,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
 
         // Asset opening and dictionary decoding must stay on IO. Only the lightweight candidate
         // refresh at the end of this job is dispatched back to the main thread.
-        kanaKanjiEngine.placesDictionaryWanted = appPreference.mozc_ut_places_preference == true
+        // 地名は補助辞書復帰で同梱・既定オン。旧 mozc_ut_places（既定false）でなくsnapshot側の実効値を使う。
+        kanaKanjiEngine.placesDictionaryWanted = mozcUTPlaces == true
         dictionaryOverrideApplyJob = ioScope.launch {
             val revisionToApply = dictionaryOverrideStore.currentRevision
             val englishReadingEnabledToApply =
@@ -2897,6 +2913,10 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         zeroQuerySuccessorJob?.cancel()
         zeroQuerySuccessorCandidates = emptyList()
         zeroQuerySuccessorLeftContext = ""
+        // Hark案D: 提示は消す（キーボードを隠しただけでは却下に数えない）。
+        fullTextCheckJob?.cancel()
+        clearFullTextShown(countRejected = false)
+        if (finishingInput) fullTextTracker.clear()
         defaultInputFinalizeJob?.cancel()
         defaultInputFinalizeJob = null
         super.onFinishInputView(finishingInput)
@@ -11200,6 +11220,11 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         necookeyPredictionAdapter?.let { adapter ->
             adapter.setOnItemClickListener { candidate, position ->
                 val insertString = inputString.value
+                if (candidate.type == CANDIDATE_TYPE_FULL_TEXT_CHECK) {
+                    // Hark案Dの提示: 確定済み区間の置換だけ（通常確定には流さない）。
+                    applyFullTextSuggestion(candidate)
+                    return@setOnItemClickListener
+                }
                 if (insertString.isEmpty()) {
                     // 未入力時の下段は後続候補。そのまま確定する。
                     commitZeroQuerySuccessor(candidate)
@@ -12607,7 +12632,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
     ) {
         if (reading.isEmpty() || committedText.isEmpty()) return
         val draft = bunsetsuReconversionDraft
-        pendingReconversionEntry = if (draft != null) {
+        val entry = if (draft != null) {
             ReconversionEntry(
                 committedText = draft.committedText + committedText,
                 reading = draft.originalReading
@@ -12618,8 +12643,11 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 reading = reading
             )
         }
+        pendingReconversionEntry = entry
         clearBunsetsuReconversionDraft()
         refreshReconversionUi()
+        // Hark案D（既定オフ）: 確定した塊を積み、止まったら全文チェックする。
+        noteFullTextCommit(entry.reading, entry.committedText)
     }
 
     private fun appendBunsetsuReconversionDraft(
@@ -12636,6 +12664,9 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 committedText = committedText
             )
         }
+        // Hark案D: 文節の部分確定は塊の読みが割れない。追跡を切り、
+        // finalize 側で文全体の塊として積み直す。
+        if (fullTextCheckEnabled()) fullTextTracker.clear()
     }
 
     private fun finalizeBunsetsuReconversion(
@@ -12658,6 +12689,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         pendingReconversionEntry = entry
         clearBunsetsuReconversionDraft()
         refreshReconversionUi()
+        // Hark案D（既定オフ）: 確定した塊を積み、止まったら全文チェックする。
+        noteFullTextCommit(entry.reading, entry.committedText)
     }
 
     private fun restoreReadingToPreEdit(
@@ -14692,7 +14725,10 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                     return@withContext
                 }
                 zeroQuerySuccessorLeftContext = leftContext
-                zeroQuerySuccessorCandidates = candidates
+                // Hark案Dの提示が残っていれば後続候補の前に保つ（勝手に消さない）。
+                val fullTextItems = zeroQuerySuccessorCandidates
+                    .filter { it.type == CANDIDATE_TYPE_FULL_TEXT_CHECK }
+                zeroQuerySuccessorCandidates = fullTextItems + candidates
                 syncNecookeyPredictionRow(candidatesShown = false)
             }
         }
@@ -15671,6 +15707,11 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
      */
     private fun scheduleS9Marks(input: String, primary: Candidate?) {
         cancelS9Marks()
+        // Hark案D: 打ち始めたら全文チェックの提示は役目を終える（却下として数える）。
+        if (input.isNotEmpty()) {
+            fullTextCheckJob?.cancel()
+            clearFullTextShown(countRejected = true)
+        }
         if (!isChipBarMode() || currentInputType in passwordTypes) return
         val s9On = S9Engine.marksEnabled(applicationContext)
         refreshPhase1DiagnosticsEnabled()
@@ -15820,6 +15861,211 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         }
     }
 
+    // ---- Hark案D「送信前の全文チェック」（既定オフ、提示のみ）----
+    // 分けて確定した文を、確定後に手が止まったタイミングで全文変換し直し、
+    // 食い違う区間を下段（後続候補の行）に「？今の表記→提示表記」で出す。
+    // 勝手に直さない。タップしたときだけ該当区間を置換する。
+    // 変換中（composing がある間）は出さない: 確定済み区間の置換が
+    // composing と競合するため。最後の塊を確定して止まったときに見る。
+    // 未確定のまま送信された文は見られない（送信は横取りできない）。
+
+    private fun fullTextCheckEnabled(): Boolean = runCatching {
+        PreferenceManager.getDefaultSharedPreferences(applicationContext)
+            .getBoolean(FullTextCheck.PREF_KEY, false)
+    }.getOrDefault(false)
+
+    /** 確定1塊を積む（既定オフの間は何も保持しない）。提示中なら却下として数える。 */
+    private fun noteFullTextCommit(reading: String, surface: String) {
+        if (!fullTextCheckEnabled()) {
+            fullTextTracker.clear()
+            clearFullTextShown(countRejected = false)
+            return
+        }
+        clearFullTextShown(countRejected = true)
+        fullTextTracker.noteCommit(reading, surface)
+        scheduleFullTextCheck()
+    }
+
+    private fun clearFullTextShown(countRejected: Boolean) {
+        if (fullTextShown.isEmpty()) return
+        if (countRejected) Phase1Diagnostics.recordFullTextRejected(fullTextShown.size)
+        fullTextShown = emptyList()
+        fullTextShownSurface = ""
+    }
+
+    private fun scheduleFullTextCheck() {
+        fullTextCheckJob?.cancel()
+        if (!fullTextCheckEnabled()) return
+        fullTextCheckJob = scope.launch {
+            delay(FullTextCheck.PAUSE_MS)
+            runFullTextCheck()
+        }
+    }
+
+    private suspend fun runFullTextCheck() {
+        if (!fullTextCheckEnabled()) return
+        // 安全な場面だけ: 未入力（確定済み）・日本語・2段バー・パスワード/学習しない欄でない。
+        if (inputString.value.isNotEmpty() || stringInTail.get().isNotEmpty()) return
+        if (currentInputModeForSession != InputMode.ModeJapanese) return
+        if (!isChipBarMode() || currentInputType in passwordTypes) return
+        if (dictionaryInputConnection != null || editorTextSelected) return
+        if (!screenContextAllowed()) return
+        val connection = currentInputConnection ?: return
+        val surface = fullTextTracker.surface
+        if (surface.isEmpty() || fullTextTracker.chunkCount < 2) return
+        if (fullTextTracker.reading.length !in FullTextCheck.MIN_READING..FullTextCheck.MAX_READING) return
+        // 入力欄の末尾と照合。追跡できない確定が混ざっていたら合う末尾だけ残す。
+        val before = withContext(Dispatchers.IO) {
+            runCatching { connection.getTextBeforeCursor(surface.length, 0)?.toString() }
+                .getOrNull()
+        } ?: return
+        if (currentInputConnection !== connection || inputString.value.isNotEmpty()) return
+        fullTextTracker.reconcile(before)
+        val chunks = fullTextTracker.snapshot()
+        if (chunks.size < 2) return
+        val reading = fullTextTracker.reading
+        if (reading.length !in FullTextCheck.MIN_READING..FullTextCheck.MAX_READING) return
+        val trackedSurface = fullTextTracker.surface
+        val session = kanaKanjiConversionSession ?: return
+        val request = lastKanaKanjiQueryRequest?.copy(input = reading) ?: return
+        val pool = try {
+            session.queryRerankPool(request, FullTextCheck.POOL_SIZE)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Timber.w(e, "full text check conversion failed")
+            return
+        }
+        if (currentInputConnection !== connection || inputString.value.isNotEmpty() ||
+            stringInTail.get().isNotEmpty() || fullTextTracker.surface != trackedSurface
+        ) return
+        val paths = ArrayList<FullTextCheck.PoolPath>()
+        for (candidate in pool.candidates) {
+            if (candidate.length.toInt() != reading.length || candidate.string.isEmpty()) continue
+            val segs = candidate.conversionSegments
+                .ifEmpty { pool.candidateSegmentsByString[candidate.string].orEmpty() }
+            val ok = segs.isNotEmpty() && segs.first().inputStart == 0 &&
+                segs.last().inputEnd == reading.length &&
+                segs.zipWithNext().all { (a, b) -> a.inputEnd == b.inputStart && a.inputStart < a.inputEnd } &&
+                segs.joinToString("") { it.output } == candidate.string
+            if (!ok) continue
+            paths += FullTextCheck.PoolPath(
+                segs.map { ChipWord(it.inputStart, it.inputEnd, it.output) },
+                candidate.score,
+            )
+            // 1位が学習・ユーザー辞書由来なら、利用者の表記が既に勝っているので出さない。
+            if (paths.size == 1 && (candidate.type == CANDIDATE_TYPE_LEARNED_DICTIONARY ||
+                    candidate.type == CANDIDATE_TYPE_USER_DICTIONARY)
+            ) return
+        }
+        if (paths.isEmpty()) return
+        val protectedRanges = fullTextProtectedRanges(reading, chunks)
+        val suggestions = FullTextCheck.compute(chunks, paths, protectedRanges)
+        // 同じ提示を出し直すだけなら数え直さない。
+        if (suggestions == fullTextShown && trackedSurface == fullTextShownSurface) return
+        Phase1Diagnostics.recordFullTextRun(suggestions.size)
+        if (suggestions.isEmpty()) return
+        clearFullTextShown(countRejected = true)
+        fullTextShown = suggestions
+        fullTextShownSurface = trackedSurface
+        val items = suggestions.mapIndexed { index, s ->
+            Candidate(
+                string = "${s.currentSurface}→${s.proposedSurface}",
+                type = CANDIDATE_TYPE_FULL_TEXT_CHECK,
+                length = (s.end - s.start).coerceAtMost(255).toUByte(),
+                score = 0,
+                yomi = reading.substring(s.start, s.end),
+                sourceId = index.toLong(),
+                // 誤って通常確定の経路に入っても表示文字列を書かない。
+                commitText = "",
+            )
+        }
+        zeroQuerySuccessorCandidates = items +
+            zeroQuerySuccessorCandidates.filter { it.type != CANDIDATE_TYPE_FULL_TEXT_CHECK }
+        syncNecookeyPredictionRow(candidatesShown = false)
+        if (Phase1Diagnostics.enabled) writePhase1DiagnosticsFile()
+    }
+
+    /**
+     * 学習・ユーザー辞書で決まった塊の読み範囲（提示しない）。
+     * 確定履歴（UserHistory）は今確定した文自体を含むため使わない。
+     */
+    private suspend fun fullTextProtectedRanges(
+        reading: String,
+        chunks: List<FullTextCheck.Chunk>,
+    ): Set<Pair<Int, Int>> {
+        var pos = 0
+        val segments = chunks.map { chunk ->
+            CandidateConversionSegment(pos, pos + chunk.reading.length, chunk.surface)
+                .also { pos += chunk.reading.length }
+        }
+        val out = HashSet<Pair<Int, Int>>()
+        runCatching { learnedSpans(reading, segments) }
+            .onFailure { if (it is CancellationException) throw it }
+            .getOrDefault(emptySet())
+            .forEach { out += it }
+        pos = 0
+        for (chunk in chunks) {
+            val range = pos to pos + chunk.reading.length
+            pos += chunk.reading.length
+            val userWords = try {
+                userDictionaryRepository.exactMatchesForConversion(chunk.reading)
+                    .mapTo(HashSet()) { it.word }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                emptySet()
+            }
+            if (chunk.surface in userWords) out += range
+        }
+        return out
+    }
+
+    /** 下段の提示タップ: 照合が合うときだけ該当区間を置換する。 */
+    private fun applyFullTextSuggestion(candidate: Candidate) {
+        val index = candidate.sourceId?.toInt() ?: return
+        val suggestion = fullTextShown.getOrNull(index) ?: return
+        if (inputString.value.isNotEmpty() || stringInTail.get().isNotEmpty()) return
+        if (editorTextSelected || dictionaryInputConnection != null) return
+        val connection = currentInputConnection ?: return
+        val surface = fullTextShownSurface
+        if (surface.isEmpty() || fullTextTracker.surface != surface) {
+            clearFullTextShown(countRejected = true)
+            return
+        }
+        // 置換直前に末尾を照合する（カーソルが確定文の直後にあること）。
+        val extracted = runCatching {
+            connection.getExtractedText(ExtractedTextRequest(), 0)
+        }.getOrNull()
+        if (extracted != null && extracted.selectionStart != extracted.selectionEnd) return
+        val before = runCatching {
+            connection.getTextBeforeCursor(surface.length, 0)?.toString()
+        }.getOrNull()
+        if (before != surface) {
+            clearFullTextShown(countRejected = true)
+            return
+        }
+        val deleteCount = surface.length - suggestion.surfaceStart
+        val replacement = suggestion.proposedSurface + surface.substring(suggestion.surfaceEnd)
+        beginBatchEdit()
+        try {
+            if (!deleteSurroundingText(deleteCount, 0)) return
+            commitText(replacement, 1)
+        } finally {
+            endBatchEdit()
+        }
+        Phase1Diagnostics.recordFullTextAccepted()
+        fullTextTracker.applySuggestion(suggestion)
+        clearFullTextShown(countRejected = false)
+        zeroQuerySuccessorCandidates =
+            zeroQuerySuccessorCandidates.filter { it.type != CANDIDATE_TYPE_FULL_TEXT_CHECK }
+        refreshCandidateStripContent(candidatesShown = false)
+        refreshZeroQuerySuccessors()
+        // 残りの区間も見直す（マージンは置換後の文で計算し直す）。
+        scheduleFullTextCheck()
+        if (Phase1Diagnostics.enabled) writePhase1DiagnosticsFile()
+    }
+
     /** 保護範囲（範囲→根拠）と確定表記（読み→表記）。診断で根拠別に数える。 */
     private class S9Protection(
         val spans: Map<Pair<Int, Int>, Set<String>>,
@@ -15941,6 +16187,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
     /** 下段のチップ候補・全体候補のタップ（確定しない）。それ以外は false（通常の候補として確定）。 */
     private fun handleChipBarLowerRowClick(candidate: Candidate): Boolean {
         when (candidate.type) {
+            // 全文チェックの提示は変換中には出さない。万一残っていたら吸収だけする。
+            CANDIDATE_TYPE_FULL_TEXT_CHECK -> Unit
             CANDIDATE_TYPE_CHIP_CANDIDATE -> {
                 // 実機受け入れ教師（影）: 印チップで古典表記を明示選択した回数（無視と区別）。
                 if (Phase1Diagnostics.enabled) {

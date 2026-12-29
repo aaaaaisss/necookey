@@ -15,10 +15,19 @@ import java.nio.channels.FileChannel
  * 端末 system 辞書は APK に同梱しない。古典ラティスの辞書辺も接続コストも、ここが読み込んだ
  * KKL2 から取る（KKL2 の接続行列は端末 connectionId.dat と全セル一致を実測済み、2672²）。
  * 端末 system 辞書は S9 辞書のほぼ部分集合（99.45% 完全一致）で、影評価
- * （tools/eval_hark/s9dict_classical_shadow.py、big4000 純 Viterbi）では差分辺だけを罰 500 で
- * 足すと exact +27（直し 41 / 壊し 14）だった。共通化後は S9 の辺そのものが system 辺なので
- * 罰は付けない（[PENALTY] = 0。罰 500 は「端末辞書の上に差分を足す」形の数字で、主辞書に
- * 一律に掛けると学習・ユーザー辞書・補助辞書・未知語との相対コストが全部ずれる）。
+ * （tools/eval_hark/s9dict_classical_shadow.py、big4000 純 Viterbi）では差分辺（S9 にあって
+ * 旧 system 辞書に無いタプル）だけに罰 500 を掛ける形が exact 最大級だった
+ * （core+s9diff+500: exact 1671、直し 41 / 壊し 14 / 重み +13。S9 単独・罰なしは
+ * exact 1660、直し 50 / 壊し 34 / 重み −18）。2026-12-29 にその形へ戻した: 主辞書は S9 のまま、
+ * 実装条件そのもの（S9 + 差分罰 500 + 補助）の影は exact 1668 / 直し 45 / 壊し 21 / 重み +3 /
+ * 全部かな 24。core+s9diff+500 との差は旧 system 辞書にだけある辺 7,064 件が無い分で、
+ * ハッシュ偽陽性（差分辺 652,367 件中 175 件 = 0.027%）込みでも数字は変わらなかった。
+ * 旧 system 辞書のタプル集合への所属判定だけをビルド時生成のソート済み 32bit ハッシュ集合
+ * アセット（system/system_tuple_hash.nksh、約 129 万件・約 5MB、生成は build.gradle の
+ * generateSystemTupleHash）で行い、差分辺にだけ [DIFF_PENALTY] を足す（[penaltyFor]）。
+ * 旧辞書にある辺・学習・ユーザー辞書・補助辞書の辺には罰が掛からないので、それらとの
+ * 相対コストは影の形どおりに保たれる。ハッシュ衝突の偽陽性（約 0.03%）では差分辺が
+ * 罰を逃れるだけで、共通辺に罰が付くことはない。
  *
  * S9 辞書が未読み込み・壊れている・品詞 ID 数が合わない場合は [status] が READY にならず、
  * 辞書辺は出ない。クラッシュはしない: 学習・ユーザー辞書・かな未知語・補助辞書の辺と、
@@ -39,11 +48,15 @@ internal object S9DiffLexicon {
      */
     const val PREF_KEY = "necookey_s9_diff_edges"
 
-    /** 主辞書の辺への罰。共通化後は 0（影評価の差分辺罰 500 は端末辞書併存時の数字）。 */
-    const val PENALTY = 0
+    /**
+     * 差分辺（S9 にあって旧 system 辞書に無いタプル）への罰。影評価 big4000 純 Viterbi で
+     * exact 最大級だった 500（core+s9diff+500: exact 1671 / 重み +13。罰なしは 1660 / −18）。
+     * 旧辞書にある辺には掛けない（[penaltyFor]）。
+     */
+    const val DIFF_PENALTY = 500
 
-    /** 影評価で exact 最大だった差分辺の罰（記録用。実行時には使わない）。 */
-    const val DIFF_PENALTY_SHADOW = 500
+    /** 旧 system 辞書タプルのハッシュ集合アセット（ビルド時生成、無圧縮で mmap する）。 */
+    const val TUPLE_HASH_ASSET = "system/system_tuple_hash.nksh"
 
     /** これ以上のコストの辺は入れない（S9 エンジンと同じ上限）。 */
     const val MAX_COST = 32_000
@@ -94,12 +107,34 @@ internal object S9DiffLexicon {
 
     data class Hit(val yomiLength: Int, val entry: Entry)
 
+    /** 旧 system 辞書タプルのハッシュ集合（未読み込み・読めない場合は null）。 */
+    @Volatile
+    private var tupleHashes: TupleHashSet? = null
+
+    /** ハッシュ集合アセットの読み込みを試したか（失敗しても毎回読み直さない）。 */
+    @Volatile
+    private var tupleHashTried: Boolean = false
+
     /** グラフキャッシュの鍵用。辞書の差し替え・読み込みで変わる。 */
-    fun stateStamp(): Int = 31 * status.hashCode() + System.identityHashCode(lex)
+    fun stateStamp(): Int =
+        31 * (31 * status.hashCode() + System.identityHashCode(lex)) +
+            System.identityHashCode(tupleHashes)
+
+    /**
+     * S9 辺（読み・表記・左右 ID・コストのタプル）への罰。旧 system 辞書に同じタプルが
+     * あれば 0、無ければ（差分辺）[DIFF_PENALTY]。表記は誤り表で直す前の辞書そのままを渡すこと
+     * （所属判定は辞書タプルの同一性）。ハッシュ集合が読めていない場合は全辺に罰を掛ける:
+     * 影では一律 500（s9+500: exact 1669 / 重み +4）の方が罰なし（1660 / −18）より良いため。
+     */
+    fun penaltyFor(yomi: String, tango: String, lid: Int, rid: Int, cost: Int): Int {
+        val hashes = tupleHashes ?: return DIFF_PENALTY
+        return if (hashes.contains(tupleHash(yomi, tango, lid, rid, cost))) 0 else DIFF_PENALTY
+    }
 
     /** 設定と読み込み済み辞書を見て状態を更新する。キーボード表示時など、設定から戻るたびに呼ぶ想定。 */
     fun refresh(context: Context) {
         val app = context.applicationContext
+        ensureTupleHashes(app)
         val file = File(File(app.filesDir, S9_DIR), S9_LEX)
         if (file.isFile) {
             refresh(file)
@@ -165,6 +200,97 @@ internal object S9DiffLexicon {
         lex = kkl2
         loadedKey = null
         status = if (kkl2 != null) Status.READY else Status.NOT_CHECKED
+    }
+
+    /** テスト用にハッシュ集合を直接入れる（null で外す）。 */
+    @Synchronized
+    internal fun installTupleHashesForTest(hashes: TupleHashSet?) {
+        tupleHashes = hashes
+        tupleHashTried = hashes != null
+    }
+
+    /**
+     * ハッシュ集合アセットを一度だけ読み込む。無圧縮で入っているので openFd の位置のまま
+     * mmap する（ヒープへ展開しない）。圧縮されていた・読めない場合はバイト列で読む。
+     * どちらも失敗したら null のまま（[penaltyFor] は全辺に罰を掛ける側に倒れる）。
+     */
+    private fun ensureTupleHashes(app: Context) {
+        if (tupleHashTried) return
+        synchronized(this) {
+            if (tupleHashTried) return
+            tupleHashTried = true
+            tupleHashes = runCatching {
+                app.assets.openFd(TUPLE_HASH_ASSET).use { fd ->
+                    require(fd.length > 0L) { "tuple hash asset is compressed" }
+                    java.io.FileInputStream(fd.fileDescriptor).channel.use { channel ->
+                        TupleHashSet.parse(
+                            channel.map(FileChannel.MapMode.READ_ONLY, fd.startOffset, fd.length),
+                        )
+                    }
+                }
+            }.getOrNull() ?: runCatching {
+                app.assets.open(TUPLE_HASH_ASSET).use { input ->
+                    TupleHashSet.parse(ByteBuffer.wrap(input.readBytes()))
+                }
+            }.onFailure { Timber.w(it, "S9DiffLexicon: tuple hash load failed") }.getOrNull()
+            Timber.d("S9DiffLexicon: tupleHashes=${tupleHashes?.count}")
+        }
+    }
+
+    /**
+     * 辞書タプルの 32bit ハッシュ。build.gradle の generateSystemTupleHash と同一の計算
+     * （FNV-1a + murmur3 fmix 系の最終攪拌、文字列は UTF-16 コード単位で回す）。
+     * 変えるときは両方を同時に変えること（テストに既知ベクトルがある）。
+     */
+    internal fun tupleHash(yomi: String, tango: String, lid: Int, rid: Int, cost: Int): Int {
+        var h = 0x811c9dc5.toInt()
+        for (c in yomi) h = (h xor c.code) * 0x01000193
+        h = (h xor 0x1f) * 0x01000193
+        for (c in tango) h = (h xor c.code) * 0x01000193
+        h = (h xor lid) * 0x01000193
+        h = (h xor rid) * 0x01000193
+        h = (h xor cost) * 0x01000193
+        h = h xor (h ushr 16)
+        h *= 0x7feb352d
+        h = h xor (h ushr 15)
+        return h
+    }
+
+    /**
+     * ソート済み 32bit ハッシュ集合の読み取り専用ビュー（mmap のまま二分探索する）。
+     * 形式: magic "NKSH" + version i32 + count i32 + count×i32（すべてリトルエンディアン、
+     * 符号付き昇順）。生成は build.gradle の generateSystemTupleHash。
+     */
+    internal class TupleHashSet private constructor(
+        private val buf: ByteBuffer,
+        val count: Int,
+    ) {
+        fun contains(hash: Int): Boolean {
+            var lo = 0
+            var hi = count - 1
+            while (lo <= hi) {
+                val mid = (lo + hi) ushr 1
+                val value = buf.getInt(HEADER_BYTES + mid * 4)
+                if (value < hash) lo = mid + 1 else if (value > hash) hi = mid - 1 else return true
+            }
+            return false
+        }
+
+        companion object {
+            private const val HEADER_BYTES = 12
+
+            fun parse(source: ByteBuffer): TupleHashSet? {
+                val buf = source.duplicate().order(ByteOrder.LITTLE_ENDIAN)
+                if (buf.capacity() < HEADER_BYTES) return null
+                if (buf.get(0) != 'N'.code.toByte() || buf.get(1) != 'K'.code.toByte() ||
+                    buf.get(2) != 'S'.code.toByte() || buf.get(3) != 'H'.code.toByte()
+                ) return null
+                if (buf.getInt(4) != 1) return null
+                val count = buf.getInt(8)
+                if (count <= 0 || HEADER_BYTES + count.toLong() * 4 > buf.capacity()) return null
+                return TupleHashSet(buf, count)
+            }
+        }
     }
 
     private fun isKana(c: Char): Boolean = c in 'ぁ'..'ゖ' || c == 'ー' || c == 'ゔ'

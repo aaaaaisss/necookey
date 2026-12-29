@@ -698,6 +698,8 @@ class GraphBuilder {
             // 辞書共通化で端末 system 辞書は APK に無く、上の 3. は空トライで何も出さない
             // （テストで端末辞書トライを渡した場合だけ 3. が働き、ここは重複統合で安い方が残る）。
             // 誤り表・コスト下限・活用コストは従来のシステム辞書と同じものを掛ける。
+            // 差分辺（旧 system 辞書に無いタプル）にだけ罰 500（S9DiffLexicon.penaltyFor、影評価の形）。
+            // 学習・ユーザー辞書・補助辞書（5. Wiki / 7. 人名）の辺には掛からない。
             if (S9DiffLexicon.enabled) {
                 for (hit in S9DiffLexicon.at(str, i)) {
                     val endIndex = i + hit.yomiLength
@@ -710,7 +712,8 @@ class GraphBuilder {
                     val cost = SupplementLexicon.adjustCost(yomiStr, tango, e.l, e.cost) +
                         VerbInflectionCost.delta(e.l, yomiStr, tango) +
                         SystemDictionaryErrata.oddCost(yomiStr, tango) +
-                        S9DiffLexicon.PENALTY
+                        // 所属判定は誤り表で直す前の辞書タプルそのままで行う。
+                        S9DiffLexicon.penaltyFor(yomiStr, e.tango, e.l.toInt(), e.r.toInt(), e.cost)
                     foundInAnyDictionary = true
                     addOrUpdateNode(
                         graph, endIndex,

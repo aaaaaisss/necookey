@@ -166,6 +166,11 @@
                 android:title="@string/st_s9_context_gate" />
             <SwitchPreferenceCompat
                 android:defaultValue="false"
+                android:key="necookey_full_text_check"
+                android:summary="@string/st_full_text_check_summary"
+                android:title="@string/st_full_text_check" />
+            <SwitchPreferenceCompat
+                android:defaultValue="false"
                 android:key="necookey_phase1_diagnostics"
                 android:summary="@string/st_phase1_diagnostics_summary"
                 android:title="@string/st_phase1_diagnostics" />

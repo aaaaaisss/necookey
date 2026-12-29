@@ -8,11 +8,12 @@ import org.junit.Test
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
-/** S9DiffLexicon（主辞書）: 合成 KKL2 の二分探索・前方一致・接続行列・コスト上限・壊れた辞書の拒否・未読み込み状態。 */
+/** S9DiffLexicon（主辞書）: 合成 KKL2 の二分探索・前方一致・接続行列・コスト上限・壊れた辞書の拒否・未読み込み状態・差分辺の罰。 */
 class S9DiffLexiconTest {
     @After
     fun tearDown() {
         S9DiffLexicon.installForTest(null)
+        S9DiffLexicon.installTupleHashesForTest(null)
     }
 
     /** 読み（ソート済み）→ 辺（表記, l, r, cost）の合成 KKL2。接続行列は 2672² のゼロ埋め（conn16）。 */
@@ -160,6 +161,79 @@ class S9DiffLexiconTest {
         S9DiffLexicon.refresh(invalid)
         assertEquals(S9DiffLexicon.Status.INVALID, S9DiffLexicon.status)
         assertTrue(!S9DiffLexicon.isReady)
+    }
+
+    /** ハッシュ集合アセット（NKSH）の合成。生成側 build.gradle と同じ形式。 */
+    private fun buildTupleHashes(hashes: List<Int>): ByteBuffer {
+        val sorted = hashes.sorted()
+        val buf = ByteBuffer.allocate(12 + sorted.size * 4).order(ByteOrder.LITTLE_ENDIAN)
+        buf.put("NKSH".toByteArray(Charsets.US_ASCII))
+        buf.putInt(1)
+        buf.putInt(sorted.size)
+        sorted.forEach { buf.putInt(it) }
+        buf.flip()
+        return buf
+    }
+
+    @Test
+    fun tupleHashMatchesBuildGeneratorVector() {
+        // build.gradle の SystemTupleHashGen.tupleHash と同一計算であることの既知ベクトル。
+        assertEquals(1867641070, S9DiffLexicon.tupleHash("あい", "愛", 1851, 1851, 4000))
+        assertEquals(956655080, S9DiffLexicon.tupleHash("かんじ", "漢字", 1851, 1851, 4500))
+        assertEquals(-1641297504, S9DiffLexicon.tupleHash("あいす", "アイス", 1851, 1851, 6000))
+        // タプルのどの要素が違っても別ハッシュ（所属判定がタプル全体であること）。
+        val base = S9DiffLexicon.tupleHash("あい", "愛", 1851, 1851, 4000)
+        assertTrue(base != S9DiffLexicon.tupleHash("あい", "相", 1851, 1851, 4000))
+        assertTrue(base != S9DiffLexicon.tupleHash("あい", "愛", 1852, 1851, 4000))
+        assertTrue(base != S9DiffLexicon.tupleHash("あい", "愛", 1851, 1851, 4001))
+    }
+
+    @Test
+    fun diffPenaltyOnlyForTuplesMissingFromOldSystemDictionary() {
+        // 旧辞書にあるタプルだけを入れた集合。
+        val hashes = S9DiffLexicon.TupleHashSet.parse(
+            buildTupleHashes(
+                listOf(
+                    S9DiffLexicon.tupleHash("あい", "愛", 1851, 1851, 4000),
+                    S9DiffLexicon.tupleHash("かんじ", "漢字", 1851, 1851, 4500),
+                ),
+            ),
+        )!!
+        assertEquals(2, hashes.count)
+        S9DiffLexicon.installTupleHashesForTest(hashes)
+        // 旧辞書にある辺は罰なし。
+        assertEquals(0, S9DiffLexicon.penaltyFor("あい", "愛", 1851, 1851, 4000))
+        assertEquals(0, S9DiffLexicon.penaltyFor("かんじ", "漢字", 1851, 1851, 4500))
+        // 差分辺（旧辞書に無いタプル）だけ罰 500。コスト違いも別タプルとして罰が付く。
+        assertEquals(500, S9DiffLexicon.penaltyFor("あい", "相", 1851, 1851, 5000))
+        assertEquals(500, S9DiffLexicon.penaltyFor("あい", "愛", 1851, 1851, 4001))
+        assertEquals(S9DiffLexicon.DIFF_PENALTY, S9DiffLexicon.penaltyFor("あいす", "アイス", 1851, 1851, 6000))
+    }
+
+    @Test
+    fun diffPenaltyFallsBackToAllEdgesWithoutHashSet() {
+        // ハッシュ集合が読めていない場合は全辺に罰（影では一律 500 の方が罰なしより良い）。
+        S9DiffLexicon.installTupleHashesForTest(null)
+        assertEquals(500, S9DiffLexicon.penaltyFor("あい", "愛", 1851, 1851, 4000))
+    }
+
+    @Test
+    fun rejectsBrokenTupleHashAsset() {
+        assertNull(S9DiffLexicon.TupleHashSet.parse(ByteBuffer.allocate(8)))
+        val badMagic = buildTupleHashes(listOf(1, 2, 3)).apply { put(0, 'X'.code.toByte()) }
+        assertNull(S9DiffLexicon.TupleHashSet.parse(badMagic))
+        val truncated = ByteBuffer.wrap(ByteArray(12 + 4)).order(ByteOrder.LITTLE_ENDIAN)
+        truncated.put("NKSH".toByteArray(Charsets.US_ASCII))
+        truncated.putInt(1)
+        truncated.putInt(100)
+        truncated.flip()
+        assertNull(S9DiffLexicon.TupleHashSet.parse(truncated))
+        // 二分探索の端（最小・最大・不在）。
+        val hashes = S9DiffLexicon.TupleHashSet.parse(buildTupleHashes(listOf(-5, 0, 7, 100)))!!
+        assertTrue(hashes.contains(-5))
+        assertTrue(hashes.contains(100))
+        assertTrue(!hashes.contains(6))
+        assertTrue(!hashes.contains(-6))
     }
 
     @Test

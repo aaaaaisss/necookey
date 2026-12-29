@@ -139,6 +139,14 @@ object Phase1Diagnostics {
     private val lowerVisibleSamples = ArrayList<Long>()
     private val lowerTotalSamples = ArrayList<Long>()
 
+    // ---- Hark案D: 送信前の全文チェック（既定オフ）----
+    // 提示数・受け入れ数・却下数だけ。文・読み・表記は保持しない。
+    // 却下 = 提示したまま次の確定・打鍵・欄離脱で消えた件数（無視と区別できない）。
+    private var fullTextRuns = 0
+    private var fullTextShown = 0
+    private var fullTextAccepted = 0
+    private var fullTextRejected = 0
+
     fun reset() = synchronized(lock) {
         screenSamples = 0; screenWithPartner = 0; screenWithPartnerStrong = 0
         screenWithSelf = 0; screenChatEvidence = 0; screenEditor = 0
@@ -168,6 +176,7 @@ object Phase1Diagnostics {
         correctionTaps.clear(); correctionMs.clear(); correctionActiveMs.clear()
         correctionActionCounts.fill(0); correctionRouteCounts.clear()
         lowerVisibleSamples.clear(); lowerTotalSamples.clear()
+        fullTextRuns = 0; fullTextShown = 0; fullTextAccepted = 0; fullTextRejected = 0
         pauseBoundary.reset()
     }
 
@@ -606,6 +615,27 @@ object Phase1Diagnostics {
     }
 
     /** 下段候補の1画面表示件数（スクロール位置0で見えている分）と総数。 */
+    /** 全文チェックを1回走らせた（提示0件も含む）。数字のみ。 */
+    fun recordFullTextRun(shown: Int) {
+        if (!enabled) return
+        synchronized(lock) {
+            fullTextRuns++
+            if (shown > 0) fullTextShown += shown
+        }
+    }
+
+    /** 全文チェックの提示を受け入れた（タップで置換した）。 */
+    fun recordFullTextAccepted() {
+        if (!enabled) return
+        synchronized(lock) { fullTextAccepted++ }
+    }
+
+    /** 全文チェックの提示が受け入れられずに消えた件数。 */
+    fun recordFullTextRejected(count: Int) {
+        if (!enabled || count <= 0) return
+        synchronized(lock) { fullTextRejected += count }
+    }
+
     fun recordLowerVisible(visible: Int, total: Int) {
         if (!enabled || visible <= 0 || total <= 0) return
         synchronized(lock) {
@@ -809,6 +839,12 @@ object Phase1Diagnostics {
         for (line in pauseBoundary.summaryLines()) {
             sb.appendLine(line)
         }
+        // Hark案D: 全文チェックの提示・受け入れ・却下（数字のみ）。
+        sb.appendLine(
+            "full_text_check: runs=$fullTextRuns shown=$fullTextShown " +
+                "accepted=$fullTextAccepted rejected=$fullTextRejected " +
+                "accept_rate=${ratio(fullTextAccepted, fullTextAccepted + fullTextRejected)}"
+        )
         sb.toString().trimEnd()
     }
 }

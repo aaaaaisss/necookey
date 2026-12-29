@@ -170,6 +170,8 @@
     <string name="st_s9_partner_context_summary">画面の相手の文をAIの文脈に使います</string>
     <string name="st_s9_context_gate">文脈でAIの印の基準を分ける</string>
     <string name="st_s9_context_gate_summary">文脈が弱いときは印を絞ります</string>
+    <string name="st_full_text_check">送信前に全文チェック</string>
+    <string name="st_full_text_check_summary">確定した文を全文で変換し直し、違う所を下段に出します</string>
         <string name="st_phase1_diagnostics">第1期の実機確認ログ（開発用）</string>
     <string name="st_phase1_diagnostics_summary">開発用。件数と遅延だけ集計して保存します</string>
     <string name="st_phase1_diagnostics_view">実機確認ログを見る・コピー</string>

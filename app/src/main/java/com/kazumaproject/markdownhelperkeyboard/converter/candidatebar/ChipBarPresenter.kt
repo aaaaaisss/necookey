@@ -18,6 +18,12 @@ const val CANDIDATE_TYPE_CHIP_CANDIDATE: Byte = 60
 /** 下段の読み全体の別候補（タップ = その経路の文節チップに置き換える。確定はしない）。 */
 const val CANDIDATE_TYPE_CHIP_FULL_ALTERNATIVE: Byte = 61
 
+/**
+ * 下段の全文チェック提示（Hark案D、既定オフ）。タップ = 確定済みの該当区間を
+ * 提示表記に置換する。表示文字列そのものは確定しない（commitText も使わない）。
+ */
+const val CANDIDATE_TYPE_FULL_TEXT_CHECK: Byte = 62
+
 /** 下段の「戻す」（直前の区切りの変更を取り消す）。 */
 const val CANDIDATE_TYPE_CHIP_UNDO: Byte = 66
 
@@ -85,6 +91,7 @@ object ChipBarPresenter {
     fun markerAffixes(type: Byte): Pair<String, String>? = when (type) {
         CANDIDATE_TYPE_CHIP_UNDO -> "↶" to ""
         CANDIDATE_TYPE_CHIP_ADD_WORD -> "＋" to ""
+        CANDIDATE_TYPE_FULL_TEXT_CHECK -> "？" to ""
         else -> null
     }
 

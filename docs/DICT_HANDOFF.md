@@ -1,8 +1,18 @@
 > **2026-12-29 辞書共通化**: 端末 system 辞書と接続行列は APK に同梱しなくなった。古典変換の主辞書は
 > 読み込み済み S9 辞書（KKL2、filesDir/s9/kkc_lex.bin）で、辞書辺も接続コストもそこから取る
 > （S9DiffLexicon）。`dictionary-src/system/` と `connectionId.dat.zip` はテスト・評価の入力として残るだけ。
-> 補助辞書（wiki・地名・人名）も APK から外した（ファイルはリポジトリに残置、build.gradle の
-> apkExcludedDictionaryAssets）。以下は共通化前の system 辞書再生成の記録として読むこと。
+> 以下は共通化前の system 辞書再生成の記録として読むこと。
+>
+> **2026-12-29 差分辺の罰と補助辞書の復帰**: 影評価（big4000 純 Viterbi）で exact 最大級だった
+> 「S9 主辞書 + 差分辺（旧 system 辞書に無いタプル）だけ罰 500 + 補助辞書」の形に戻した
+> （core+s9diff+500: exact 1671 / 直し 41 / 壊し 14 / 重み +13、S9 単独罰なし: 1660 / 50 / 34 / −18。
+> 実装条件そのもの（S9 + 差分罰 500 + 補助）は exact 1668 / 直し 45 / 壊し 21 / 重み +3 / 全部かな 24 で、
+> core 形との差は旧 system 辞書にだけある辺 7,064 件が無い分。ハッシュ偽陽性込みでも同数字）。
+> 旧辞書への所属判定は辞書自体を戻さず、ビルド時生成のソート済み 32bit ハッシュ集合アセット
+> （`system/system_tuple_hash.nksh`、約 129 万件・約 5MB、build.gradle の `generateSystemTupleHash` が
+> `dictionary-src/system/` から生成）で行う。偽陽性約 0.03% では差分辺が罰を逃れるだけ。
+> 補助辞書（wiki・地名・人名）も APK に戻した（実効既定オン。wiki・人名はラティス辺、地名は予測のみ）。
+> system 辞書を再生成したら、ハッシュ集合はビルドで自動的に作り直される（入力ファイルの変更で再生成）。
 
 # システム辞書 作り直し 引き継ぎ（2026-10-28、conv-dialect 190c387 時点）
 
