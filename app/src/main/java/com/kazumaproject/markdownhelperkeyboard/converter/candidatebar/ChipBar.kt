@@ -360,13 +360,11 @@ class ChipBarModel(
     }
 
     /** チップを変えたか（境界操作・候補選択、または 1 位経路の同じ範囲の表記と違う）。 */
-    private fun isChanged(state: ChipBarState, chip: Chip): Boolean {
-        if (chip.origin == Chip.Origin.PICKED || chip.origin == Chip.Origin.RESIZED) return true
-        val words = state.whole.primary?.words ?: return false
-        val inside = words.filter { it.start >= chip.start && it.end <= chip.end }
-        if (inside.isEmpty() || inside.first().start != chip.start || inside.last().end != chip.end) return true
-        return inside.joinToString("") { it.output } != chip.output
-    }
+    // 2026-12-29 実機: 引き継いだ（前の読みで作った）チップは今の 1 位経路と境界が合わないので
+    // 「変えた」扱いになり、打つたびに前の読みの細切れ（書い|け|つ）が残り続けた。
+    // ユーザーが自分で変えたチップ（境界操作・候補選択・全体候補の選択）だけを引き継ぐ。
+    private fun isChanged(state: ChipBarState, chip: Chip): Boolean =
+        chip.origin == Chip.Origin.PICKED || chip.origin == Chip.Origin.RESIZED
 
     // ---- 切る（長押しで展開 → 文字の間をタップ） ----
 
@@ -566,7 +564,10 @@ class ChipBarModel(
     /** 予測行の読み全体の別候補を選ぶ（その経路の文節チップに置き換える）。 */
     fun pickFullAlternative(state: ChipBarState, text: String): ChipBarState? {
         val path = state.whole.paths.firstOrNull { it.output == text } ?: return null
-        return state.copy(chips = chipsOf(state.whole, path), selected = -1, expanded = -1, remembered = emptyMap())
+        val chips = chipsOf(state.whole, path).let { picked ->
+            if (path === state.whole.primary) picked else picked.map { it.copy(origin = Chip.Origin.PICKED) }
+        }
+        return state.copy(chips = chips, selected = -1, expanded = -1, remembered = emptyMap())
     }
 
     // ---- 入力欄への反映（純粋関数） ----

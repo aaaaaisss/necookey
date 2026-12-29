@@ -469,4 +469,13 @@ class AdaptiveKeyShapeTest {
         assertTrue("plain=$plain morphed=$morphed", morphed < plain * 0.6)
     }
 
+
+    @org.junit.Test
+    fun simplifyPolygonMergesTinyEdgesAndStraightVertices() {
+        val P = AdaptiveKeyShape::Pt
+        // 正方形の角を 1px だけ切った形 + 辺の途中のほぼ直線の点
+        val poly = listOf(P(0.0, 0.0), P(50.0, 0.2), P(100.0, 0.0), P(100.0, 99.0), P(99.0, 100.0), P(0.0, 100.0))
+        val out = simplifyPolygon(poly, 6.0)
+        org.junit.Assert.assertEquals(4, out.size)
+    }
 }

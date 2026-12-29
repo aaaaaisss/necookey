@@ -1268,7 +1268,13 @@ def releaseOnlyCompactDictionaryInputs = [
 // （mozc_ut_* の既定 false は resolver が無い場合の旧値で、通常経路では使われない。）
 // wiki・人名は GraphBuilder のラティス辺、地名は予測候補のみ（従来どおり）。
 // 再び外す場合はここにパスを戻す（実行時は DictionarySourceResolver が Missing を返す）。
-def apkExcludedDictionaryAssets = []
+// 2026-12-29 17:13 ユーザー判断で再び全部外す（wiki・地名・人名。ユーザーはずっとオフ運用で、
+// 戻した版では設定に関係なく常時オンになり区切り過ぎの一因になっていた）。
+def apkExcludedDictionaryAssets = [
+        "wiki/tango_wiki.dat.zip", "wiki/yomi_wiki.dat.zip", "wiki/token_wiki.dat.zip",
+        "places/tango_places.dat.zip", "places/yomi_places.dat.zip", "places/token_places.dat.zip",
+        "person_name/tango_person_names.dat", "person_name/yomi_person_names.dat", "person_name/token_person_names.dat",
+]
 tasks.withType(com.android.build.gradle.tasks.MergeSourceSetFolders).configureEach { mergeTask ->
     if (mergeTask.name.startsWith("merge") && mergeTask.name.endsWith("Assets")) {
         def isRelease = mergeTask.name.endsWith("ReleaseAssets")

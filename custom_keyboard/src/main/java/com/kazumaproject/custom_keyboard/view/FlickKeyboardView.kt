@@ -430,10 +430,12 @@ class FlickKeyboardView @JvmOverloads constructor(
         // 丸める。隣キーとの隙間はどこも 4dp で等間隔になり、通常キーの
         // マージン（既定で片側 2dp）と揃う。塗りを全部終えてから線を引く。
         fun polygonPath(polygon: List<AdaptiveKeyShape.Pt>): Path =
-            roundedCellPath(
+            // 石垣のように: 形はセルのまま、隙間 4dp 等間隔、角は全部少しだけ丸める（2026-12-29）。
+            stoneCellPath(
                 polygon,
                 insetPx = dpToPx(2).toFloat(),
-                cornerRadiusPx = dpToPx(KeyboardCornerRadius.KEY_DP).toFloat(),
+                cornerRadiusPx = dpToPx(5).toFloat(),
+                minEdgePx = dpToPx(6).toFloat(),
                 reuse = morphPath,
             )
         for ((info, polygon) in morphCache) {

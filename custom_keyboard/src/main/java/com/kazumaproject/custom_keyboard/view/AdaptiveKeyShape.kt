@@ -441,6 +441,16 @@ object AdaptiveKeyShape {
         }
         // 向きが反転した・潰れたら縮めすぎなので元に戻す。
         if (outArea == 0.0 || (outArea > 0.0) != (signedArea > 0.0)) return poly
+        // 縮めすぎると点対称に裏返って向きが同じまま外へはみ出すことがある（正方形など）。
+        // 縮めた点はすべて元の多角形の内側にあるはずなので、外に出たら元に戻す。
+        for (o in out) {
+            for (i in pts.indices) {
+                val p = pts[i]
+                val q = pts[(i + 1) % pts.size]
+                val cross = (q.x - p.x) * (o.y - p.y) - (q.y - p.y) * (o.x - p.x)
+                if (cross * side < -1e-6) return poly
+            }
+        }
         return out
     }
 

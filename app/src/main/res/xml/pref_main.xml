@@ -102,22 +102,6 @@
                 android:title="@string/st_emoticon" />
         </PreferenceCategory>
         <PreferenceCategory
-            android:key="group_dictionary_extra"
-            android:title="@string/st_section_extra_dictionaries">
-            <SwitchPreferenceCompat
-                android:defaultValue="true"
-                android:key="ut_person_name_enabled_preference"
-                android:title="@string/st_person_names" />
-            <SwitchPreferenceCompat
-                android:defaultValue="true"
-                android:key="ut_places_enabled_preference"
-                android:title="@string/st_places" />
-            <SwitchPreferenceCompat
-                android:defaultValue="true"
-                android:key="ut_wiki_enabled_preference"
-                android:title="@string/st_wikipedia" />
-        </PreferenceCategory>
-        <PreferenceCategory
             android:key="group_screen_context"
             android:title="@string/st_section_screen_context">
             <SwitchPreferenceCompat
