@@ -427,6 +427,9 @@ internal object S9DiffLexicon {
                 val sLen = u16(at + 4)
                 if (sLen == 0) continue
                 val chars = CharArray(sLen) { u16(surfaceBlobAt + (sOff + it) * 2).toChar() }
+                // 2026-12-29 実機: S9 辞書には「ゃ→ゃ゙」のような結合濁点付きの記号語（品詞 2644、コスト 7000）があり、
+                // 旧辞書のかな（ゃ 12000）より安いので「ゃ」と打つと ゃ゙ になった。結合（半）濁点を含む表記は引かない。
+                if (chars.any { it == '\u3099' || it == '\u309A' }) continue
                 out.add(
                     Entry(
                         tango = String(chars),
