@@ -105,11 +105,21 @@ object StructuredScreenContext {
         // 全幅本文を相手にするのは強いチャット証拠（自分吹き出し/viewId側）があるときだけ。
         // 入力欄＋本文だけでは記事・全幅の自分文まで相手に誤帰属する（影評価で汚染の主因）。
         val chatEvidence = selfBubbles > 0 || viewIdSides > 0
+        // 文字数の上限では新しい（下にある）ものを残す（ScreenNodeFilter.select と同じ向き）。
+        // 前は上から詰めていたので、長い画面では一番下の新着の吹き出しが構造化・表現バンクから
+        // 落ち、表記同調・S9 相手文だけ古い画面を見ていた（2026-12-29）。出力の順は画面の順。
+        val keep = BooleanArray(deduped.size)
+        var budget = maxChars
+        for (i in deduped.indices.reversed()) {
+            val c = deduped[i]
+            if (c.role == ScreenRole.EDITOR) { keep[i] = true; continue }
+            if (c.text.length > budget) continue
+            keep[i] = true
+            budget -= c.text.length
+        }
         val out = ArrayList<ScreenNodeSnapshot>()
-        var chars = 0
-        for (c in deduped) {
-            if (chars + c.text.length > maxChars && c.role != ScreenRole.EDITOR) continue
-            chars += c.text.length
+        for ((index, c) in deduped.withIndex()) {
+            if (!keep[index]) continue
             val (side, conf, reason) = inferSideWithVotes(c, deduped, metas, screenWidth, screenLeft, chatEvidence)
             out += ScreenNodeSnapshot(
                 text = c.text, role = c.role, side = side,

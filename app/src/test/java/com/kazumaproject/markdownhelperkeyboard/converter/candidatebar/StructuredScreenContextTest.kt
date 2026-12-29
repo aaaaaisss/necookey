@@ -73,6 +73,20 @@ class StructuredScreenContextTest {
     }
 
     @Test
+    fun charCapKeepsNewestMessages() {
+        // 長い画面では一番下の新着を残す（前は上から詰めて新着が落ちていた、2026-12-29）。
+        val nodes = listOf(
+            ScreenNodeFilter.Node("あしたの朝に学校へ行きます。", left = 20, top = 100, right = 420, bottom = 180),
+            ScreenNodeFilter.Node("きのうの夜に家へ帰りました。", left = 20, top = 220, right = 420, bottom = 300),
+            ScreenNodeFilter.Node("ねむいからもう寝るね。", left = 20, top = 340, right = 420, bottom = 420),
+        )
+        val snaps = StructuredScreenContext.analyze(
+            nodes, screenWidth = 1000, screenHeight = 2000, now = 0L, maxChars = 30,
+        ).snapshots
+        assertEquals(listOf("きのうの夜に家へ帰りました。", "ねむいからもう寝るね。"), snaps.map { it.text })
+    }
+
+    @Test
     fun candidateFeatureIsCapped() {
         val bank = ExpressionBank.fromTexts(listOf("県庁所在地"), ExpressionSource.PARTNER, now = 0L)
         val f = bank.candidateFeature(listOf("県庁", "所在地", "県庁所在地"), now = 0L)

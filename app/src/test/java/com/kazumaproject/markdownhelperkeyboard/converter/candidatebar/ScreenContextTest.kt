@@ -92,6 +92,42 @@ class ScreenContextTest {
     }
 
     @Test
+    fun staleScreenRequestsRefreshFromStructuredAndLexiconPaths() {
+        // キーボード開きっぱなしで新着が来たとき: 構造化画面・表現バンクの取得でも
+        // 古ければ読み直しを頼み、依頼は最小間隔で絞る（2026-12-29）。
+        var requests = 0
+        ScreenContextStore.captureRequester = { requests++ }
+        try {
+            ScreenContextStore.onKeyboardShown("a", now = 0L)
+            assertEquals(1, requests) // 出た瞬間の読み取り
+            ScreenContextStore.recordScreen("a", listOf("県庁前のバス停"), 0L)
+            // 新しいうちは頼まない
+            ScreenContextStore.structuredScreen("a", 1000L)
+            assertEquals(1, requests)
+            // 古くなったら構造化画面の取得で頼む（従来はこの経路で頼んでいなかった）
+            ScreenContextStore.structuredScreen("a", 2000L)
+            assertEquals(2, requests)
+            // 最小間隔の中では連打しない（読み取りが失敗し続ける画面でも）
+            ScreenContextStore.expressionBank("a", 2500L)
+            ScreenContextStore.lexicon("a", 2900L)
+            assertEquals(2, requests)
+            // 間隔を過ぎてまだ古ければ変換（lexicon）でも頼む
+            ScreenContextStore.lexicon("a", 3100L)
+            assertEquals(3, requests)
+            // 読み直しが入れば新しい扱いに戻る
+            ScreenContextStore.recordScreen("a", listOf("県庁前のバス停"), 3100L)
+            ScreenContextStore.structuredScreen("a", 4000L)
+            assertEquals(3, requests)
+            // 別アプリの取得では頼まない（読むのは入力中のアプリだけ）
+            ScreenContextStore.structuredScreen("b", 10000L)
+            assertEquals(3, requests)
+        } finally {
+            ScreenContextStore.captureRequester = null
+            ScreenContextStore.onKeyboardHidden()
+        }
+    }
+
+    @Test
     fun inflectedWordsMatchByKanjiStem() {
         // 2026-11-07 端末: 画面に 溜める があっても ためる・たまんない が 溜 にならなかった
         val b = ScreenContextBonus(editor = "", commits = "", screen = ScreenContextStore.extractWords("それを使って溜めとくっていう").joinToString("\n"))

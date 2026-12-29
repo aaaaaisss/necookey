@@ -142,14 +142,16 @@ object ScreenContextStore {
         if (now - e.first > SCREEN_TTL_MS) null else e.second
     }
 
-    /** [pkg] の構造化画面スナップショット（期限内のみ）。 */
+    /** [pkg] の構造化画面スナップショット（期限内のみ）。古ければ読み直しも頼む（次回から新しい画面）。 */
     fun structuredScreen(pkg: String, now: Long): List<ScreenNodeSnapshot> = synchronized(lock) {
+        requestRefreshIfStaleLocked(pkg, now)
         val e = structured[pkg] ?: return@synchronized emptyList()
         if (now - e.first > SCREEN_TTL_MS) emptyList() else e.second
     }
 
     /** [pkg] の表現バンク（期限内のみ）。構造化記録が無ければ、画面の語集合から作る（オフライン評価用）。 */
     fun expressionBank(pkg: String, now: Long): ExpressionBank? = synchronized(lock) {
+        requestRefreshIfStaleLocked(pkg, now)
         val bank = expressionBanks[pkg]
         if (bank != null && now - bank.capturedAt <= SCREEN_TTL_MS) return@synchronized bank
         val sc = screens[pkg]?.takeIf { now - it.time <= SCREEN_TTL_MS } ?: return@synchronized null
@@ -219,12 +221,49 @@ object ScreenContextStore {
     /** ユーザー補助サービスへの「今すぐ読んで」（接続中だけ入る）。 */
     @Volatile var captureRequester: (() -> Unit)? = null
 
-    /** 画面の語がこれより古ければ変換のときに読み直しを頼む。 */
-    const val SCREEN_REFRESH_MS = 4000L
+    /**
+     * 最後の読み取りがこれより古ければ、変換・表記同調・S9 相手文の取得時に読み直しを頼む。
+     * キーボード開きっぱなしで相手の新着が来たとき、ユーザー補助イベントが合体・取りこぼしに
+     * なっても古い画面のまま打たせないため（2026-12-29: 4 秒では新着直後の入力に間に合わず、
+     * 構造化画面・表現バンクの取得経路はそもそも読み直しを頼んでいなかった）。
+     * 依頼は非同期（メインスレッドへ投げる）なので、その回の変換は従来どおり手元の画面を使い、
+     * 次の打鍵・停止時から新しい画面になる。停止時（scheduleS9Marks）は待ち時間の前に頼む。
+     */
+    const val SCREEN_REFRESH_MS = 1500L
 
-    fun onKeyboardShown(pkg: String) {
+    /** 読み直しの依頼を出す最小間隔。読み取りが失敗し続ける・語が空の画面で打鍵ごとに頼まない。 */
+    const val REFRESH_REQUEST_MIN_INTERVAL_MS = 1000L
+
+    private var lastRefreshRequestAt = Long.MIN_VALUE / 2
+    private var lastRefreshRequestPkg = ""
+
+    /**
+     * [pkg] の画面が古ければユーザー補助に読み直しを頼む（頼んだら true）。
+     * 新しさは語の有無でなく最後の読み取り時刻（[lastCapture]）で見る: かなだけの画面は
+     * 語集合が空で screens に残らないため、語の有無で見ると打鍵ごとに依頼が飛んでいた。
+     */
+    fun requestRefreshIfStale(pkg: String, now: Long): Boolean = synchronized(lock) {
+        requestRefreshIfStaleLocked(pkg, now)
+    }
+
+    private fun requestRefreshIfStaleLocked(pkg: String, now: Long): Boolean {
+        if (!keyboardVisible || pkg.isEmpty() || pkg != inputPackage) return false
+        val cap = lastCapture
+        if (cap != null && cap.pkg == pkg && now - cap.time <= SCREEN_REFRESH_MS) return false
+        if (lastRefreshRequestPkg == pkg && now - lastRefreshRequestAt < REFRESH_REQUEST_MIN_INTERVAL_MS) {
+            return false
+        }
+        lastRefreshRequestAt = now
+        lastRefreshRequestPkg = pkg
+        captureRequester?.invoke()
+        return true
+    }
+
+    fun onKeyboardShown(pkg: String, now: Long = System.currentTimeMillis()) {
         inputPackage = pkg
         keyboardVisible = true
+        lastRefreshRequestAt = now
+        lastRefreshRequestPkg = pkg
         // 出た瞬間に 1 回読む（対象アプリのイベントを待つと、変化のない画面では語が空のままだった）
         captureRequester?.invoke()
     }
@@ -353,6 +392,7 @@ object ScreenContextStore {
         editor = null; editorPkg = ""; editorClean = false; commits.clear(); screens.clear()
         structured.clear(); structuredQuality.clear(); expressionBanks.clear()
         recent.clear(); recentApplied = 0; appliedByInput.clear()
+        lastRefreshRequestAt = Long.MIN_VALUE / 2; lastRefreshRequestPkg = ""
         revision++; lexiconCache = null
     }
 
@@ -375,7 +415,7 @@ object ScreenContextStore {
      */
     fun lexicon(pkg: String, now: Long): ContextLexicon? = synchronized(lock) {
         val scEntry = screens[pkg]
-        if (keyboardVisible && (scEntry == null || now - scEntry.time > SCREEN_REFRESH_MS)) captureRequester?.invoke()
+        requestRefreshIfStaleLocked(pkg, now)
         val cached = lexiconCache
         if (cached != null && lexiconPkg == pkg && cached.revision == revision && now < cached.expiresAt) {
             return@synchronized cached.takeIf { !it.isEmpty }
@@ -446,7 +486,7 @@ object ScreenContextStore {
         val iter = screens.entries.iterator()
         while (iter.hasNext()) if (now - iter.next().value.time > SCREEN_TTL_MS) iter.remove()
         val scEntry = screens[pkg]
-        if (keyboardVisible && (scEntry == null || now - scEntry.time > SCREEN_REFRESH_MS)) captureRequester?.invoke()
+        requestRefreshIfStaleLocked(pkg, now)
         val sc = scEntry?.text.orEmpty()
         // ほかのアプリで最近確定した語（同じ話題をアプリをまたいで打つことが多い）。重みは画面と同じ控えめ。
         val other = commits.entries.filter { it.key != pkg }.flatMap { e -> e.value.filter { now - it.time <= COMMIT_TTL_MS }.map { it.text } }

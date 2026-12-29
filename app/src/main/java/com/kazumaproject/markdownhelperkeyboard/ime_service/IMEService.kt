@@ -15518,6 +15518,11 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         val state = chipBarState?.takeIf { it.reading == input } ?: return
         val path = state.whole.primary ?: return
         val left = chipBarEditorLeftContext
+        // 画面が古ければ待ち時間の前に読み直しを頼む。停止時の表記同調・S9 相手文が
+        // キーボード開きっぱなしで届いた新着より古い画面を見ないため（2026-12-29）。
+        if (screenContextAllowed()) {
+            ScreenContextStore.requestRefreshIfStale(screenContextPackage(), System.currentTimeMillis())
+        }
         s9MarkJob = scope.launch {
             delay(S9_MARK_PAUSE_MS)
             if (inputString.value != input) return@launch

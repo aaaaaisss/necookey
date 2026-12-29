@@ -25,6 +25,9 @@ class ScreenContextAccessibilityService : AccessibilityService() {
     companion object {
         const val PREF_KEY = "screen_context_accessibility_preference"
         private const val THROTTLE_MS = 500L
+        /** 一時的な読み取り失敗（ウィンドウ遷移中など）の再試行。次のイベントが来ない画面で古いまま止まらない。 */
+        private const val RETRY_MS = 700L
+        private const val MAX_RETRIES = 2
         /** 1 回に見るノードの数（UI のノードは文字数に数えなくなったので 600 → 1000、2026-12-13）。 */
         private const val MAX_NODES = 1000
         /** 選ぶ前に集める文字数の上限（本文だけにしてから [MAX_CHARS] に収める）。 */
@@ -55,6 +58,7 @@ class ScreenContextAccessibilityService : AccessibilityService() {
     private val handler = Handler(Looper.getMainLooper())
     private var scheduled = false
     private var lastRun = 0L
+    private var retries = 0
     private val runnable = Runnable {
         scheduled = false
         lastRun = SystemClock.uptimeMillis()
@@ -81,6 +85,7 @@ class ScreenContextAccessibilityService : AccessibilityService() {
 
     /** イベントを待たずに読む（キーボードが出ても対象アプリのイベントが来ないと語が空のままだった）。 */
     private fun scheduleNow() {
+        retries = 0
         handler.post {
             handler.removeCallbacks(runnable)
             scheduled = false
@@ -95,34 +100,66 @@ class ScreenContextAccessibilityService : AccessibilityService() {
         val target = ScreenContextStore.inputPackage
         if (target.isEmpty() || event.packageName?.toString() != target) return
         val wait = (lastRun + THROTTLE_MS - SystemClock.uptimeMillis()).coerceIn(0L, THROTTLE_MS)
+        retries = 0
         scheduled = true
         handler.postDelayed(runnable, wait)
     }
 
+    /** 読み取りの結果。一時的な失敗だけ再試行する（対象外・非表示では繰り返さない）。 */
+    private enum class CaptureOutcome { DONE, TRANSIENT, PERMANENT }
+
     private fun captureSafely() {
-        try {
+        val outcome = try {
             capture()
         } catch (e: Exception) {
             ScreenContextStore.noteCaptureSkipped(ScreenContextStore.inputPackage, "error:${e.javaClass.simpleName}", System.currentTimeMillis())
-            // ウィンドウが消えた等。次の変化で読み直す。
+            CaptureOutcome.TRANSIENT
+        }
+        when (outcome) {
+            CaptureOutcome.DONE -> retries = 0
+            CaptureOutcome.PERMANENT -> retries = 0
+            CaptureOutcome.TRANSIENT -> {
+                // 新着の直後はウィンドウが遷移中で読めないことがある。次のイベントを待つと
+                // 変化のない画面では古い画面のままになるので、回数を限って読み直す。
+                if (retries < MAX_RETRIES && ScreenContextStore.keyboardVisible && !scheduled) {
+                    retries++
+                    scheduled = true
+                    handler.postDelayed(runnable, RETRY_MS)
+                }
+            }
         }
     }
 
-    private fun capture() {
+    private fun capture(): CaptureOutcome {
         if (!enabled()) {
             ScreenContextStore.clearScreen()
-            return
+            return CaptureOutcome.PERMANENT
         }
         val now = System.currentTimeMillis()
-        if (!ScreenContextStore.keyboardVisible) return ScreenContextStore.noteCaptureSkipped("", "hidden", now)
+        if (!ScreenContextStore.keyboardVisible) {
+            ScreenContextStore.noteCaptureSkipped("", "hidden", now)
+            return CaptureOutcome.PERMANENT
+        }
         val target = ScreenContextStore.inputPackage
-        if (target.isEmpty()) return ScreenContextStore.noteCaptureSkipped("", "no-target", now)
-        if (target == packageName || isExcludedPackage(target)) return ScreenContextStore.noteCaptureSkipped(target, "excluded", now)
+        if (target.isEmpty()) {
+            ScreenContextStore.noteCaptureSkipped("", "no-target", now)
+            return CaptureOutcome.PERMANENT
+        }
+        if (target == packageName || isExcludedPackage(target)) {
+            ScreenContextStore.noteCaptureSkipped(target, "excluded", now)
+            return CaptureOutcome.PERMANENT
+        }
         // いま入力しているアプリのウィンドウだけ。キーボードが出ていると前面（active）がずれることがあるので、
         // まず対話ウィンドウ一覧からそのアプリの通常ウィンドウを探し、無ければ前面のウィンドウ。
-        val root = targetRoot(target) ?: return ScreenContextStore.noteCaptureSkipped(target, "no-window", now)
+        val root = targetRoot(target) ?: run {
+            ScreenContextStore.noteCaptureSkipped(target, "no-window", now)
+            return CaptureOutcome.TRANSIENT
+        }
         val pkg = root.packageName?.toString().orEmpty()
-        if (pkg != target) return ScreenContextStore.noteCaptureSkipped(target, "other-window:$pkg", now)
+        if (pkg != target) {
+            ScreenContextStore.noteCaptureSkipped(target, "other-window:$pkg", now)
+            return CaptureOutcome.TRANSIENT
+        }
         // ノードを集めてから本文らしいものだけを選ぶ（ScreenNodeFilter、2026-12-13）。前は木の順に集めて文字数の上限で切っていたので、
         // 画面の下のボタン（コピー・共有・送信 …）や短い UI のラベルが上限と変換ミスの記録の scr= 列を占め、本文の手がかりが押し出されていた。
         val nodeList = ArrayList<ScreenNodeFilter.Node>()
@@ -207,6 +244,7 @@ class ScreenContextAccessibilityService : AccessibilityService() {
         ScreenContextStore.recordStructuredScreen(pkg, result.snapshots, result.quality, System.currentTimeMillis())
         // 語だけを残し、元の文字列はここで捨てる（recordScreen が語を取り出す）
         ScreenContextStore.recordScreen(pkg, texts, System.currentTimeMillis())
+        return CaptureOutcome.DONE
     }
 
     private fun targetRoot(target: String): AccessibilityNodeInfo? {
