@@ -13,6 +13,11 @@ package com.kazumaproject.markdownhelperkeyboard.converter.graph
  *  - [katakana]: カタカナだけの連続（[MIN_KATAKANA] 字以上）。読み = ひらがなに直したもの。ラティスのノードと前方一致の予測に使う。
  *  - [hiragana]: 画面のひらがなだけの語（[hiraganaWordsOf]、2026-12-13）→ 層のビット。表記がひらがなだけのノードがこれと
  *    一致すれば [words] と同じ加点（画面に ねむい とあれば ねむい、眠い とあれば 眠い）。漢字の語の加点はそのまま。
+ *  - [partnerKanaForms]: 相手（話者分離で確信が高いものだけ）がかなで書いた語の形とその辞書形
+ *    （[partnerKanaFormsOf]、2026-12-29）。2 字の語（つく）や活用違い（相手 つく → 自分 ついた/つい）にも
+ *    効かせるため、画面全体の [hiragana]（3 字以上・完全一致のみ）とは別に持つ。自分の文・確信の弱い
+ *    相手判定では作らない（呼び出し側で絞る）。加点は [B_SCREEN] と同じで、学習・ユーザー辞書の
+ *    ノード自体には付けない（GraphBuilder）。
  *
  * 加点 B（コスト単位、大きいほど強い）は層の最大: 最近の確定 [B_COMMIT]・入力欄の前後 [B_EDITOR]・画面 [B_SCREEN]・他アプリの確定 [B_OTHER]。
  * 参考: ラティス LM の同音の差 川に/革に ≈780、丸め/丸目 ≈510、時期/次期 ≈700（ctx-learning-review-1115）。辞書の語コストは 3000〜8000。
@@ -32,11 +37,14 @@ class ContextLexicon private constructor(
     private val hiragana: Map<String, Int> = emptyMap(),
     /** 層のビット → 文字列（作ったときの [build] の texts）。雰囲気ベクトル（TopicCue）が文脈の語を取るのに使う。 */
     val texts: Map<Int, String> = emptyMap(),
+    /** 相手がかなで書いた語の形＋辞書形（[partnerKanaFormsOf]）。空なら相手表記同調は発火しない。 */
+    private val partnerKanaForms: Set<String> = emptySet(),
 ) {
     /** 画面のカタカナ語 [surface]（読み [reading]、層のビット [layers]）。 */
     class KanaWord(val reading: String, val surface: String, val layers: Int)
 
-    val isEmpty: Boolean get() = words.isEmpty() && stems.isEmpty() && names.isEmpty() && hiragana.isEmpty()
+    val isEmpty: Boolean get() =
+        words.isEmpty() && stems.isEmpty() && names.isEmpty() && hiragana.isEmpty() && partnerKanaForms.isEmpty()
 
     val size: Int get() = words.size
 
@@ -46,14 +54,36 @@ class ContextLexicon private constructor(
             words[tango]?.let { return bonusOf(it) }
         }
         hiraganaBonus(tango).takeIf { it > 0 }?.let { return it }
+        partnerKanaBonus(tango).takeIf { it > 0 }?.let { return it }
         val stem = stemOf(tango) ?: return 0
         val m = stems[stem] ?: return 0
         return bonusOf(m) / 2
     }
 
-    /** 表記 [tango] そのものが文脈の語（漢字・カタカナの連続の部分文字列）にあるときの加点（活用語の漢字部の半分の加点は含まない）。 */
-    fun wordBonus(tango: String): Int =
-        if (tango.length >= 2) words[tango]?.let { bonusOf(it) } ?: hiraganaBonus(tango) else 0
+    /**
+     * 表記 [tango] そのものが文脈の語（漢字・カタカナの連続の部分文字列）にあるときの加点（活用語の漢字部の半分の加点は含まない）。
+     * [includePartnerKana] = false のときは相手かな表記同調の分を含めない（学習の語を文脈の語で上書きする
+     * GraphBuilder.preferContextOverLearned では、学習済みの自分の表記を尊重するため相手かなだけでは上書きしない）。
+     */
+    fun wordBonus(tango: String, includePartnerKana: Boolean = true): Int {
+        if (tango.length < 2) return 0
+        words[tango]?.let { return bonusOf(it) }
+        hiraganaBonus(tango).takeIf { it > 0 }?.let { return it }
+        return if (includePartnerKana) partnerKanaBonus(tango) else 0
+    }
+
+    /**
+     * 相手がかなで書いた語への同調加点。表記 [tango] がひらがなだけで、その形そのものか辞書形
+     * （[inflectionBases]）が相手文のかな表記（[partnerKanaForms]）に実在するときだけ [B_SCREEN]。
+     * 相手文に無い語・機能語・1 字には付かない（全部かな化の逃げにしない）。
+     */
+    fun partnerKanaBonus(tango: String): Int {
+        if (partnerKanaForms.isEmpty() || tango.length !in 2..MAX_HIRAGANA) return 0
+        if (!tango.all(::isHiraganaOrBar)) return 0
+        if (tango in PARTNER_KANA_FUNCTION || isOkuriganaLikeKana(tango)) return 0
+        if (tango in partnerKanaForms) return B_SCREEN
+        return if (inflectionBases(tango).any { it in partnerKanaForms }) B_SCREEN else 0
+    }
 
     /** 表記 [tango] がひらがなだけで、画面のひらがなの語（[hiraganaWordsOf]）と一致するときの加点（漢字の語と同じ大きさ）。 */
     fun hiraganaBonus(tango: String): Int {
@@ -284,6 +314,153 @@ class ContextLexicon private constructor(
             }
             return out
         }
+        // ---- 相手かな表記同調（2026-12-29） ----
+
+        /** 相手かな表記の形の上限（1 回の作り直し）。 */
+        const val MAX_PARTNER_KANA_FORMS = 4000
+
+        /** 同調の対象にしない機能語（ノード表記そのもの）。 */
+        private val PARTNER_KANA_FUNCTION = setOf(
+            "たら", "たり", "ても", "でも", "のに", "ので", "から", "けど", "って", "じゃ", "なの", "かも", "かな",
+        )
+
+        /** かな並びの中で語の始まりとみなす直前の字（助詞・連用形の終わり）。もち|つく・あめが|ふる。 */
+        private const val PARTNER_KANA_HEAD_AFTER =
+            "はがをにでもとへやの" + // 助詞
+            "いきぎしじちぢにびみりえけげせぜてでねへべめれ" // 連用形（もち・とり・かき・たべ）
+        private val PARTNER_KANA_HEAD_AFTER_WORDS = listOf("から", "けど", "ので", "のに", "って", "ても", "たら", "たり", "じゃん")
+        private val PARTNER_KANA_BOUNDARY_AFTER = listOf(
+            "から", "けど", "のに", "って", "と思う", "とおもう", "じゃん", "よね", "かも", "かな",
+            "です", "でしょ", "だよ", "だね", "ても", "たら", "たり", "ので", "なら", "し、", "し。",
+            // 補助動詞の前（ふって|きた・たべて|いく・かいて|ある）
+            "きた", "きて", "いく", "いった", "いる", "いた", "ある", "あった", "しまう", "ちゃう", "じゃう",
+        )
+        private const val PARTNER_KANA_PARTICLE_AFTER = "はがをにでもとへやのよねなか、。、！？!?・ "
+
+        /**
+         * 相手文 [texts]（話者分離で相手と確信が高いものだけを呼び出し側で絞る）から、
+         * かなで書かれた語の形とその辞書形を集める。
+         *
+         * ひらがなの並びの中で、語として切り分けられる位置だけを取る:
+         *  - 始まり: 並びの先頭、または直前が助詞・連用形の終わり（でもち|つく の つく）。
+         *    かぞく の ぞく のように直前が名詞の途中（か）では始まらない。
+         *  - 終わり: 並びの終わり、助詞・句読点の前、接続の始まりの前。つくえ の つく は取らない。
+         *  - 2 字以上。機能語・送り仮名型（[isOkuriganaLikeKana]）は除く。
+         * 形そのものに加えて辞書形（[inflectionBases]）も入れるので、相手 いった → 自分 いく、
+         * 相手 つく → 自分 ついた（辞書形 つく で一致）の両方向に効く。
+         */
+        fun partnerKanaFormsOf(texts: Collection<String>): Set<String> {
+            val out = LinkedHashSet<String>()
+            for (text in texts) {
+                var i = 0
+                while (i < text.length) {
+                    if (!isHiragana(text[i])) { i++; continue }
+                    var j = i + 1
+                    while (j < text.length && isHiraganaOrBar(text[j])) j++
+                    val run = text.substring(i, j)
+                    for (s in run.indices) {
+                        if (out.size >= MAX_PARTNER_KANA_FORMS) return out
+                        if (s > 0 && run[s - 1] !in PARTNER_KANA_HEAD_AFTER &&
+                            PARTNER_KANA_HEAD_AFTER_WORDS.none { run.startsWith(it, s - it.length) }
+                        ) continue
+                        if (run[s] in "ぁぃぅぇぉっゃゅょゎんをー") continue
+                        for (e in s + 2..minOf(run.length, s + MAX_HIRAGANA)) {
+                            val boundary = e == run.length || run[e] in PARTNER_KANA_PARTICLE_AFTER ||
+                                PARTNER_KANA_BOUNDARY_AFTER.any { run.startsWith(it, e) }
+                            if (!boundary) continue
+                            val form = run.substring(s, e)
+                            if (form.last() == 'っ' || form.last() == 'ー') continue
+                            if (form in PARTNER_KANA_FUNCTION || isOkuriganaLikeKana(form)) continue
+                            out.add(form)
+                            out.addAll(inflectionBases(form))
+                        }
+                    }
+                    i = j
+                }
+            }
+            return out
+        }
+
+        private val RENYOU_TO_DICT = mapOf(
+            'き' to 'く', 'ぎ' to 'ぐ', 'し' to 'す', 'ち' to 'つ', 'に' to 'ぬ',
+            'び' to 'ぶ', 'み' to 'む', 'り' to 'る', 'い' to 'う',
+        )
+        private val A_ROW_TO_U_ROW = mapOf(
+            'か' to 'く', 'が' to 'ぐ', 'さ' to 'す', 'た' to 'つ', 'な' to 'ぬ',
+            'ば' to 'ぶ', 'ま' to 'む', 'ら' to 'る', 'わ' to 'う',
+        )
+
+        /**
+         * かな表記 [form]（活用形かもしれない）の辞書形の候補。形態素解析は無いので規則で広めに返すが、
+         * 相手文に実在する形と一致したときだけ加点に使うため、候補が余分でも相手がその辞書形を
+         * かなで書いていない限り発火しない。例: ついた→つく、つい→つく/つぐ/つう、かかった→かかる/かう/かつ、
+         * たべた→たべる、ねむかった→ねむい、かかない→かく。
+         */
+        fun inflectionBases(form: String): Set<String> {
+            if (form.length < 2) return emptySet()
+            val out = LinkedHashSet<String>()
+            fun add(base: String) {
+                if (base.length >= 2 && base != form && base.first() !in "ぁぃぅぇぉっゃゅょゎんをー") out.add(base)
+            }
+            // 不規則（行った→行く は促音便で規則に乗らない。来た・した も語幹が短い）
+            when (form) {
+                "いった", "いって" -> add("いく")
+                "きた", "きて" -> add("くる")
+                "した", "して" -> add("する")
+            }
+            // 音便＋た/て（ついた・泳いで・読んだ・買った）
+            for ((suffix, endings) in listOf(
+                "いた" to listOf("く"), "いて" to listOf("く"),
+                "いだ" to listOf("ぐ"), "いで" to listOf("ぐ"),
+                "した" to listOf("す", "する"), "して" to listOf("す", "する"),
+                "った" to listOf("う", "つ", "る"), "って" to listOf("う", "つ", "る"),
+                "んだ" to listOf("ぬ", "ぶ", "む"), "んで" to listOf("ぬ", "ぶ", "む"),
+            )) {
+                if (form.endsWith(suffix) && form.length > suffix.length) {
+                    val stem = form.dropLast(suffix.length)
+                    for (ending in endings) add(stem + ending)
+                }
+            }
+            // 形容詞（ねむかった・ねむくて・ねむく）
+            if (form.endsWith("かった")) add(form.dropLast(3) + "い")
+            if (form.endsWith("くて")) add(form.dropLast(2) + "い")
+            if (form.length >= 3 && form.endsWith("く")) add(form.dropLast(1) + "い")
+            // ない・ます（かかない→かく、たべない→たべる、かきます→かく）
+            for (suffix in listOf("ない", "ます")) {
+                if (!form.endsWith(suffix) || form.length <= suffix.length) continue
+                val stem = form.dropLast(suffix.length)
+                when {
+                    stem == "こ" -> add("くる")
+                    stem == "し" -> add("する")
+                    stem.last() in A_ROW_TO_U_ROW ->
+                        add(stem.dropLast(1) + A_ROW_TO_U_ROW.getValue(stem.last()))
+                    stem.last() in "えけげせぜてでねへべぺめれ" -> add(stem + "る")
+                }
+            }
+            // たい（たべたい→たべる、かきたい→かく）
+            if (form.endsWith("たい") && form.length > 2) {
+                val stem = form.dropLast(2)
+                if (stem.last() in "えけげせぜてでねへべぺめれ") add(stem + "る")
+                RENYOU_TO_DICT[stem.last()]?.let { add(stem.dropLast(1) + it) }
+            }
+            // 一段のた/て（たべた・みた・おきた→たべる・みる・おきる）
+            if ((form.endsWith("た") || form.endsWith("て")) && form.length >= 2) {
+                val stem = form.dropLast(1)
+                if (stem.last() in "えけげせぜてでねへべぺめれいきぎしじちぢにひびぴみり") add(stem + "る")
+            }
+            // 連用形・音便の幹だけのノード（つき・つい・かっ・よん・たべ）
+            val last = form.last()
+            RENYOU_TO_DICT[last]?.let { add(form.dropLast(1) + it) }
+            if (last == 'い') { // つい→つく、およい→およぐ（音便の幹）
+                add(form.dropLast(1) + "く")
+                add(form.dropLast(1) + "ぐ")
+            }
+            if (last == 'っ') for (ending in listOf("う", "つ", "る")) add(form.dropLast(1) + ending)
+            if (last == 'ん') for (ending in listOf("ぬ", "ぶ", "む")) add(form.dropLast(1) + ending)
+            if (last in "えけげせぜてでねへべぺめれ") add(form + "る") // 一段連用（たべ→たべる）
+            return out
+        }
+
         const val MIN_KATAKANA = 3
         /** 1 回の作り直しで入れる部分文字列の上限（画面 6000 字でも数万件まで）。 */
         const val MAX_WORDS = 40_000
@@ -325,6 +502,8 @@ class ContextLexicon private constructor(
             screenSingles: Collection<String> = emptyList(),
             screenNames: List<ScreenNames.Name> = emptyList(),
             screenHiragana: Collection<String> = emptyList(),
+            /** 相手（確信が高い話者分離のみ）の本文。相手かな表記同調の材料。自分の文は渡さない。 */
+            partnerTexts: Collection<String> = emptyList(),
         ): ContextLexicon {
             val singles = HashSet<String>()
             for ((_, text) in texts) singles.addAll(isolatedSinglesOf(text))
@@ -366,7 +545,11 @@ class ContextLexicon private constructor(
                 val reading = toHiragana(surface) ?: continue
                 byFirst.getOrPut(reading[0]) { ArrayList() }.add(KanaWord(reading, surface, layers))
             }
-            return ContextLexicon(revision, expiresAt, words, stems, byFirst, singles, screenNames.take(ScreenNames.MAX_NAMES), hira, texts)
+            return ContextLexicon(
+                revision, expiresAt, words, stems, byFirst, singles,
+                screenNames.take(ScreenNames.MAX_NAMES), hira, texts,
+                partnerKanaForms = if (partnerTexts.isEmpty()) emptySet() else partnerKanaFormsOf(partnerTexts),
+            )
         }
 
         internal fun isKanji(c: Char): Boolean = c in '\u4E00'..'\u9FFF' || c == '々'

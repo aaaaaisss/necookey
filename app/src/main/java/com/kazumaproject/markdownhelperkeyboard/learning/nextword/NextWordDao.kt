@@ -140,6 +140,20 @@ interface NextWordDao {
     @Query("DELETE FROM next_word_table WHERE reading = :reading AND output = :output")
     suspend fun deleteByReadingAndOutput(reading: String, output: String): Int
 
+    /**
+     * 長押し削除の一括版: 読み・表記とも前方一致する行をまとめて消す
+     * （「後続語と」を消したら「後続語と予測も」等の包含する後続語も一緒に）。
+     */
+    @Query(
+        "DELETE FROM next_word_table WHERE reading >= :reading AND reading < :readingUpperBound " +
+            "AND substr(output, 1, length(:output)) = :output"
+    )
+    suspend fun deleteByReadingAndOutputPrefix(
+        reading: String,
+        readingUpperBound: String,
+        output: String,
+    ): Int
+
     @Query("DELETE FROM next_word_table")
     suspend fun deleteAll()
 

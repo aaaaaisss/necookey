@@ -10,6 +10,8 @@ import androidx.preference.PreferenceManager
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import com.kazumaproject.core.domain.skin.KeyboardSkinId
+import com.kazumaproject.core.ui.KeyboardColors
+import com.kazumaproject.core.ui.KeyboardCornerRadius
 import com.kazumaproject.core.ui.NormalKeyColors
 import com.kazumaproject.core.ui.SpecialKeyColors
 import com.kazumaproject.core.data.clicked_symbol.SymbolMode
@@ -48,7 +50,7 @@ object AppPreference {
 
 
     const val DEFAULT_CUSTOM_THEME_CANDIDATE_ITEM_BG_COLOR = 0x00000000
-    const val DEFAULT_CUSTOM_THEME_CANDIDATE_ITEM_PRESSED_BG_COLOR = 0xFFF0F0F3.toInt()
+    const val DEFAULT_CUSTOM_THEME_CANDIDATE_ITEM_PRESSED_BG_COLOR = NormalKeyColors.PRESSED
     const val SHORTCUT_TOOLBAR_HEIGHT_DEFAULT_DP = 36
     const val SHORTCUT_TOOLBAR_HEIGHT_MIN_DP = 32
     const val SHORTCUT_TOOLBAR_HEIGHT_MAX_DP = 72
@@ -294,9 +296,12 @@ object AppPreference {
 
     private val APP_THEME_SEED_COLOR = Pair("app_theme_seed_color_preference", 0x00000000)
 
+    // ダーク固定。保存済みの "default"/"light" は "dark" として扱い、
+    // "custom"（保存した色・着せ替えスキン）だけそのまま尊重する。
     private val KEYBOARD_THEME_MODE =
-        Pair("keyboard_theme_mode_preference", "default") // default, light, dark, custom
-    private val CUSTOM_THEME_BG_COLOR = Pair("custom_theme_bg_color_preference", Color.WHITE)
+        Pair("keyboard_theme_mode_preference", "dark") // dark, custom
+    private val CUSTOM_THEME_BG_COLOR =
+        Pair("custom_theme_bg_color_preference", KeyboardColors.BACKGROUND)
     private val CUSTOM_THEME_KEY_COLOR = Pair("custom_theme_key_color_preference", NormalKeyColors.BACKGROUND)
     private val CUSTOM_THEME_SPECIAL_KEY_COLOR =
         Pair("custom_theme_special_key_color_preference", SpecialKeyColors.BACKGROUND)
@@ -305,7 +310,7 @@ object AppPreference {
     private val CUSTOM_THEME_SPECIAL_KEY_TEXT_COLOR =
         Pair("custom_theme_special_key_text_color_preference", SpecialKeyColors.TEXT)
     private val CUSTOM_THEME_CANDIDATE_TEXT_COLOR =
-        Pair(CustomThemeColorPreferenceKeys.CANDIDATE_TEXT_COLOR, Color.BLACK)
+        Pair(CustomThemeColorPreferenceKeys.CANDIDATE_TEXT_COLOR, NormalKeyColors.TEXT)
     private val CUSTOM_THEME_CANDIDATE_ITEM_BG_COLOR =
         Pair(
             CustomThemeColorPreferenceKeys.CANDIDATE_ITEM_BG_COLOR,
@@ -321,7 +326,7 @@ object AppPreference {
     private val CUSTOM_THEME_CANDIDATE_EMPTY_POPUP_TEXT_COLOR =
         Pair(CustomThemeColorPreferenceKeys.CANDIDATE_EMPTY_POPUP_TEXT_COLOR, SpecialKeyColors.TEXT)
     private val CUSTOM_THEME_SHORTCUT_ICON_COLOR =
-        Pair(CustomThemeColorPreferenceKeys.SHORTCUT_ICON_COLOR, Color.BLACK)
+        Pair(CustomThemeColorPreferenceKeys.SHORTCUT_ICON_COLOR, NormalKeyColors.TEXT)
 
     // New variables for Custom Border
     private val CUSTOM_THEME_BORDER_ENABLE = Pair("theme_custom_border_enable", false)
@@ -441,7 +446,7 @@ object AppPreference {
 
 
     private val KEYBOARD_CORNER_RADIUS_DP_PREFERENCE =
-        Pair("keyboard_corner_radius_dp_preference", 24)
+        Pair("keyboard_corner_radius_dp_preference", KeyboardCornerRadius.OUTER_DP)
 
     private val KEYBOARD_CORNER_TOP_LEFT_PREFERENCE =
         Pair("keyboard_corner_top_left_preference", true)
@@ -1761,11 +1766,16 @@ object AppPreference {
         }
 
     var theme_mode: String
-        get() = preferences.getString(KEYBOARD_THEME_MODE.first, KEYBOARD_THEME_MODE.second)
-            ?: "default"
+        get() = normalizeThemeMode(
+            preferences.getString(KEYBOARD_THEME_MODE.first, KEYBOARD_THEME_MODE.second)
+        )
         set(value) = preferences.edit {
-            it.putString(KEYBOARD_THEME_MODE.first, value)
+            it.putString(KEYBOARD_THEME_MODE.first, normalizeThemeMode(value))
         }
+
+    /** ライトテーマは廃止: "custom" 以外（default/light/dark/不明）は全部ダーク。 */
+    private fun normalizeThemeMode(value: String?): String =
+        if (value == "custom") "custom" else "dark"
 
     var custom_theme_bg_color: Int
         get() = readIntPreference(CUSTOM_THEME_BG_COLOR.first, CUSTOM_THEME_BG_COLOR.second)

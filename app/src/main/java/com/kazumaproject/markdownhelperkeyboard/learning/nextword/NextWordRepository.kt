@@ -71,8 +71,12 @@ class NextWordRepository @Inject constructor(
             }
         }
 
+    /**
+     * 長押しの「学習を消す」: 読み・表記とも包含する後続語までまとめて消す
+     * （断片の連なりを一個ずつ消さなくて済むように）。
+     */
     suspend fun delete(reading: String, output: String): Int =
-        dao.deleteByReadingAndOutput(reading, output)
+        dao.deleteByReadingAndOutputPrefix(reading, reading + '\uFFFF', output)
 
     suspend fun deleteAll() = dao.deleteAll()
 

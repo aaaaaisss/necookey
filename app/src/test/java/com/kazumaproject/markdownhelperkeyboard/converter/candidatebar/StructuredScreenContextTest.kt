@@ -187,6 +187,30 @@ class NotationBundleTest {
     }
 
     @Test
+    fun alignToPartnerTwoCharKanaVerbInflected() {
+        // 相手「後でもちつく」（2字の つく）→ 自分「ついたら見せて」。
+        // 従来は3字以上・完全一致だけだったので影でも拾えなかった（2026-12-29）。
+        val words = listOf(
+            ChipWord(0, 2, "着い"), ChipWord(2, 4, "たら"),
+            ChipWord(4, 6, "見せ"), ChipWord(6, 7, "て"),
+        )
+        assertEquals(
+            "ついたら見せて",
+            NotationLayer.alignToPartner("ついたらみせて", words, emptyList(), listOf("後でもちつく")),
+        )
+        // 相手が漢字で書いていたらかなに寄せない
+        assertEquals(
+            "着いたら見せて",
+            NotationLayer.alignToPartner("ついたらみせて", words, emptyList(), listOf("後で餅搗く")),
+        )
+        // 相手文にその語が無ければ無変更（全部かな化しない）
+        assertEquals(
+            "着いたら見せて",
+            NotationLayer.alignToPartner("ついたらみせて", words, emptyList(), listOf("明日あめがふる")),
+        )
+    }
+
+    @Test
     fun alignToPartnerTilingInsideOneSegment() {
         // 古典1区間 優しい人 を記録で割り、左片だけ相手表記 やさしい へ寄せる
         fun rec(s: Int, e: Int, reading: String, surface: String) =

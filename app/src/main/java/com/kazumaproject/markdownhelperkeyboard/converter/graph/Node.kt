@@ -67,6 +67,7 @@ object NodeProvenance {
     const val KANA_SPAN = 1 shl 21      // 未知語・かな区間（既定オフ）
     const val UNKNOWN = 1 shl 22
     const val KATAKANA_STEM_ADJ = 1 shl 23
+    const val S9_DIFF = 1 shl 24          // 読み込み済み S9 辞書の差分辺（既定オフ、S9DiffLexicon）
 
     /** 合成・補完系（辞書そのものではない）かどうか。校正の対象切り分け用。 */
     const val SYNTHETIC_MASK = SUPPLEMENT or NUMBER or NUMBER_COUNTER or RENYOU_MOTION or
@@ -97,6 +98,7 @@ object NodeProvenance {
         "NEOLOGD" -> NEOLOGD
         "KANA" -> KANA_SPAN
         "UNKNOWN" -> UNKNOWN
+        "S9DIFF" -> S9_DIFF
         else -> NONE
     }
 
@@ -109,7 +111,7 @@ object NodeProvenance {
         VOWEL_INTERJECTION to "vowel_interjection", KANA_DIALECT to "kana_dialect",
         ENGLISH_READING to "english", WIKI to "wiki", WEB to "web", PERSON to "person",
         NEOLOGD to "neologd", KANA_SPAN to "kana_span", UNKNOWN to "unknown",
-        KATAKANA_STEM_ADJ to "katakana_stem_adj",
+        KATAKANA_STEM_ADJ to "katakana_stem_adj", S9_DIFF to "s9_diff",
     ).filter { mask and it.first != 0 }.map { it.second }
 }
 

@@ -203,24 +203,28 @@ class GraphBuilder {
      * もともと強く（[applyContextBonus] の対象外）、文脈の加点だけでは学習の語に勝てなかった。いまの入力欄・画面にある語は、
      * 前に別の場面で選んだ同じ読みの語より、いまの意図に近い。学習ノードは位置ごとに辞書より先に入るので、文脈ノードを
      * 入れるときに同じ区間の学習ノードを見る（学習ノードが後から入る場合も同じ区間の文脈ノードを見る）。[addContextInLearnedSlot]。
+     *
+     * 相手かな表記同調（ContextLexicon.partnerKanaBonus）だけでは学習を上書きしない: 学習済みの自分の表記が
+     * ある読みではそれを尊重し、相手かなは通常の加点（applyContextBonus）で候補上位に来るに留める。
      */
     private fun preferContextOverLearned(nodes: MutableList<Node>, newNode: Node, source: String) {
         val lex = contextLexicon ?: return
         if (source == "USER") return
+        fun contextWord(tango: String) = lex.wordBonus(tango, includePartnerKana = false) > 0
         if (source == "LEARN") {
             // 学習の語自身が文脈にあれば何もしない
-            if (lex.wordBonus(newNode.tango) > 0) return
+            if (contextWord(newNode.tango)) return
             val ctx = nodes.filter {
                 it.sPos == newNode.sPos && it.len == newNode.len && it.tango != newNode.tango &&
-                    it.candidateSource != CandidateSource.LEARNED_DICTIONARY && lex.wordBonus(it.tango) > 0
+                    it.candidateSource != CandidateSource.LEARNED_DICTIONARY && contextWord(it.tango)
             }
             for (c in ctx) addContextInLearnedSlot(nodes, c, newNode)
             return
         }
-        if (lex.wordBonus(newNode.tango) <= 0) return
+        if (!contextWord(newNode.tango)) return
         val learned = nodes.filter {
             it.sPos == newNode.sPos && it.len == newNode.len && it.tango != newNode.tango &&
-                it.candidateSource == CandidateSource.LEARNED_DICTIONARY && lex.wordBonus(it.tango) <= 0
+                it.candidateSource == CandidateSource.LEARNED_DICTIONARY && !contextWord(it.tango)
         }
         for (l in learned) addContextInLearnedSlot(nodes, newNode, l)
     }
@@ -660,6 +664,35 @@ class GraphBuilder {
                         )
                         addOrUpdateNode(graph, endIndex, node, graphNodeDedupMode, graphNodeTrace, str, "SYSTEM")
                     }
+                }
+            }
+
+            // 3.0005 読み込み済み S9 辞書の辺を罰つきで足す（S9DiffLexicon.kt、既定オフ）。
+            // 端末辞書と一致する辺は重複統合で罰の分だけ負けて捨てられ、差分辺だけが残る。
+            // 誤り表・コスト下限・活用コストはシステム辞書と同じものを掛ける（端末側で落とした語を復活させない）。
+            if (S9DiffLexicon.enabled) {
+                for (hit in S9DiffLexicon.at(str, i)) {
+                    val endIndex = i + hit.yomiLength
+                    if (endIndex <= reusablePrefixLength) continue
+                    val yomiStr = str.substring(i, endIndex)
+                    val e = hit.entry
+                    val tango = SystemDictionaryErrata.fix(e.tango)
+                    if (SystemDictionaryErrata.isDropped(yomiStr, tango)) continue
+                    if (SystemDictionaryErrata.isDroppedEntry(yomiStr, tango, e.l, e.cost)) continue
+                    val cost = SupplementLexicon.adjustCost(yomiStr, tango, e.l, e.cost) +
+                        VerbInflectionCost.delta(e.l, yomiStr, tango) +
+                        SystemDictionaryErrata.oddCost(yomiStr, tango) +
+                        S9DiffLexicon.PENALTY
+                    foundInAnyDictionary = true
+                    addOrUpdateNode(
+                        graph, endIndex,
+                        Node(
+                            l = e.l, r = e.r, score = cost, f = cost, g = cost, tango = tango,
+                            yomiUsed = yomiStr, len = hit.yomiLength.toShort(), sPos = i,
+                            mozcAttributes = mozcAttributesFor(e.l),
+                        ),
+                        graphNodeDedupMode, graphNodeTrace, str, "S9DIFF",
+                    )
                 }
             }
 
@@ -1529,6 +1562,8 @@ class GraphBuilder {
             result = 31 * result + kanaSpanExprPerChar
         }
         result = 31 * result + System.identityHashCode(mozcNodeAttributeTable)
+        // S9 差分辺（既定オフ）のオン/オフ・辞書差し替えで前のグラフを使い回さない
+        result = 31 * result + S9DiffLexicon.stateStamp()
         if (signatureIncludesLatticeTables) {
             // 遅れて読まれる表（ラティス LM・odd・entry_drop）が変わったら、前の打鍵のグラフ・前向き DP を使い回さない（h1213 N3）
             result = 31 * result + System.identityHashCode(com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.LatticeLmCost.table)

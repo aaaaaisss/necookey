@@ -124,6 +124,10 @@ object ScreenContextStore {
     ) {
         if (!keyboardVisible) return
         synchronized(lock) {
+            // 相手文が変わったら語の集合（lexicon）も作り直す（相手かな表記同調の材料が
+            // 構造化画面にしか無く、画面の語集合が同じだと古い lexicon が残っていた）。
+            val prevPartner = structured[pkg]?.second?.let { partnerTextsOf(it) }
+            if (prevPartner != partnerTextsOf(snapshots)) revision++
             structured.remove(pkg)
             structured[pkg] = now to snapshots
             structuredQuality.remove(pkg)
@@ -141,6 +145,20 @@ object ScreenContextStore {
         val e = structuredQuality[pkg] ?: return@synchronized null
         if (now - e.first > SCREEN_TTL_MS) null else e.second
     }
+
+    /**
+     * 相手表記同調の材料になる相手本文。話者分離で相手と確信が高い（[PARTNER_MIN_CONFIDENCE] 以上）
+     * ものだけ。自分の文・入力欄・確信の弱い相手判定・UI は含めない（自分の表記に自分で同調しない）。
+     */
+    const val PARTNER_MIN_CONFIDENCE = 0.65
+
+    fun partnerTextsOf(snapshots: List<ScreenNodeSnapshot>): List<String> =
+        snapshots
+            .filter {
+                it.side == ScreenSide.PARTNER && it.sideConfidence >= PARTNER_MIN_CONFIDENCE &&
+                    it.role != ScreenRole.EDITOR && it.role != ScreenRole.UI
+            }
+            .map { it.text }
 
     /** [pkg] の構造化画面スナップショット（期限内のみ）。古ければ読み直しも頼む（次回から新しい画面）。 */
     fun structuredScreen(pkg: String, now: Long): List<ScreenNodeSnapshot> = synchronized(lock) {
@@ -448,7 +466,17 @@ object ScreenContextStore {
             screenHira = lines.filter { it.endsWith(HIRA_MARK) }.map { it.dropLast(1) }
             expires = minOf(expires, e.time + SCREEN_TTL_MS)
         }
-        val built = ContextLexicon.build(revision, expires, texts, screenStems, screenSingles, screenNames, screenHira)
+        // 相手かな表記同調（2026-12-29）: 構造化画面の相手本文だけを材料にする。
+        // 期限は構造化画面と同じ。相手が推定できない画面では空 = 発火しない。
+        var partnerTexts: List<String> = emptyList()
+        structured[pkg]?.takeIf { now - it.first <= SCREEN_TTL_MS }?.let { (time, snapshots) ->
+            partnerTexts = partnerTextsOf(snapshots)
+            if (partnerTexts.isNotEmpty()) expires = minOf(expires, time + SCREEN_TTL_MS)
+        }
+        val built = ContextLexicon.build(
+            revision, expires, texts, screenStems, screenSingles, screenNames, screenHira,
+            partnerTexts = partnerTexts,
+        )
         lexiconCache = built
         lexiconPkg = pkg
         built.takeIf { !it.isEmpty }

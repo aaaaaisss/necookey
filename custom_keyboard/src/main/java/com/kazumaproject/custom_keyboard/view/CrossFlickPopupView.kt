@@ -18,6 +18,8 @@ import androidx.appcompat.widget.AppCompatImageView
 import androidx.appcompat.widget.AppCompatTextView
 import androidx.core.graphics.ColorUtils
 import com.kazumaproject.core.domain.skin.KeyboardSkinId
+import com.kazumaproject.core.ui.KeyboardCornerRadius
+import com.kazumaproject.core.ui.NormalKeyColors
 import com.kazumaproject.core.ui.skin.KeyboardSkinRegistry
 import com.kazumaproject.core.data.popup.PopupViewStyle
 import com.kazumaproject.core.ui.font.KeyboardFontAware
@@ -28,7 +30,6 @@ import com.kazumaproject.custom_keyboard.data.FlickAction
 import com.kazumaproject.custom_keyboard.data.FlickDirection
 import com.kazumaproject.custom_keyboard.data.FlickPopupColorTheme
 import com.kazumaproject.custom_keyboard.data.KeyAction
-import com.google.android.material.R as materialR
 
 private data class PopupCellContent(
     val text: String?,
@@ -143,7 +144,7 @@ class CrossFlickPopupView(context: Context) : FrameLayout(context), KeyboardFont
             val resolvedTextColor = textColor ?: theme.textColor
             textView.setTextColor(resolvedTextColor)
             imageView.setColorFilter(resolvedTextColor, PorterDuff.Mode.SRC_IN)
-            backgroundShape.cornerRadius = 24f
+            backgroundShape.cornerRadius = KeyboardCornerRadius.KEY_DP * resources.displayMetrics.density
             backgroundShape.setColor(
                 backgroundColor ?: if (highlighted) theme.segmentHighlightGradientStartColor
                 else theme.centerGradientStartColor
@@ -160,15 +161,13 @@ class CrossFlickPopupView(context: Context) : FrameLayout(context), KeyboardFont
             backgroundColor: Int?,
             textColor: Int?
         ) {
-            val typedValue = TypedValue()
+            // 既定はダーク固定の無彩色グレー。
             val color = if (highlighted) {
-                context.theme.resolveAttribute(materialR.attr.colorSecondaryContainer, typedValue, true)
-                context.getColor(typedValue.resourceId)
+                NormalKeyColors.PRESSED
             } else {
-                context.theme.resolveAttribute(materialR.attr.colorSurfaceContainer, typedValue, true)
-                context.getColor(typedValue.resourceId)
+                NormalKeyColors.BACKGROUND
             }
-            backgroundShape.cornerRadius = 24f
+            backgroundShape.cornerRadius = KeyboardCornerRadius.KEY_DP * resources.displayMetrics.density
             backgroundShape.setColor(backgroundColor ?: color)
             textColor?.let { resolvedTextColor ->
                 textView.setTextColor(resolvedTextColor)
@@ -375,16 +374,12 @@ class CrossFlickPopupView(context: Context) : FrameLayout(context), KeyboardFont
                     popupBackgroundColor,
                     popupTextColor
                 )
-                morphFillColors[dir] = popupBackgroundColor ?: run {
-                    val typedValue = TypedValue()
-                    val attr = if (dir == highlightedDirection) {
-                        materialR.attr.colorSecondaryContainer
+                morphFillColors[dir] = popupBackgroundColor
+                    ?: if (dir == highlightedDirection) {
+                        NormalKeyColors.PRESSED
                     } else {
-                        materialR.attr.colorSurfaceContainer
+                        NormalKeyColors.BACKGROUND
                     }
-                    context.theme.resolveAttribute(attr, typedValue, true)
-                    context.getColor(typedValue.resourceId)
-                }
             }
             // 見た目変形時は背面のタイル描画が塗るので、セル背景は消す。
             cell.background = if (AdaptiveKeyShape.visualMorph) null else cell.backgroundShape
@@ -461,7 +456,7 @@ class CrossFlickPopupView(context: Context) : FrameLayout(context), KeyboardFont
         val all = candidates.map { it.second }
         val bounds = doubleArrayOf(0.0, 0.0, width.toDouble(), height.toDouble())
         fun polygonPath(polygon: List<AdaptiveKeyShape.Pt>): Path =
-            roundedCellPath(polygon, insetPx = 1.5f * density, cornerRadiusPx = 16f * density)
+            roundedCellPath(polygon, insetPx = 1.5f * density, cornerRadiusPx = KeyboardCornerRadius.KEY_DP * density)
         val polygons = candidates.mapNotNull { (dir, self) ->
             val polygon = AdaptiveKeyShape.visualCellPolygon(
                 self, all, bounds, applyShape = false,

@@ -141,4 +141,46 @@ class ScreenContextTest {
         assertEquals(ScreenContextBonus.W_EDITOR, e.tokenBonus("寝る"), 1e-9)
         assertEquals(0.0, e.tokenBonus("練れた"), 1e-9)
     }
+
+    @Test
+    fun partnerKanaAlignmentOnlyFromConfidentPartner() {
+        // 相手かな表記同調（2026-12-29）: 相手「後でもちつく」→ 自分「ついた」に加点。
+        // 自分の文・確信の弱い相手判定・入力欄では発火しない。
+        fun snap(text: String, side: ScreenSide, confidence: Double, role: ScreenRole = ScreenRole.MESSAGE) =
+            ScreenNodeSnapshot(
+                text = text, role = role, side = side,
+                clickable = false, editable = false, focused = false,
+                left = 0, top = 0, right = 500, bottom = 80,
+                capturedAt = 0L, order = 0, sideConfidence = confidence,
+            )
+        try {
+            ScreenContextStore.onKeyboardShown("a", now = 0L)
+            // 自分の文だけ
+            ScreenContextStore.recordStructuredScreen("a", listOf(snap("後でもちつく", ScreenSide.SELF, 0.9)), 0L)
+            assertEquals(0, ScreenContextStore.lexicon("a", 0L)?.nodeBonus("ついた") ?: 0)
+            // 相手判定が弱い
+            ScreenContextStore.recordStructuredScreen("a", listOf(snap("後でもちつく", ScreenSide.PARTNER, 0.5)), 100L)
+            assertEquals(0, ScreenContextStore.lexicon("a", 100L)?.nodeBonus("ついた") ?: 0)
+            // 入力欄（自分の下書き）は相手判定でも材料にしない
+            ScreenContextStore.recordStructuredScreen(
+                "a", listOf(snap("後でもちつく", ScreenSide.PARTNER, 0.9, ScreenRole.EDITOR)), 200L,
+            )
+            assertEquals(0, ScreenContextStore.lexicon("a", 200L)?.nodeBonus("ついた") ?: 0)
+            // 確信の高い相手で発火する
+            ScreenContextStore.recordStructuredScreen("a", listOf(snap("後でもちつく", ScreenSide.PARTNER, 0.9)), 300L)
+            val lex = ScreenContextStore.lexicon("a", 300L)!!
+            assertEquals(
+                com.kazumaproject.markdownhelperkeyboard.converter.graph.ContextLexicon.B_SCREEN,
+                lex.nodeBonus("ついた"),
+            )
+            // 期限切れでは発火しない
+            assertEquals(
+                0,
+                ScreenContextStore.lexicon("a", 300L + ScreenContextStore.SCREEN_TTL_MS + 1)
+                    ?.nodeBonus("ついた") ?: 0,
+            )
+        } finally {
+            ScreenContextStore.onKeyboardHidden()
+        }
+    }
 }

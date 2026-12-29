@@ -79,7 +79,7 @@
             android:background="@drawable/recyclerview_size_button_bg"
             android:scaleType="center"
             android:src="@drawable/outline_arrow_drop_down_24"
-            android:tint="@color/keyboard_icon_color"
+            android:tint="@color/special_key_text"
             android:visibility="visible"
             app:layout_constraintBottom_toBottomOf="parent"
             app:layout_constraintEnd_toEndOf="parent"

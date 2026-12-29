@@ -1,8 +1,9 @@
 package com.kazumaproject.markdownhelperkeyboard.ime_service.composing_guide
 
 import android.content.Context
-import android.util.TypedValue
-import com.google.android.material.color.DynamicColors
+import com.kazumaproject.core.ui.KeyboardColors
+import com.kazumaproject.core.ui.NormalKeyColors
+import com.kazumaproject.core.ui.SpecialKeyColors
 import com.kazumaproject.core.ui.skin.SkinPalette
 
 /** Resolved once from the keyboard's themed context, shared by every floating surface. */
@@ -35,23 +36,16 @@ internal data class CandidatePanelColors(
             )
             if (skin != null) return CandidatePanelColors(skin.background, skin.key, skin.text, skin.pressed, skin.selection, skin.selectionText)
             if (custom != null) return custom
-            fun color(id: Int) = context.getColor(id)
-            fun themed(attr: Int, fallback: Int, dynamicOnly: Boolean = true): Int {
-                if (dynamicOnly && !DynamicColors.isDynamicColorAvailable()) return fallback
-                val value = TypedValue()
-                return if (context.theme.resolveAttribute(attr, value, true)) {
-                    if (value.resourceId != 0) color(value.resourceId) else value.data
-                } else fallback
-            }
-            val text = color(com.kazumaproject.core.R.color.main_text_color)
-            val key = color(com.kazumaproject.core.R.color.qwety_key_bg_color)
+            // 既定はダーク固定の無彩色グレー。Material の動的カラー属性は
+            // 端末がライトだと明るい面色を返すので使わない。
             return CandidatePanelColors(
-                themed(com.google.android.material.R.attr.colorSurfaceContainer, color(com.kazumaproject.core.R.color.keyboard_bg)),
-                themed(com.google.android.material.R.attr.colorSurfaceContainerHigh, key),
-                text,
-                themed(com.google.android.material.R.attr.colorSecondaryContainer, key),
-                themed(androidx.appcompat.R.attr.colorPrimary, text, dynamicOnly = false),
-                themed(com.google.android.material.R.attr.colorOnPrimary, color(com.kazumaproject.core.R.color.keyboard_bg), dynamicOnly = false),
+                background = KeyboardColors.BACKGROUND,
+                candidate = NormalKeyColors.BACKGROUND,
+                text = NormalKeyColors.TEXT,
+                pressed = NormalKeyColors.PRESSED,
+                selection = SpecialKeyColors.BACKGROUND,
+                selectionText = SpecialKeyColors.TEXT,
+                icon = NormalKeyColors.TEXT,
             )
         }
     }

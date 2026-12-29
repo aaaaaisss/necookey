@@ -104,6 +104,9 @@ import com.kazumaproject.android.flexbox.FlexDirection
 import com.kazumaproject.android.flexbox.FlexboxLayoutManager
 import com.kazumaproject.android.flexbox.JustifyContent
 import com.kazumaproject.core.domain.skin.KeyboardSkinId
+import com.kazumaproject.core.ui.KeyboardColors
+import com.kazumaproject.core.ui.KeyboardCornerRadius
+import com.kazumaproject.core.ui.NormalKeyColors
 import com.kazumaproject.core.ui.SpecialKeyColors
 import com.kazumaproject.core.ui.skin.KeyboardSkinRegistry
 import com.kazumaproject.core.data.clicked_symbol.SymbolMode
@@ -190,6 +193,7 @@ import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.Correctio
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.CorrectionTypeStats
 import com.kazumaproject.markdownhelperkeyboard.converter.graph.ContextLexicon
 import com.kazumaproject.markdownhelperkeyboard.converter.graph.ScreenNames
+import com.kazumaproject.markdownhelperkeyboard.converter.graph.S9DiffLexicon
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.ScreenContextStore
 import com.kazumaproject.markdownhelperkeyboard.converter.sumirelm.CandidateReranker
 import com.kazumaproject.markdownhelperkeyboard.converter.sumirelm.CandidateRerankers
@@ -578,7 +582,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
 
     private val inkRootLocation = IntArray(2)
     private var isKeyboardRounded: Boolean? = true
-    private var keyboardCornerRadiusDp: Int = 24
+    private var keyboardCornerRadiusDp: Int = KeyboardCornerRadius.OUTER_DP
     private var keyboardCornerTopLeft: Boolean = true
     private var keyboardCornerTopRight: Boolean = true
     private var keyboardCornerBottomLeft: Boolean = true
@@ -1273,18 +1277,18 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
 
 
     private var keyboardSkinId = KeyboardSkinId.DEFAULT
-    private var keyboardThemeMode: String? = "default"
-    private var customThemeBgColor: Int? = Color.WHITE
-    private var customThemeKeyColor: Int? = Color.LTGRAY
+    private var keyboardThemeMode: String? = "dark"
+    private var customThemeBgColor: Int? = KeyboardColors.BACKGROUND
+    private var customThemeKeyColor: Int? = NormalKeyColors.BACKGROUND
     private var customThemeSpecialKeyColor: Int? = SpecialKeyColors.BACKGROUND
-    private var customThemeKeyTextColor: Int? = Color.BLACK
+    private var customThemeKeyTextColor: Int? = NormalKeyColors.TEXT
     private var customThemeSpecialKeyTextColor: Int? = SpecialKeyColors.TEXT
-    private var customThemeCandidateTextColor: Int? = Color.BLACK
+    private var customThemeCandidateTextColor: Int? = NormalKeyColors.TEXT
     private var customThemeCandidateItemBgColor: Int? = Color.TRANSPARENT
-    private var customThemeCandidateItemPressedBgColor: Int? = Color.WHITE
+    private var customThemeCandidateItemPressedBgColor: Int? = NormalKeyColors.PRESSED
     private var customThemeCandidateEmptyPopupBgColor: Int? = SpecialKeyColors.BACKGROUND
     private var customThemeCandidateEmptyPopupTextColor: Int? = SpecialKeyColors.TEXT
-    private var customThemeShortcutIconColor: Int? = Color.BLACK
+    private var customThemeShortcutIconColor: Int? = NormalKeyColors.TEXT
 
     private var liquidGlassThemePreference: Boolean? = false
     private var liquidGlassBlurRadiousPreference: Int? = 220
@@ -2055,13 +2059,13 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
     private fun resolveCandidatePanelColors(): com.kazumaproject.markdownhelperkeyboard.ime_service.composing_guide.CandidatePanelColors {
         val context = mainLayoutBinding?.root?.context ?: this
         val custom = if (keyboardThemeMode == "custom") com.kazumaproject.markdownhelperkeyboard.ime_service.composing_guide.CandidatePanelColors(
-            customThemeBgColor ?: Color.WHITE,
+            customThemeBgColor ?: KeyboardColors.BACKGROUND,
             customThemeCandidateItemBgColor ?: Color.TRANSPARENT,
-            customThemeCandidateTextColor ?: Color.BLACK,
+            customThemeCandidateTextColor ?: NormalKeyColors.TEXT,
             customThemeCandidateItemPressedBgColor ?: context.getColor(com.kazumaproject.core.R.color.qwety_key_bg_color),
             customThemeSpecialKeyColor ?: SpecialKeyColors.BACKGROUND,
             customThemeSpecialKeyTextColor ?: SpecialKeyColors.TEXT,
-            customThemeShortcutIconColor ?: Color.BLACK,
+            customThemeShortcutIconColor ?: NormalKeyColors.TEXT,
         ) else null
         return com.kazumaproject.markdownhelperkeyboard.ime_service.composing_guide.CandidatePanelColors.resolve(
             context,
@@ -2716,7 +2720,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             // Default theme surfaces are neutral gray only (no dynamic tint),
             // matching the normal/special key grays.
             val defaultColor = getColor(com.kazumaproject.core.R.color.keyboard_bg)
-            val customColor = customThemeBgColor ?: Color.WHITE
+            val customColor = customThemeBgColor ?: KeyboardColors.BACKGROUND
             val backgroundColor = when (keyboardThemeMode) {
                 "custom" -> customColor
                 else -> defaultColor
@@ -2749,7 +2753,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         }
 
         when (keyboardThemeMode) {
-            "default" -> {
+            "dark" -> {
                 if (isDynamic) {
                     mainView.root.setBackgroundResource(com.kazumaproject.core.R.drawable.square_corners_bg_material_root)
                     mainView.suggestionViewParent.setBackgroundResource(com.kazumaproject.core.R.drawable.square_corners_bg_material_root)
@@ -2766,12 +2770,12 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 mainView.suggestionViewParent.setBackgroundResource(com.kazumaproject.core.R.drawable.square_corners_bg_root)
                 mainView.candidateTabLayout.setBackgroundResource(com.kazumaproject.core.R.drawable.square_corners_bg_root)
 
-                mainView.root.setDrawableSolidColor(customThemeBgColor ?: Color.WHITE)
+                mainView.root.setDrawableSolidColor(customThemeBgColor ?: KeyboardColors.BACKGROUND)
                 mainView.suggestionViewParent.setDrawableSolidColor(
-                    customThemeBgColor ?: Color.WHITE
+                    customThemeBgColor ?: KeyboardColors.BACKGROUND
                 )
                 mainView.candidateTabLayout.setDrawableSolidColor(
-                    customThemeBgColor ?: Color.WHITE
+                    customThemeBgColor ?: KeyboardColors.BACKGROUND
                 )
             }
 
@@ -2799,6 +2803,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
 
     override fun onStartInputView(editorInfo: EditorInfo?, restarting: Boolean) {
         ScreenNames.enabled = PreferenceManager.getDefaultSharedPreferences(this).getBoolean(ScreenNames.PREF_KEY, ScreenNames.DEFAULT_ON)
+        S9DiffLexicon.refresh(this)
         super.onStartInputView(editorInfo, restarting)
         FreezeWatchdog.onImeInputViewShown(true)
         // 画面の文脈（ユーザー補助）はキーボードが出ている間、いま入力しているアプリだけ読む。パスワード・学習しない欄では読まない。
@@ -3488,13 +3493,13 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         mainLayoutBinding?.keyboardSymbolView?.let { view ->
             if (keyboardThemeMode == "custom") {
                 val palette = KeyboardSkinRegistry.find(keyboardSkinId)?.palette
-                val keyColor = customThemeKeyColor ?: Color.WHITE
+                val keyColor = customThemeKeyColor ?: NormalKeyColors.BACKGROUND
                 view.setKeyboardTheme(
                     skinId = keyboardSkinId,
                     backgroundColor = palette?.background ?: manipulateColor(keyColor, 1.2f),
-                    iconColor = palette?.specialText ?: customThemeKeyTextColor ?: Color.BLACK,
+                    iconColor = palette?.specialText ?: customThemeKeyTextColor ?: NormalKeyColors.TEXT,
                     selectedIconColor = palette?.selectionText
-                        ?: manipulateColor(customThemeKeyTextColor ?: Color.BLACK, 0.6f),
+                        ?: manipulateColor(customThemeKeyTextColor ?: NormalKeyColors.TEXT, 0.6f),
                     keyBackgroundColor = palette?.specialKey ?: keyColor,
                     liquidGlassEnable = liquidGlassThemePreference ?: false,
                 )
@@ -3536,9 +3541,9 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             }
         } else if (keyboardThemeMode == "custom") {
             com.kazumaproject.markdownhelperkeyboard.ime_service.composing_guide.CupertinoClassicCandidateChrome.restoreTabs(tab)
-            tab.setTabTextColors(customThemeKeyTextColor ?: Color.BLACK,
-                customThemeKeyTextColor ?: Color.BLACK)
-            tab.setSelectedTabIndicatorColor(customThemeKeyTextColor ?: Color.BLACK)
+            tab.setTabTextColors(customThemeKeyTextColor ?: NormalKeyColors.TEXT,
+                customThemeKeyTextColor ?: NormalKeyColors.TEXT)
+            tab.setSelectedTabIndicatorColor(customThemeKeyTextColor ?: NormalKeyColors.TEXT)
         } else {
             com.kazumaproject.markdownhelperkeyboard.ime_service.composing_guide.CupertinoClassicCandidateChrome.restoreTabs(tab)
             tab.setTabTextColors(original.text)
@@ -3560,7 +3565,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         val classic = keyboardSkinId == KeyboardSkinId.CUPERTINO_CLASSIC
         val custom = keyboardThemeMode == "custom" && skin == null
         listOfNotNull(suggestionAdapter, suggestionAdapterFull).forEach { adapter ->
-            adapter.setCandidateTextColor(skinColors?.text ?: if (custom) customThemeCandidateTextColor ?: Color.BLACK else null)
+            adapter.setCandidateTextColor(skinColors?.text ?: if (custom) customThemeCandidateTextColor ?: NormalKeyColors.TEXT else null)
             adapter.setCandidateItemColors(
                 if (classic) Color.TRANSPARENT
                 else skin?.palette?.background ?: if (custom) customThemeCandidateItemBgColor ?: Color.TRANSPARENT else null,
@@ -3627,7 +3632,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
 
     private fun resolveCandidateShortcutIconColor(): Int? =
         if (KeyboardSkinRegistry.find(keyboardSkinId) != null) resolveCandidatePanelColors().icon
-        else if (keyboardThemeMode == "custom") customThemeShortcutIconColor ?: Color.BLACK
+        else if (keyboardThemeMode == "custom") customThemeShortcutIconColor ?: NormalKeyColors.TEXT
         else null
 
     private fun applyCandidateEmptyPopupThemeToAdapters() {
@@ -3663,48 +3668,38 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
     private fun setupKeyboardView() {
         Timber.d("setupKeyboardView: Called")
         val isDynamicColorsEnable = DynamicColors.isDynamicColorAvailable()
-        // Keep the saved theme context underneath presentation overrides. A cold launch
-        // into Cupertino must still restore the user's dynamic/seed colors on return.
-        val ctx = when (appPreference.theme_mode) {
-            "default" -> {
-                if (isDynamicColorsEnable) {
-                    val seedColor = appPreference.seedColor
-
-                    if (seedColor == 0x00000000) {
-                        DynamicColors.wrapContextIfAvailable(this, R.style.Theme_MarkdownKeyboard)
-                    } else {
-                        val baseThemedContext =
-                            ContextThemeWrapper(this, R.style.Theme_MarkdownKeyboard)
-                        val options =
-                            DynamicColorsOptions.Builder().setContentBasedSource(seedColor).build()
-                        DynamicColors.wrapContextIfAvailable(baseThemedContext, options)
-                    }
-                } else {
+        // 既定テーマはダーク固定: 端末がライトでも夜間構成の Context で
+        // inflate し、values-night の色と Material のダーク属性を使わせる。
+        // custom の保存色と着せ替えスキンは従来どおり端末構成のまま
+        // （スキン下の保存テーマも、戻ったときにそのまま復元できる）。
+        val useDarkOnlyContext = appPreference.theme_mode != "custom" &&
+            appPreference.keyboardSkin == KeyboardSkinId.DEFAULT
+        val ctx = if (useDarkOnlyContext) {
+            val nightConfiguration = Configuration(resources.configuration).apply {
+                uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or
+                    Configuration.UI_MODE_NIGHT_YES
+            }
+            ContextThemeWrapper(
+                createConfigurationContext(nightConfiguration),
+                R.style.Theme_MarkdownKeyboard
+            )
+        } else if (appPreference.theme_mode == "custom" &&
+            appPreference.keyboardSkin == KeyboardSkinId.DEFAULT
+        ) {
+            ContextThemeWrapper(this, R.style.Theme_MarkdownKeyboard)
+        } else if (isDynamicColorsEnable) {
+            val seedColor = appPreference.seedColor
+            if (seedColor == 0x00000000) {
+                DynamicColors.wrapContextIfAvailable(this, R.style.Theme_MarkdownKeyboard)
+            } else {
+                val baseThemedContext =
                     ContextThemeWrapper(this, R.style.Theme_MarkdownKeyboard)
-                }
+                val options =
+                    DynamicColorsOptions.Builder().setContentBasedSource(seedColor).build()
+                DynamicColors.wrapContextIfAvailable(baseThemedContext, options)
             }
-
-            "custom" -> {
-                ContextThemeWrapper(this, R.style.Theme_MarkdownKeyboard)
-            }
-
-            else -> {
-                if (isDynamicColorsEnable) {
-                    val seedColor = appPreference.seedColor
-
-                    if (seedColor == 0x00000000) {
-                        DynamicColors.wrapContextIfAvailable(this, R.style.Theme_MarkdownKeyboard)
-                    } else {
-                        val baseThemedContext =
-                            ContextThemeWrapper(this, R.style.Theme_MarkdownKeyboard)
-                        val options =
-                            DynamicColorsOptions.Builder().setContentBasedSource(seedColor).build()
-                        DynamicColors.wrapContextIfAvailable(baseThemedContext, options)
-                    }
-                } else {
-                    ContextThemeWrapper(this, R.style.Theme_MarkdownKeyboard)
-                }
-            }
+        } else {
+            ContextThemeWrapper(this, R.style.Theme_MarkdownKeyboard)
         }
 
         mainLayoutBinding = MainLayoutBinding.inflate(LayoutInflater.from(ctx)).also { binding ->
@@ -3720,7 +3715,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 container.addView(newRootView)
                 mainLayoutBinding?.let { mainView ->
                     when (keyboardThemeMode) {
-                        "default" -> {
+                        "dark" -> {
                             if (isDynamicColorsEnable) {
                                 mainView.apply {
                                     root.setBackgroundResource(com.kazumaproject.core.R.drawable.keyboard_root_material)
@@ -3737,15 +3732,15 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                                 suggestionViewParent.setBackgroundResource(com.kazumaproject.core.R.drawable.keyboard_root_material)
                                 suggestionVisibility.setBackgroundResource(com.kazumaproject.core.R.drawable.recyclerview_size_button_bg_material)
                                 candidateTabLayout.setBackgroundResource(com.kazumaproject.core.R.drawable.keyboard_root_material)
-                                root.setDrawableSolidColor(customThemeBgColor ?: Color.WHITE)
+                                root.setDrawableSolidColor(customThemeBgColor ?: KeyboardColors.BACKGROUND)
                                 suggestionViewParent.setDrawableSolidColor(
-                                    customThemeBgColor ?: Color.WHITE
+                                    customThemeBgColor ?: KeyboardColors.BACKGROUND
                                 )
                                 suggestionVisibility.setDrawableSolidColor(
                                     customThemeSpecialKeyColor ?: SpecialKeyColors.BACKGROUND
                                 )
                                 candidateTabLayout.setLayerTypeSolidColor(
-                                    customThemeBgColor ?: Color.WHITE
+                                    customThemeBgColor ?: KeyboardColors.BACKGROUND
                                 )
 
                                 suggestionVisibility.setColorFilter(
@@ -5131,7 +5126,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             val popupView = inflater.inflate(R.layout.popup_list_layout, mainView.root, false)
 
             when (keyboardThemeMode) {
-                "custom" -> popupView.setDrawableSolidColor(customThemeKeyColor ?: Color.WHITE)
+                "custom" -> popupView.setDrawableSolidColor(customThemeKeyColor ?: NormalKeyColors.BACKGROUND)
             }
 
             val listView = popupView.findViewById<ListView>(R.id.popup_listview)
@@ -5178,15 +5173,15 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
 
                     // --- custom テーマ対応（選択色・文字色） ---
                     if (keyboardThemeMode == "custom") {
-                        val baseBg = customThemeKeyColor ?: Color.WHITE
-                        val baseText = customThemeKeyTextColor ?: Color.BLACK
+                        val baseBg = customThemeKeyColor ?: NormalKeyColors.BACKGROUND
+                        val baseText = customThemeKeyTextColor ?: NormalKeyColors.TEXT
 
                         val listParent = parent as ListView
                         val checked = listParent.isItemChecked(position)
 
                         if (checked) {
                             val highlightColor =
-                                manipulateColor(customThemeSpecialKeyColor ?: Color.LTGRAY, 1.2f)
+                                manipulateColor(customThemeSpecialKeyColor ?: SpecialKeyColors.BACKGROUND, 1.2f)
                             view.setBackgroundColor(highlightColor)
                             text1.setTextColor(customThemeSpecialKeyTextColor ?: baseText)
                         } else {
@@ -6053,13 +6048,13 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         flickView.setPopupWindowAnchorProvider(null)
         flickView.applyKeyboardTheme(
             skinId = keyboardSkinId,
-            themeMode = keyboardThemeMode ?: "default",
+            themeMode = keyboardThemeMode ?: "dark",
             currentNightMode = currentNightMode,
             isDynamicColorEnabled = DynamicColors.isDynamicColorAvailable(),
-            customBgColor = customThemeBgColor ?: Color.WHITE,
-            customKeyColor = customThemeKeyColor ?: Color.WHITE,
+            customBgColor = customThemeBgColor ?: KeyboardColors.BACKGROUND,
+            customKeyColor = customThemeKeyColor ?: NormalKeyColors.BACKGROUND,
             customSpecialKeyColor = customThemeSpecialKeyColor ?: SpecialKeyColors.BACKGROUND,
-            customKeyTextColor = customThemeKeyTextColor ?: Color.BLACK,
+            customKeyTextColor = customThemeKeyTextColor ?: NormalKeyColors.TEXT,
             customSpecialKeyTextColor = customThemeSpecialKeyTextColor ?: SpecialKeyColors.TEXT,
             liquidGlassEnable = liquidGlassThemePreference ?: false,
             customBorderEnable = customKeyBorderEnablePreference ?: false,

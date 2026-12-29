@@ -69,6 +69,9 @@ class NextWordSingleQueryTest {
         override suspend fun restore(id: Int, usageCount: Int, lastUsedAt: Long): Int = error("unused")
         override suspend fun deleteExact(context: String, reading: String, output: String): Int = error("unused")
         override suspend fun deleteByReadingAndOutput(reading: String, output: String): Int = error("unused")
+        override suspend fun deleteByReadingAndOutputPrefix(
+            reading: String, readingUpperBound: String, output: String,
+        ): Int = error("unused")
         override suspend fun deleteAll() = error("unused")
         override suspend fun count(): Int = error("unused")
         override suspend fun recent(limit: Int): List<NextWordEntity> = error("unused")

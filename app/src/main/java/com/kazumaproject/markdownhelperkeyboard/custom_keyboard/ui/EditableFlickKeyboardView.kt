@@ -23,7 +23,7 @@ import android.widget.TextView
 import androidx.annotation.AttrRes
 import androidx.appcompat.widget.AppCompatImageButton
 import androidx.core.content.ContextCompat
-import com.kazumaproject.core.domain.extensions.isDarkThemeOn
+import com.kazumaproject.core.ui.NormalKeyColors
 import com.kazumaproject.core.ui.SpecialKeyColors
 import com.kazumaproject.custom_keyboard.data.GridPlacement
 import com.kazumaproject.custom_keyboard.data.KeyData
@@ -567,7 +567,6 @@ class EditableFlickKeyboardView @JvmOverloads constructor(
         keyData: KeyData,
         placement: GridPlacement
     ): View {
-        val isDarkTheme = context.isDarkThemeOn()
         val isHalfHeight = placement.rowSpanUnits == 1
 
         val leftMargin = dpToPx(2)
@@ -599,7 +598,7 @@ class EditableFlickKeyboardView @JvmOverloads constructor(
 
                 val originalBg = ContextCompat.getDrawable(
                     context,
-                    defaultKeyBackgroundDrawableRes(keyData, isDarkTheme)
+                    defaultKeyBackgroundDrawableRes(keyData)
                 )
                 val insetBg = android.graphics.drawable.InsetDrawable(
                     originalBg,
@@ -658,19 +657,15 @@ class EditableFlickKeyboardView @JvmOverloads constructor(
                         setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
                         ContextCompat.getDrawable(
                             context,
-                            defaultKeyBackgroundDrawableRes(keyData, isDarkTheme)
+                            defaultKeyBackgroundDrawableRes(keyData)
                         )
                     }
 
                     else -> {
-                        setTextColor(
-                            ContextCompat.getColor(
-                                context, com.kazumaproject.core.R.color.normal_key_text
-                            )
-                        )
+                        setTextColor(NormalKeyColors.TEXT)
                         ContextCompat.getDrawable(
                             context,
-                            if (isDarkTheme) com.kazumaproject.core.R.drawable.ten_keys_center_bg_material else com.kazumaproject.core.R.drawable.ten_keys_center_bg_material_light
+                            com.kazumaproject.core.R.drawable.ten_keys_center_bg_material
                         )
                     }
                 }
@@ -688,19 +683,12 @@ class EditableFlickKeyboardView @JvmOverloads constructor(
         return keyView
     }
 
-    private fun defaultKeyBackgroundDrawableRes(keyData: KeyData, isDarkTheme: Boolean): Int {
+    private fun defaultKeyBackgroundDrawableRes(keyData: KeyData): Int {
+        // ダーク固定: 端末のライト/ダークで背景を切り替えない。
         return if (KeyVisualStyleResolver.usesSpecialSurface(keyData)) {
-            if (isDarkTheme) {
-                com.kazumaproject.core.R.drawable.ten_keys_side_bg_material
-            } else {
-                com.kazumaproject.core.R.drawable.ten_keys_side_bg_material_light
-            }
+            com.kazumaproject.core.R.drawable.ten_keys_side_bg_material
         } else {
-            if (isDarkTheme) {
-                com.kazumaproject.core.R.drawable.ten_keys_center_bg_material
-            } else {
-                com.kazumaproject.core.R.drawable.ten_keys_center_bg_material_light
-            }
+            com.kazumaproject.core.R.drawable.ten_keys_center_bg_material
         }
     }
 

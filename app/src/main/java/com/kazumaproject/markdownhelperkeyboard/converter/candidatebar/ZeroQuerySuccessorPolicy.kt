@@ -1,5 +1,6 @@
 package com.kazumaproject.markdownhelperkeyboard.converter.candidatebar
 
+import com.kazumaproject.markdownhelperkeyboard.learning.history.PredictionQuality
 import com.kazumaproject.markdownhelperkeyboard.learning.nextword.NextWordEntity
 import com.kazumaproject.markdownhelperkeyboard.learning.nextword.NextWordPolicy
 
@@ -15,6 +16,9 @@ import com.kazumaproject.markdownhelperkeyboard.learning.nextword.NextWordPolicy
  * [NextWordPolicy.rankScore]（減衰つき頻度＋直近＋文脈の長さ）に、画面の相手表記と
  * 一致するものへの加点（相手の書き方に寄せる）を足す。呼び出し側は上限より多めに
  * 引いて渡すと、相手表記で繰り上がる分まで拾える。
+ *
+ * 質のフィルタ（[PredictionQuality]）: 文らしい長い断片は下げ、包含重複は最良の
+ * 1件に絞る。文節の塊（「予測も」）は助詞終わりでもそのまま確定できるので罰しない。
  */
 object ZeroQuerySuccessorPolicy {
     const val DEFAULT_LIMIT = 12
@@ -54,17 +58,21 @@ object ZeroQuerySuccessorPolicy {
         val last = left.lastOrNull() ?: return emptyList()
         if (last.isWhitespace() || last in sentenceEnd) return emptyList()
 
-        val ranked = learned
-            .filterNot { NextWordPolicy.isExpired(it, now) }
-            .map { entry ->
-                val expr = expressionBank?.feature(entry.output, now) ?: 0.0
-                entry to (NextWordPolicy.rankScore(entry, now) + EXPRESSION_WEIGHT * expr)
-            }
-            .sortedWith(
-                compareByDescending<Pair<NextWordEntity, Double>> { it.second }
-                    .thenByDescending { it.first.lastUsedAt },
-            )
-            .map { it.first }
+        val ranked = PredictionQuality.collapseContained(
+            learned
+                .filterNot { NextWordPolicy.isExpired(it, now) }
+                .map { entry ->
+                    val expr = expressionBank?.feature(entry.output, now) ?: 0.0
+                    val penalty = PredictionQuality.fragmentPenalty(entry.output, forSuccessor = true) *
+                        (1.0 - PredictionRanker.FRAGMENT_EXPRESSION_RELIEF * expr.coerceIn(0.0, 1.0))
+                    entry to (NextWordPolicy.rankScore(entry, now) + EXPRESSION_WEIGHT * expr - penalty)
+                }
+                .sortedWith(
+                    compareByDescending<Pair<NextWordEntity, Double>> { it.second }
+                        .thenByDescending { it.first.lastUsedAt },
+                )
+                .map { it.first },
+        ) { it.output }
 
         val seen = HashSet<String>()
         val result = ArrayList<Suggestion>()

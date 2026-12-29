@@ -17,7 +17,12 @@ internal fun roundedCellPath(
     reuse: Path = Path(),
 ): Path {
     val inset = AdaptiveKeyShape.insetConvexPolygon(polygon, insetPx.toDouble())
-    val corners = AdaptiveKeyShape.roundedPolygonCorners(inset, cornerRadiusPx.toDouble())
+    // 二次曲線（制御点=頂点）は同じ切り取り量でも円弧より角が残る。
+    // 直角では実効半径が切り取り量の約 0.85 倍になるので、その分だけ
+    // 切り取り量を増やして、通常キーの角丸半径と見た目を揃える。
+    val corners = AdaptiveKeyShape.roundedPolygonCorners(
+        inset, cornerRadiusPx.toDouble() * QUAD_CORNER_COMPENSATION
+    )
     reuse.reset()
     if (corners.isEmpty()) {
         if (inset.isNotEmpty()) {
@@ -42,3 +47,6 @@ internal fun roundedCellPath(
     reuse.close()
     return reuse
 }
+
+/** 二次曲線の角を円弧の半径と同じ見た目にする補正係数。 */
+private const val QUAD_CORNER_COMPENSATION: Double = 1.17

@@ -25,6 +25,7 @@ import com.kazumaproject.markdownhelperkeyboard.converter.candidate.CandidateCon
 import com.kazumaproject.markdownhelperkeyboard.converter.candidate.KanaCandidateOrder
 import com.kazumaproject.markdownhelperkeyboard.converter.graph.GraphBuilder
 import com.kazumaproject.markdownhelperkeyboard.converter.graph.GraphNodeDedupMode
+import com.kazumaproject.markdownhelperkeyboard.converter.graph.S9DiffLexicon
 import com.kazumaproject.markdownhelperkeyboard.converter.graph.SystemDictionaryErrata
 import com.kazumaproject.graph.Node
 import com.kazumaproject.markdownhelperkeyboard.converter.mozc.MozcBoundaryMode
@@ -380,6 +381,9 @@ class KanaKanjiEngine {
     fun applyDictionaryOverrideState(context: Context) {
         val reader = dictionaryReader(context)
         val appContext = context.applicationContext
+        // S9 差分辺（既定オフ、S9DiffLexicon）: 設定と読み込み済み辞書の状態を合わせる。
+        // 設定画面から戻った直後の反映はキーボード表示時の refresh 呼び出しが別途要る（UI 側配線）。
+        S9DiffLexicon.refresh(appContext)
         // Only bundled dictionaries are loaded (external overrides were removed), so the
         // former cross-file compatibility check (which read the raw bundled sources) is gone.
         val newConnectionMatrix = reader.loadConnectionMatrix(DictionaryFileKey.CONNECTION_ID)

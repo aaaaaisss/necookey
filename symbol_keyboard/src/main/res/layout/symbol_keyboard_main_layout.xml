@@ -47,10 +47,11 @@
             android:layout_width="0dp"
             android:layout_height="match_parent"
             android:layout_weight="1"
+            android:layout_margin="8dp"
             android:background="@drawable/symbol_keyboard_buttons_bg"
             android:scaleType="center"
             android:src="@drawable/language_japanese_kana_24px"
-            android:tint="@color/tab_unselected" />
+            android:tint="@color/special_key_text" />
 
         <com.google.android.material.tabs.TabLayout
             android:id="@+id/mode_tab_layout"
@@ -69,9 +70,10 @@
             android:layout_width="0dp"
             android:layout_height="match_parent"
             android:layout_weight="1"
+            android:layout_margin="8dp"
             android:background="@drawable/symbol_keyboard_buttons_bg"
             android:scaleType="center"
             android:src="@drawable/backspace_24px"
-            android:tint="@color/tab_unselected" />
+            android:tint="@color/special_key_text" />
     </LinearLayout>
 </androidx.constraintlayout.widget.ConstraintLayout>

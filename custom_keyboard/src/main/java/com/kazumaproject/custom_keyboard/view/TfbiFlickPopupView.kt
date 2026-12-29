@@ -7,16 +7,15 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.util.TypedValue
 import android.view.View
-import androidx.core.content.ContextCompat
 import androidx.core.graphics.ColorUtils
 import com.kazumaproject.core.domain.skin.KeyboardSkinId
+import com.kazumaproject.core.ui.KeyboardCornerRadius
+import com.kazumaproject.core.ui.NormalKeyColors
 import com.kazumaproject.core.ui.skin.KeyboardSkinRegistry
 import com.kazumaproject.core.data.popup.PopupViewStyle
 import com.kazumaproject.core.ui.font.KeyboardFontAware
 import com.kazumaproject.core.ui.font.KeyboardFontApplicator
 import com.kazumaproject.core.ui.font.KeyboardFontSnapshot
-import com.kazumaproject.core.domain.extensions.getThemeColor
-import com.kazumaproject.core.domain.extensions.isDarkThemeOn
 
 class TfbiFlickPopupView(context: Context) : View(context), KeyboardFontAware {
 
@@ -32,24 +31,20 @@ class TfbiFlickPopupView(context: Context) : View(context), KeyboardFontAware {
     private var highlightedDirection: TfbiFlickDirection = TfbiFlickDirection.TAP
 
     // 各パーツの描画設定 (初期値はデフォルトテーマから取得)
+    // 既定はダーク固定の無彩色グレー（custom/スキンは setColors で上書き）。
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = if (context.isDarkThemeOn()) {
-            context.getThemeColor(com.google.android.material.R.attr.colorSurfaceContainerHighest)
-        } else {
-            context.getThemeColor(com.google.android.material.R.attr.colorSurface)
-        }
+        color = NormalKeyColors.BACKGROUND
     }
     private val highlightBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color =
-            context.getThemeColor(com.google.android.material.R.attr.colorSecondaryContainer)
+        color = NormalKeyColors.PRESSED
     }
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 4f
-        color = ContextCompat.getColor(context, com.kazumaproject.core.R.color.keyboard_icon_color)
+        color = NormalKeyColors.TEXT
     }
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = ContextCompat.getColor(context, com.kazumaproject.core.R.color.keyboard_icon_color)
+        color = NormalKeyColors.TEXT
         textAlign = Paint.Align.CENTER
         textSize = spToPx(20f)
     }
@@ -69,7 +64,7 @@ class TfbiFlickPopupView(context: Context) : View(context), KeyboardFontAware {
     }
 
     private val rects = mutableMapOf<TfbiFlickDirection, RectF>()
-    private var cornerRadius = 20f
+    private var cornerRadius = KeyboardCornerRadius.KEY_DP * context.resources.displayMetrics.density
 
     // レイアウト定義
     private val directionLayout = listOf(
@@ -239,7 +234,7 @@ class TfbiFlickPopupView(context: Context) : View(context), KeyboardFontAware {
         val skin = KeyboardSkinRegistry.find(skinId)
         val density = resources.displayMetrics.density
         fun polygonPath(polygon: List<AdaptiveKeyShape.Pt>): Path =
-            roundedCellPath(polygon, insetPx = 1.5f * density, cornerRadiusPx = 16f * density)
+            roundedCellPath(polygon, insetPx = 1.5f * density, cornerRadiusPx = KeyboardCornerRadius.KEY_DP * density)
         val cells = candidates.mapNotNull { (dir, self) ->
             val polygon = AdaptiveKeyShape.visualCellPolygon(
                 self, all, bounds, applyShape = false,

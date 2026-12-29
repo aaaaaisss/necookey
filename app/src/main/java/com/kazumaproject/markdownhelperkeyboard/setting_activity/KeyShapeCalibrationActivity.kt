@@ -19,6 +19,7 @@ import android.widget.TextView
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
@@ -96,6 +97,8 @@ class KeyShapeCalibrationActivity : AppCompatActivity() {
     private val gesturePath = mutableListOf<Pair<Float, Float>>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // 設定画面・キーボードともダーク固定（端末がライトでも同じ見た目で測る）。
+        delegate.localNightMode = AppCompatDelegate.MODE_NIGHT_YES
         // IMEはナビゲーションバー領域まで描いて下端にinset分の余白を取る。
         // セットアップも edge-to-edge にして同じ余白を取らないと、
         // キーボードが普段より下（ジェスチャーバー側）にずれる。

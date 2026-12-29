@@ -11,6 +11,7 @@ import android.util.TypedValue
 import androidx.appcompat.widget.AppCompatTextView
 import androidx.core.graphics.toColorInt
 import com.kazumaproject.core.domain.skin.KeyboardSkinId
+import com.kazumaproject.core.ui.KeyboardCornerRadius
 import com.kazumaproject.core.ui.skin.KeyboardSkinRegistry
 import com.kazumaproject.core.data.popup.PopupViewStyle
 import com.kazumaproject.core.ui.font.KeyboardFontAware
@@ -158,7 +159,7 @@ class DirectionalKeyPopupView(context: Context) : AppCompatTextView(context), Ke
     private fun updatePath(w: Float, h: Float) {
         backgroundPath.reset()
 
-        val cornerRadius = min(24f, min(w, h) / 2f)
+        val cornerRadius = min(dpToPx(KeyboardCornerRadius.KEY_DP.toFloat()), min(w, h) / 2f)
         val pointerLength = min(35f, min(w, h))
 
         when (currentDirection) {

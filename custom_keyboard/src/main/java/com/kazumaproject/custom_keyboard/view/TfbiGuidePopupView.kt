@@ -9,16 +9,15 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.util.TypedValue
 import android.view.View
-import androidx.core.content.ContextCompat
 import androidx.core.graphics.ColorUtils
 import com.kazumaproject.core.domain.skin.KeyboardSkinId
+import com.kazumaproject.core.ui.KeyboardCornerRadius
+import com.kazumaproject.core.ui.NormalKeyColors
 import com.kazumaproject.core.ui.skin.KeyboardSkinRegistry
 import com.kazumaproject.core.ui.font.KeyboardFontAware
 import com.kazumaproject.core.ui.font.KeyboardFontApplicator
 import com.kazumaproject.core.ui.font.KeyboardFontSnapshot
 import com.kazumaproject.core.data.popup.PopupViewStyle
-import com.kazumaproject.core.domain.extensions.getThemeColor
-import com.kazumaproject.core.domain.extensions.isDarkThemeOn
 import com.kazumaproject.custom_keyboard.data.TfbiGuideFingerPosition
 import com.kazumaproject.custom_keyboard.data.TfbiGuideGrid
 import com.kazumaproject.custom_keyboard.data.TfbiGuidePopupState
@@ -32,15 +31,9 @@ import com.kazumaproject.custom_keyboard.data.TfbiGuidePopupState
  */
 class TfbiGuidePopupView(context: Context) : View(context), KeyboardFontAware {
 
-    private val defaultPanelColor = if (context.isDarkThemeOn()) {
-        context.getThemeColor(com.google.android.material.R.attr.colorSurfaceContainerHighest)
-    } else {
-        context.getThemeColor(com.google.android.material.R.attr.colorSurface)
-    }
-    private val defaultTextColor = ContextCompat.getColor(
-        context,
-        com.kazumaproject.core.R.color.keyboard_icon_color
-    )
+    // 既定はダーク固定の無彩色グレー（custom/スキンは色設定で上書き）。
+    private val defaultPanelColor = NormalKeyColors.BACKGROUND
+    private val defaultTextColor = NormalKeyColors.TEXT
 
     private val panelPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val activePaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -151,9 +144,9 @@ class TfbiGuidePopupView(context: Context) : View(context), KeyboardFontAware {
         borderPaint.color = ColorUtils.setAlphaComponent(popupTextColor, 105)
         gridPaint.color = ColorUtils.setAlphaComponent(popupTextColor, 70)
         if (skin != null) { panelPaint.shader = null; panelPaint.color = skin.palette.key }
-        canvas.drawRoundRect(panel, dp(4f), dp(4f), panelPaint)
+        canvas.drawRoundRect(panel, dp(KeyboardCornerRadius.KEY_DP.toFloat()), dp(KeyboardCornerRadius.KEY_DP.toFloat()), panelPaint)
         panelPaint.shader = null
-        if (skin == null) canvas.drawRoundRect(panel, dp(4f), dp(4f), borderPaint)
+        if (skin == null) canvas.drawRoundRect(panel, dp(KeyboardCornerRadius.KEY_DP.toFloat()), dp(KeyboardCornerRadius.KEY_DP.toFloat()), borderPaint)
 
         val cellWidth = panel.width() / 3f
         val cellHeight = panel.height() / 3f

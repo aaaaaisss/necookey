@@ -58,6 +58,55 @@ class ContextLexiconHiraganaTest {
         assertFalse("さんから" in on("田中さんから聞いた"))
     }
 
+    private fun partnerLex(partner: String) = ContextLexicon.build(
+        1, Long.MAX_VALUE, emptyMap(), partnerTexts = listOf(partner),
+    )
+
+    @Test
+    fun partnerKanaTwoCharVerbAlignsInflectedForms() {
+        // 相手「後でもちつく」→ 自分「ついたら見せて」: 2字の つく は従来の画面ひらがな
+        // （3字以上・完全一致）では拾えず、活用形 ついた/つい にも当たらなかった。
+        val l = partnerLex("後でもちつく")
+        assertEquals(ContextLexicon.B_SCREEN, l.nodeBonus("つく"))
+        assertEquals(ContextLexicon.B_SCREEN, l.nodeBonus("ついた"))
+        assertEquals(ContextLexicon.B_SCREEN, l.nodeBonus("つい"))
+        assertEquals(ContextLexicon.B_SCREEN, l.wordBonus("ついた"))
+        // 学習上書き判定（preferContextOverLearned）では相手かなだけでは数えない
+        assertEquals(0, l.wordBonus("ついた", includePartnerKana = false))
+        // 漢字側・相手文に無い語・機能語には付かない（全部かな化にしない）
+        assertEquals(0, l.nodeBonus("着いた"))
+        assertEquals(0, l.nodeBonus("みせて"))
+        assertEquals(0, l.nodeBonus("たら"))
+        assertEquals(0, l.nodeBonus("つ"))
+    }
+
+    @Test
+    fun partnerKanaExtractionRespectsWordBoundaries() {
+        // つくえ（机）の つく、かぞく の ぞく は語の途中なので拾わない
+        assertEquals(0, partnerLex("つくえが大きい").nodeBonus("つく"))
+        assertEquals(0, partnerLex("かぞくが来る").nodeBonus("ぞく"))
+        assertEquals(ContextLexicon.B_SCREEN, partnerLex("かぞくが来る").nodeBonus("かぞく"))
+        // 助詞の前で終わる2字名詞は拾う（あめがふる → あめ）
+        assertEquals(ContextLexicon.B_SCREEN, partnerLex("あめがふる").nodeBonus("あめ"))
+        // 相手が活用形で書いたら辞書形側にも効く（学校いった → いく）
+        val l = partnerLex("学校いった？")
+        assertEquals(ContextLexicon.B_SCREEN, l.nodeBonus("いった"))
+        assertEquals(ContextLexicon.B_SCREEN, l.nodeBonus("いく"))
+        // 語の途中（いったい）では拾わない
+        assertEquals(0, partnerLex("いったい何なの").nodeBonus("いった"))
+        assertEquals(0, partnerLex("いったい何なの").nodeBonus("いく"))
+    }
+
+    @Test
+    fun partnerKanaDoesNotFireWithoutPartnerTexts() {
+        // 画面全体（話者不明）のひらがなだけでは2字・活用違いの同調は発火しない。
+        // 自分の文だけの画面・相手判定が弱い画面では partnerTexts が空になる前提。
+        val screenOnly = lex("後でもちつく")
+        assertEquals(0, screenOnly.nodeBonus("ついた"))
+        assertEquals(0, screenOnly.nodeBonus("つく"))
+        assertTrue(partnerLex("後でもちつく").let { !it.isEmpty })
+    }
+
     @Test
     fun hiraganaNodeGetsSameBonusAsKanjiWordAndKanjiUnchanged() {
         val l = lex("今日まじでねむい")

@@ -35,6 +35,8 @@ import androidx.core.content.ContextCompat
 import androidx.core.graphics.ColorUtils
 import com.google.android.material.R
 import com.kazumaproject.core.domain.skin.KeyboardSkinId
+import com.kazumaproject.core.ui.KeyboardColors
+import com.kazumaproject.core.ui.KeyboardCornerRadius
 import com.kazumaproject.core.ui.NormalKeyColors
 import com.kazumaproject.core.ui.SpecialKeyColors
 import com.kazumaproject.core.ui.skin.KeyboardSkinRegistry
@@ -46,7 +48,6 @@ import com.kazumaproject.core.data.popup.TfbiFlickStartPositionMode
 import com.kazumaproject.core.data.popup.FlickPopupViewStyleSet
 import com.kazumaproject.core.data.popup.PopupViewStyle
 import com.kazumaproject.core.data.popup.TfbiPopupPresentationMode
-import com.kazumaproject.core.domain.extensions.isDarkThemeOn
 import com.kazumaproject.core.domain.extensions.setBorder
 import com.kazumaproject.core.domain.extensions.setDrawableAlpha
 import com.kazumaproject.core.domain.extensions.setDrawableSolidColor
@@ -309,10 +310,10 @@ class FlickKeyboardView @JvmOverloads constructor(
         val itemId: String = "",
     )
 
-    private var themeMode: String = "default"
+    private var themeMode: String = "dark"
     private var isNightMode: Boolean = false
     private var isDynamicColorEnabled: Boolean = false
-    private var customBgColor: Int = Color.WHITE
+    private var customBgColor: Int = KeyboardColors.BACKGROUND
     private var customKeyColor: Int = NormalKeyColors.BACKGROUND
     private var customSpecialKeyColor: Int = SpecialKeyColors.BACKGROUND
     private var customKeyTextColor: Int = NormalKeyColors.TEXT
@@ -344,7 +345,11 @@ class FlickKeyboardView @JvmOverloads constructor(
     private var keyboardSkinId = KeyboardSkinId.DEFAULT
 
     init {
-        setPadding(0, 0, 0, 0)
+        // 端のキーの余白を外枠と同心にする: padding 6dp + キーマージン 2dp
+        // = 8dp で、外枠 R24 = 余白 8 + キー R16。スキン時は
+        // applyKeyboardTheme で padding を外してスキンの間隔を保つ。
+        val edgePadding = dpToPx(KeyboardCornerRadius.EDGE_GAP_DP - 2)
+        setPadding(edgePadding, edgePadding, edgePadding, edgePadding)
         clipToPadding = false
         clipChildren = false
     }
@@ -411,7 +416,12 @@ class FlickKeyboardView @JvmOverloads constructor(
                         legacyKeyId = adaptiveKeyId(info.keyData),
                     )
                 }
-            val bounds = doubleArrayOf(0.0, 0.0, width.toDouble(), height.toDouble())
+            // セルは padding の内側で切り分ける。端セルも inset 2dp で
+            // 外枠から 8dp 空き、通常キーと同じ余白になる。
+            val bounds = doubleArrayOf(
+                paddingLeft.toDouble(), paddingTop.toDouble(),
+                (width - paddingRight).toDouble(), (height - paddingBottom).toDouble(),
+            )
             val all = candidates.map { it.second }
             morphCache = candidates.map { (info, self) ->
                 info to AdaptiveKeyShape.visualCellPolygon(self, all, bounds)
@@ -424,7 +434,7 @@ class FlickKeyboardView @JvmOverloads constructor(
             roundedCellPath(
                 polygon,
                 insetPx = dpToPx(2).toFloat(),
-                cornerRadiusPx = dpToPx(16).toFloat(),
+                cornerRadiusPx = dpToPx(KeyboardCornerRadius.KEY_DP).toFloat(),
                 reuse = morphPath,
             )
         for ((info, polygon) in morphCache) {
@@ -671,9 +681,11 @@ class FlickKeyboardView @JvmOverloads constructor(
         borderWidth: Int,
         skinId: KeyboardSkinId = KeyboardSkinId.DEFAULT
     ) {
+        // ライトテーマは廃止: custom 以外は全部ダークとして描く。
+        val normalizedThemeMode = if (themeMode == "custom") "custom" else "dark"
         val renderConfigurationChanged =
             this.keyboardSkinId != skinId ||
-            this.themeMode != themeMode ||
+            this.themeMode != normalizedThemeMode ||
                 this.isNightMode !=
                 (currentNightMode == Configuration.UI_MODE_NIGHT_YES) ||
                 this.isDynamicColorEnabled != isDynamicColorEnabled ||
@@ -688,7 +700,19 @@ class FlickKeyboardView @JvmOverloads constructor(
                 this.liquidGlassKeyAlphaEnable != liquidGlassKeyAlphaEnable ||
                 this.borderWidth != borderWidth
         this.keyboardSkinId = skinId
-        this.themeMode = themeMode
+        this.themeMode = normalizedThemeMode
+        val edgePadding = if (skinId == KeyboardSkinId.DEFAULT) {
+            dpToPx(KeyboardCornerRadius.EDGE_GAP_DP - 2)
+        } else {
+            0
+        }
+        if (paddingLeft != edgePadding || paddingTop != edgePadding ||
+            paddingRight != edgePadding || paddingBottom != edgePadding
+        ) {
+            setPadding(edgePadding, edgePadding, edgePadding, edgePadding)
+            morphCacheKey = 0
+            requestLayout()
+        }
         this.isNightMode = (currentNightMode == Configuration.UI_MODE_NIGHT_YES)
         this.isDynamicColorEnabled = isDynamicColorEnabled
         this.customBgColor = customBgColor
@@ -724,19 +748,29 @@ class FlickKeyboardView @JvmOverloads constructor(
             return KeyVisualPalette(false, skin.palette.spaceKey, skin.palette.spaceText, skin.palette.pressed)
         }
         val usesSpecialSurface = KeyVisualStyleResolver.usesSpecialSurface(keyData)
+        // 既定（ダーク）では custom 色の保存値・既定値を一切使わない。
+        // ここで customKeyColor を返すと、適応形状の塗りだけが明るい色に
+        // なり、白文字と重なって読めなくなる（実機で発生）。
+        // スキン時は snapshot が custom 色へスキンのパレットを入れてくる。
+        val useCustomColors = themeMode == "custom" ||
+            KeyboardSkinRegistry.find(keyboardSkinId) != null
         return if (usesSpecialSurface) {
             KeyVisualPalette(
                 usesSpecialSurface = true,
-                baseColor = customSpecialKeyColor,
-                textColor = customSpecialKeyTextColor,
-                highlightColor = KeyboardSkinRegistry.find(keyboardSkinId)?.palette?.pressed ?: manipulateColor(customSpecialKeyColor, 1.2f)
+                baseColor = if (useCustomColors) customSpecialKeyColor else SpecialKeyColors.BACKGROUND,
+                textColor = if (useCustomColors) customSpecialKeyTextColor else SpecialKeyColors.TEXT,
+                highlightColor = KeyboardSkinRegistry.find(keyboardSkinId)?.palette?.pressed
+                    ?: if (useCustomColors) manipulateColor(customSpecialKeyColor, 1.2f)
+                    else SpecialKeyColors.PRESSED
             )
         } else {
             KeyVisualPalette(
                 usesSpecialSurface = false,
-                baseColor = customKeyColor,
-                textColor = customKeyTextColor,
-                highlightColor = KeyboardSkinRegistry.find(keyboardSkinId)?.palette?.pressed ?: customSpecialKeyColor
+                baseColor = if (useCustomColors) customKeyColor else NormalKeyColors.BACKGROUND,
+                textColor = if (useCustomColors) customKeyTextColor else NormalKeyColors.TEXT,
+                highlightColor = KeyboardSkinRegistry.find(keyboardSkinId)?.palette?.pressed
+                    ?: if (useCustomColors) customSpecialKeyColor
+                    else NormalKeyColors.PRESSED
             )
         }
     }
@@ -747,23 +781,13 @@ class FlickKeyboardView @JvmOverloads constructor(
             useModifierSurfaceForSpecialSpaceKeys = keyboardSkinId == KeyboardSkinId.CUPERTINO_CLASSIC
         )
 
-    private fun defaultKeyBackgroundDrawable(keyData: KeyData, isDarkTheme: Boolean): Drawable? {
-        val drawableResId = when {
-            resolveKeyVisualPalette(keyData).usesSpecialSurface -> {
-                if (isDarkTheme) {
-                    com.kazumaproject.core.R.drawable.ten_keys_side_bg_material
-                } else {
-                    com.kazumaproject.core.R.drawable.ten_keys_side_bg_material_light
-                }
-            }
-
-            else -> {
-                if (isDarkTheme) {
-                    com.kazumaproject.core.R.drawable.ten_keys_center_bg_material
-                } else {
-                    com.kazumaproject.core.R.drawable.ten_keys_center_bg_material_light
-                }
-            }
+    private fun defaultKeyBackgroundDrawable(keyData: KeyData): Drawable? {
+        // ダーク固定なので端末のライト/ダークで背景を切り替えない
+        // （_light 版は使わない。色も values/values-night で同値）。
+        val drawableResId = if (resolveKeyVisualPalette(keyData).usesSpecialSurface) {
+            com.kazumaproject.core.R.drawable.ten_keys_side_bg_material
+        } else {
+            com.kazumaproject.core.R.drawable.ten_keys_center_bg_material
         }
         return ContextCompat.getDrawable(context, drawableResId)
     }
@@ -1152,9 +1176,7 @@ class FlickKeyboardView @JvmOverloads constructor(
         ) {
             // Normal keys are neutral gray now; tint icons to match the label
             // instead of leaving the drawable's own (tinted) color.
-            button.setColorFilter(
-                ContextCompat.getColor(context, com.kazumaproject.core.R.color.normal_key_text)
-            )
+            button.setColorFilter(NormalKeyColors.TEXT)
         } else {
             button.clearColorFilter()
         }
@@ -1320,8 +1342,7 @@ class FlickKeyboardView @JvmOverloads constructor(
         return when {
             themeMode == "custom" -> resolveKeyVisualPalette(keyData).textColor
             KeyVisualStyleResolver.usesSpecialSurface(keyData) -> SpecialKeyColors.TEXT
-            keyboardSkinId == KeyboardSkinId.DEFAULT ->
-                ContextCompat.getColor(context, com.kazumaproject.core.R.color.normal_key_text)
+            keyboardSkinId == KeyboardSkinId.DEFAULT -> NormalKeyColors.TEXT
             else -> context.getColorFromAttr(R.attr.colorOnSurface)
         }
     }
@@ -1413,8 +1434,7 @@ class FlickKeyboardView @JvmOverloads constructor(
         val rightInset = 0
         val bottomInset = 0
 
-        val isDarkTheme = context.isDarkThemeOn()
-        val commonCornerRadius = dpToPx(16).toFloat()
+        val commonCornerRadius = dpToPx(KeyboardCornerRadius.KEY_DP).toFloat()
         val visualPalette = resolveKeyVisualPalette(keyData)
 
         val keyView: View = if (shouldRenderKeyAsImage(keyData)) {
@@ -1430,7 +1450,7 @@ class FlickKeyboardView @JvmOverloads constructor(
                 // custom（枠なし）は直後に neumorph へ差し替えるので、
                 // 捨てる既定背景をキーごとに inflate しない。
                 if (themeMode != "custom" || customBorderEnable) {
-                    val originalBg = defaultKeyBackgroundDrawable(keyData, isDarkTheme)
+                    val originalBg = defaultKeyBackgroundDrawable(keyData)
                     background = android.graphics.drawable.InsetDrawable(
                         originalBg,
                         leftInset,
@@ -1501,9 +1521,7 @@ class FlickKeyboardView @JvmOverloads constructor(
                     // keys are neutral gray + normal_key_text (no dynamic tint).
                     setTextColor(
                         if (visualPalette.usesSpecialSurface) SpecialKeyColors.TEXT
-                        else ContextCompat.getColor(
-                            context, com.kazumaproject.core.R.color.normal_key_text
-                        )
+                        else NormalKeyColors.TEXT
                     )
                 }
                 isPressed = keyData.isHiLighted
@@ -1512,7 +1530,7 @@ class FlickKeyboardView @JvmOverloads constructor(
                     if (themeMode == "custom" && !customBorderEnable) {
                         null
                     } else {
-                        defaultKeyBackgroundDrawable(keyData, isDarkTheme)
+                        defaultKeyBackgroundDrawable(keyData)
                     }
 
                 originalBg?.let {
@@ -1772,33 +1790,9 @@ class FlickKeyboardView @JvmOverloads constructor(
                             popupViewStyleSet.directional,
                             popupViewStyleSet.cross
                         )
-                        val isDarkTheme = context.isDarkThemeOn()
-                        val secondaryColor =
-                            context.getColorFromAttr(R.attr.colorSecondaryContainer)
-                        val surfaceContainerLow =
-                            context.getColorFromAttr(R.attr.colorSurfaceContainerLow)
-                        val surfaceContainerHighest =
-                            if (isDarkTheme) {
-                                context.getColorFromAttr(R.attr.colorSurfaceContainerHighest)
-                            } else {
-                                context.getColorFromAttr(R.attr.colorSurface)
-                            }
-                        val textColor =
-                            context.getColor(com.kazumaproject.core.R.color.keyboard_icon_color)
-
+                        // 既定ポップアップもダーク固定の無彩色グレー
+                        // （Material の動的カラー属性は端末がライトだと明るくなる）。
                         val dynamicColorTheme = when (themeMode) {
-                            "default" -> FlickPopupColorTheme(
-                                segmentColor = surfaceContainerHighest,
-                                segmentHighlightGradientStartColor = secondaryColor,
-                                segmentHighlightGradientEndColor = secondaryColor,
-                                centerGradientStartColor = surfaceContainerHighest,
-                                centerGradientEndColor = surfaceContainerLow,
-                                centerHighlightGradientStartColor = secondaryColor,
-                                centerHighlightGradientEndColor = secondaryColor,
-                                separatorColor = textColor,
-                                textColor = textColor
-                            )
-
                             "custom" -> FlickPopupColorTheme(
                                 segmentColor = customSpecialKeyColor,
                                 segmentHighlightGradientStartColor = customSpecialKeyColor,
@@ -1824,15 +1818,15 @@ class FlickKeyboardView @JvmOverloads constructor(
                             )
 
                             else -> FlickPopupColorTheme(
-                                segmentColor = surfaceContainerHighest,
-                                segmentHighlightGradientStartColor = secondaryColor,
-                                segmentHighlightGradientEndColor = secondaryColor,
-                                centerGradientStartColor = surfaceContainerHighest,
-                                centerGradientEndColor = surfaceContainerLow,
-                                centerHighlightGradientStartColor = secondaryColor,
-                                centerHighlightGradientEndColor = secondaryColor,
-                                separatorColor = textColor,
-                                textColor = textColor
+                                segmentColor = NormalKeyColors.BACKGROUND,
+                                segmentHighlightGradientStartColor = NormalKeyColors.PRESSED,
+                                segmentHighlightGradientEndColor = NormalKeyColors.PRESSED,
+                                centerGradientStartColor = NormalKeyColors.BACKGROUND,
+                                centerGradientEndColor = NormalKeyColors.BACKGROUND,
+                                centerHighlightGradientStartColor = NormalKeyColors.PRESSED,
+                                centerHighlightGradientEndColor = NormalKeyColors.PRESSED,
+                                separatorColor = NormalKeyColors.TEXT,
+                                textColor = NormalKeyColors.TEXT
                             )
                         }
 

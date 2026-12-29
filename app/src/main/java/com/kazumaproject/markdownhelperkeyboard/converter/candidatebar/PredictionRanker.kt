@@ -1,5 +1,6 @@
 package com.kazumaproject.markdownhelperkeyboard.converter.candidatebar
 
+import com.kazumaproject.markdownhelperkeyboard.learning.history.PredictionQuality
 import com.kazumaproject.markdownhelperkeyboard.learning.nextword.NextWordEntity
 import com.kazumaproject.markdownhelperkeyboard.learning.nextword.NextWordPolicy
 import kotlin.math.exp
@@ -21,6 +22,11 @@ import kotlin.math.ln
  * 補完で減る打鍵数（読みの残り）は小さい加点。読みが入力とちょうど同じ候補は
  * 予測としては打鍵を減らさないので僅かに下げる（変換行との重複対策）。
  * 同じ表記が複数源にあるときは一番強い証拠の1件だけ残す。純ロジック。
+ *
+ * 質のフィルタ（[PredictionQuality]）: 助詞で終わる途中形・文の断片は出典加点より
+ * 大きく下げて上位に並べない（ユーザー辞書は明示登録なので下げない。相手表記に
+ * 一致するものは罰を緩める）。包含関係の重複（「後続語と」/「後続語と予測も」/…）は
+ * 最良の1件に絞る。頻度・文脈後続の証拠が強い断片は加点で戻れる。
  */
 object PredictionRanker {
     /** 候補の出典。加点の大きさは [sourceBonus]。 */
@@ -48,6 +54,9 @@ object PredictionRanker {
 
     /** 読みが入力ちょうどの候補への罰（予測では打鍵が減らない）。 */
     const val EXACT_READING_PENALTY = 0.2
+
+    /** 相手表記に一致する候補の断片罰を緩める割合（相手の書き方に寄せるのを邪魔しない）。 */
+    const val FRAGMENT_EXPRESSION_RELIEF = 0.7
 
     data class Result<T>(val candidates: List<T>, val backedBy: Map<String, NextWordEntity>)
 
@@ -84,7 +93,9 @@ object PredictionRanker {
             var score = -INDEX_WEIGHT * ln(1.0 + withinSource)
             score += sourceBonus(source) * exp(withinSource * ln(SOURCE_DECAY))
             nextByText[text]?.let { score += nextWordBonus(it, now) }
-            expressionBank?.let { score += EXPRESSION_WEIGHT * it.feature(text, now) }
+            val expr = expressionBank?.feature(text, now) ?: 0.0
+            score += EXPRESSION_WEIGHT * expr
+            if (source != Source.USER_DICTIONARY) score -= fragmentPenalty(text, expr)
             score += completionBonus(input.length, readingLengthOf(candidate))
             offer(candidate, score, index)
         }
@@ -92,14 +103,18 @@ object PredictionRanker {
         nextByText.values.forEachIndexed { i, entry ->
             if (entry.output in best) return@forEachIndexed
             var score = NEXT_WORD_BASE + NEXT_WORD_WEIGHT * NextWordPolicy.rankScore(entry, now)
-            expressionBank?.let { score += EXPRESSION_WEIGHT * it.feature(entry.output, now) }
+            val expr = expressionBank?.feature(entry.output, now) ?: 0.0
+            score += EXPRESSION_WEIGHT * expr
+            score -= fragmentPenalty(entry.output, expr)
             score += completionBonus(input.length, entry.reading.length)
             offer(toCandidate(entry), score, predictions.size + i)
         }
 
-        val candidates = best.values
+        val ranked = best.values
             .sortedWith(compareByDescending<Triple<T, Double, Int>> { it.second }.thenBy { it.third })
             .map { it.first }
+        // 包含重複は最良の1件だけ（断片の連なりで予測行を埋めない）。
+        val candidates = PredictionQuality.collapseContained(ranked, textOf)
         return Result(candidates, nextByText)
     }
 
@@ -109,6 +124,11 @@ object PredictionRanker {
         Source.ENGINE -> 0.0
         Source.OTHER -> -0.3
     }
+
+    /** 断片罰。相手表記の一致（feature 0..1）が強いほど緩める。 */
+    private fun fragmentPenalty(text: String, expressionFeature: Double): Double =
+        PredictionQuality.fragmentPenalty(text) *
+            (1.0 - FRAGMENT_EXPRESSION_RELIEF * expressionFeature.coerceIn(0.0, 1.0))
 
     private fun nextWordBonus(entry: NextWordEntity, now: Long): Double =
         NEXT_WORD_BASE + NEXT_WORD_WEIGHT * NextWordPolicy.rankScore(entry, now)

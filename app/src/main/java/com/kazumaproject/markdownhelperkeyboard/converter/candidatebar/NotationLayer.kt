@@ -1,5 +1,7 @@
 package com.kazumaproject.markdownhelperkeyboard.converter.candidatebar
 
+import com.kazumaproject.markdownhelperkeyboard.converter.graph.ContextLexicon
+
 /**
  * 表記レイヤーの骨格（最終案 §3.4・段階3、2026-12-27）。
  *
@@ -175,8 +177,9 @@ object NotationLayer {
     /**
      * 古典の区間列 [words] に対し、相手表現 [partnerTexts]（表現バンクの相手側テキスト）
      * にある表記ゆれへ区間単位で同調した表記を返す。変更が無ければ古典表記のまま。
-     * かな表記は区間記録に無いことがあるため読み区間から合成し（3字以上、
-     * 2字かなは あめ=雨/飴 のような別語に当たりやすいため除く）、
+     * かな表記は区間記録に無いことがあるため読み区間から合成する。3字以上は相手文での
+     * 語としての出現、2字と活用違い（相手 つく → 自分 ついた）は相手かな表記の抽出
+     * （[ContextLexicon.partnerKanaFormsOf]、本番のラティス加点と同じ材料）で判定する。
      * 漢字表記は区間記録 [records] にあるものだけ使う。古典がかなの区間では、
      * その読みの漢字表記が実質1系統だけのとき限る（とる→撮る/取る は意味側）。
      */
@@ -200,10 +203,19 @@ object NotationLayer {
         }
         data class Cand(val start: Int, val end: Int, val surface: String, val tiling: Boolean = false)
         val cands = ArrayList<Cand>()
+        // 相手かな表記（2字・活用違い含む）。本番経路のラティス加点と同じ抽出・同じ一致条件。
+        val partnerKanaForms = ContextLexicon.partnerKanaFormsOf(partnerTexts)
+        fun partnerKanaHit(kana: String): Boolean =
+            kana.length >= 2 && kana.all { isKana(it) } &&
+                (kana in partnerKanaForms ||
+                    ContextLexicon.inflectionBases(kana).any { it in partnerKanaForms })
         for (s in reading.indices) {
-            for (e in s + 3..reading.length) {
+            for (e in s + 2..reading.length) {
                 val kana = reading.substring(s, e)
-                if (partnerTexts.any { kanaOccurrence(it, kana) }) cands += Cand(s, e, kana)
+                if (!kana.all { isKana(it) }) continue
+                if (partnerKanaHit(kana) ||
+                    (e - s >= 3 && partnerTexts.any { kanaOccurrence(it, kana) })
+                ) cands += Cand(s, e, kana)
             }
         }
         for (r in records) {
@@ -219,7 +231,8 @@ object NotationLayer {
         for (r in records) recBySpan.getOrPut(r.inputStart to r.inputEnd) { HashSet() } += r.surface
         fun pieceHit(surface: String, readingLen: Int): Boolean =
             if (surface.all { isKana(it) }) {
-                readingLen >= 3 && partnerTexts.any { kanaOccurrence(it, surface) }
+                partnerKanaHit(surface) ||
+                    (readingLen >= 3 && partnerTexts.any { kanaOccurrence(it, surface) })
             } else {
                 readingLen >= 2 && partnerTexts.any { kanjiOccurrence(it, surface) }
             }

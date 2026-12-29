@@ -98,7 +98,7 @@ class FlickGridEditorView @JvmOverloads constructor(
     private val cellSizePx = (56f * density).toInt()
     private val gapPx = (18f * density).toInt()
     private val arrowSizePx = 10f * density
-    private val cornerRadiusPx = 8f * density
+    private val cornerRadiusPx = com.kazumaproject.core.ui.KeyboardCornerRadius.KEY_DP * density
     private val borderWidthPx = 2f * density
     private val extraPaddingPx = (4f * density).toInt()  // border見切れ防止の余白
 

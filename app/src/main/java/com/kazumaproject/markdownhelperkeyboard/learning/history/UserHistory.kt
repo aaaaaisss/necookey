@@ -14,7 +14,9 @@ import kotlin.math.pow
  *   区間ごとに 左右の文脈（直前・直後 [CONTEXT_CHARS] 字の表記、文頭 ^ / 文末 $）・左だけ・右だけ・文脈なし の 4 項目。
  * - 全文: 直して確定した読み全体 → 表記。
  * - 既定のまま確定した区間（覚えている読みが別の表記で確定された）: 「その文脈ではそれ」を同じ形で書く（競合の証拠）。
- * - 予測用: 確定した全文と、先頭から各区切りまでの部分。
+ * - 予測用: 確定した全文と、先頭から各区切りまでの部分（助詞終わりの途中形は助詞を落とした
+ *   完結した語に直して覚え、断片のままの途中形は覚えない。[PredictionQuality]）。
+ *   直された形を覚えた予測は確定のたびに落とし、長押し削除（[forget]）は包含する予測までまとめて落とす。
  *
  * 効かせ方（[rewrite]）: 全文一致ならその表記。ほかは「先頭との違いがすべて覚えた区間で説明できる候補」だけを比べ、違う区間ごとに
  * 学習の重みが先頭の同じ区間の重みより大きいものを 1 つ先頭へ（左右一致 3 > 片側 2 > 文脈なし 1）。片側だけの文脈は、その側に
@@ -209,6 +211,13 @@ class UserHistory(
         journal = j
         try {
             learnInternal(reading, shown, committed, now)
+            // 直された形（変換ミス）を覚えた予測は、確定のたびにまとめて落とす。
+            // 一個ずつ長押しで消さなくても、直す行為そのものが掃除になる。
+            val shownSurface = shown.joinToString("") { it.surface }
+            val committedSurface = committed.joinToString("") { it.surface }
+            if (shownSurface != committedSurface) {
+                suppressWrongPredictions(reading, shownSurface, committedSurface)
+            }
             learnPrediction(reading, committed, now)
         } finally {
             journal = null
@@ -379,12 +388,24 @@ class UserHistory(
         for (undo in j.asReversed()) undo()
     }
 
-    /** 長押しの「学習を消す」: この読み・表記の項目・全文・予測をすべて消す。 */
-    fun forget(reading: String, surface: String) {
+    /**
+     * 長押しの「学習を消す」: この読み・表記の項目・全文を消し、予測は包含するものまで
+     * まとめて消す（「後続語と」を消したら「後続語と予測も」「後続語と予測も下手」も一緒に。
+     * 一個ずつ長押ししなくて済むように）。消した予測の件数を返す。
+     * 短い完結した語（「後続語」）は包含の内側なので残る。
+     */
+    fun forget(reading: String, surface: String): Int {
         for (key in byReading[reading].orEmpty().toList()) if (key.surface == surface) removeItemRaw(key)
         if (whole[reading]?.surface == surface) whole.remove(reading)
-        predRemove(reading to surface)
         accepted[reading]?.remove(surface)
+        if (reading.isEmpty() || surface.isEmpty()) {
+            return if (predictions.containsKey(reading to surface)) {
+                predRemove(reading to surface); 1
+            } else 0
+        }
+        val doomed = predictions.keys.filter { (r, s) -> r.startsWith(reading) && s.startsWith(surface) }
+        doomed.forEach { predRemove(it) }
+        return doomed.size
     }
 
     /**
@@ -417,15 +438,44 @@ class UserHistory(
 
     // ------------------------------------------------------------------ prediction
 
+    /**
+     * 直された形を覚えた予測を落とす: 読み・表記とも [shown]（直す前の変換）の接頭で、
+     * [committed] の接頭でないもの。共有する接頭（直していない部分）は残す。
+     */
+    private fun suppressWrongPredictions(reading: String, shown: String, committed: String) {
+        val doomed = predictions.keys.filter { (r, s) ->
+            reading.startsWith(r) && shown.startsWith(s) && !committed.startsWith(s)
+        }
+        for (key in doomed) {
+            val old = predictions[key] ?: continue
+            val copy = PredStat(old.time, old.count, old.unused)
+            journal?.add { predSet(key, copy) }
+            predRemove(key)
+        }
+    }
+
     private fun learnPrediction(reading: String, committed: List<Seg>, now: Long) {
         val g = committed.joinToString("") { it.surface }
         if (g.isEmpty() || g.any { it.isDigit() } && g.length <= 4) return
         if (g.all { it.code < 128 } && g.any { it.isDigit() }) return  // パスワード・番号らしいもの
+        // 全文はそのまま覚える（繰り返し使う文・定型は予測に出てよい。表示側で断片は下げる）。
         predPut(reading to g, now)
         val cb = boundsMap(committed) ?: return
         for (b in cb.keys.sorted()) {
             if (b < PREDICTION_MIN_CHUNK || b >= reading.length) continue
-            predPut(reading.substring(0, b) to g.substring(0, cb[b]!!), now)
+            val r = reading.substring(0, b)
+            val s = g.substring(0, cb[b]!!)
+            // 文節境界の途中形（「後続語と」）はそのまま覚えず、助詞を落とした
+            // 完結した語（「後続語」）を覚える。落としても断片のままなら覚えない。
+            val trimmed = PredictionQuality.trimTrailingParticle(r, s)
+            when {
+                trimmed != null ->
+                    if (PredictionQuality.fragmentPenalty(trimmed.second) <= PredictionQuality.PARTIAL_MAX_PENALTY) {
+                        predPut(trimmed, now)
+                    }
+                PredictionQuality.fragmentPenalty(s) <= PredictionQuality.PARTIAL_MAX_PENALTY ->
+                    predPut(r to s, now)
+            }
         }
     }
 
@@ -455,6 +505,7 @@ class UserHistory(
             val r = key.first
             if (!r.startsWith(prefix) || r.length - prefix.length < PREDICTION_MIN_REST) continue
             if (st.unused > PREDICTION_MAX_UNUSED) continue
+            if (st.count < 2 && PredictionQuality.isFragment(key.second)) continue
             continuations += r.substring(0, minOf(r.length, prefix.length + 2))
             if (continuations.size > 1) return null
             val k = Triple(st.count >= 2, st.time, -r.length)
@@ -479,6 +530,7 @@ class UserHistory(
                 val key = r to surface
                 val st = predictions[key] ?: continue
                 if (st.unused > PREDICTION_MAX_UNUSED) continue
+                if (st.count < 2 && PredictionQuality.isFragment(surface)) continue
                 continuations += r.substring(0, minOf(r.length, prefix.length + 2))
                 if (continuations.size > 1) return null
                 val k = Triple(st.count >= 2, st.time, -r.length)
@@ -496,7 +548,11 @@ class UserHistory(
     /**
      * 履歴予測の複数件（読み to 表記、使いたい順）。[predict] と違い続きが複数あっても出し、
      * 2字の前方一致から効く。並びは減衰つき頻度（半減期 [PREDICTION_HALF_LIFE_DAYS] 日）＋
-     * 直近使用の加点−出して使われなかった回数の罰で、同じ表記は最上位の1件だけ。
+     * 直近使用の加点−出して使われなかった回数の罰−断片らしさ（[PredictionQuality]）で、
+     * 同じ表記は最上位の1件だけ、包含重複（「後続語と」/「後続語と予測も」/…）は
+     * 最良の1件に絞る。一度きりの断片と、古い一度きりは出さない
+     * （繰り返し使った文・直近の語は残る）。絞り込みは上限を取る前に行うので、
+     * 断片の連なりが枠を食って本当に使いたい語を押し出さない。
      * 予測行の並べ替え（PredictionRanker）で後続語・相手表記と競わせるための供給側。
      */
     fun predictList(prefix: String, limit: Int = 6, now: Long): List<Pair<String, String>> {
@@ -508,18 +564,26 @@ class UserHistory(
             for (surface in surfaces.keys) {
                 val st = predictions[r to surface] ?: continue
                 if (st.unused >= PREDICTION_LIST_MAX_UNUSED && st.count < 3) continue
-                scored += Triple(r to surface, predictionScore(st, now), st.time)
+                val penalty = PredictionQuality.fragmentPenalty(surface)
+                if (st.count < 2) {
+                    // 一度きりの文の断片は予測を汚すだけ。古い一度きりの語も出さない
+                    // （変換の後段・全文一致の学習は別に残る）。
+                    if (penalty >= PredictionQuality.FRAGMENT_THRESHOLD) continue
+                    if (now - st.time > PREDICTION_ONE_OFF_MAX_AGE_MS) continue
+                }
+                val score = predictionScore(st, now) - PREDICTION_FRAGMENT_WEIGHT * penalty
+                scored += Triple(r to surface, score, st.time)
             }
         }
-        return scored
+        val ranked = scored
             .sortedWith(
                 compareByDescending<Triple<Pair<String, String>, Double, Long>> { it.second }
                     .thenByDescending { it.third }
                     .thenBy { it.first.first.length },
             )
             .distinctBy { it.first.second }
-            .take(limit)
             .map { it.first }
+        return PredictionQuality.collapseContained(ranked) { it.second }.take(limit)
     }
 
     /** 履歴予測の点数（大きいほど上）: ln(1+減衰後の回数)＋直近加点−未使用の罰。 */
@@ -618,6 +682,10 @@ class UserHistory(
         const val PREDICTION_LIST_MIN_REST = 1
         const val PREDICTION_LIST_MAX_UNUSED = 3
         const val PREDICTION_HALF_LIFE_DAYS = 21.0
+        /** [predictList] の並びで断片らしさ（[PredictionQuality.fragmentPenalty]）にかける重み。 */
+        const val PREDICTION_FRAGMENT_WEIGHT = 0.8
+        /** 一度きりの履歴予測を出す期限。これより古い一度きりは出さない。 */
+        const val PREDICTION_ONE_OFF_MAX_AGE_MS = 45L * 24 * 60 * 60 * 1000
         const val BOS = "^"
         const val EOS = "$"
 
