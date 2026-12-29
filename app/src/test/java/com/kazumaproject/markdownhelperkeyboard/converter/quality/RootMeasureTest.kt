@@ -61,6 +61,10 @@ class RootMeasureTest {
         val reranker = System.getenv("NK_RERANK_DIR")?.takeIf { it.isNotBlank() }?.let { CandidateRerankers.load(File(it)) }
         println("reranker: ${if (reranker != null) "loaded" else "none"}")
         val screenOn = System.getenv("NK_SCREEN") == "1"
+        // NK_ROOT_FAST=1: ラティスダンプ専用の高速経路（影評価用・既定挙動不変）。
+        // 深掘り（beam100/n200）・正解経路probe・リランカー段を省く。pool.tsvの
+        // category/deepRank/goldCost列は意味を持たない（category="fast"）。
+        val fast = System.getenv("NK_ROOT_FAST") == "1"
         ScreenNames.enabled = System.getenv("NK_NAMES") == "1"
         ScreenNames.clearRecent()
         val engine = dc.newEngine()
@@ -146,7 +150,11 @@ class RootMeasureTest {
                 // 実際の変換は同じグラフを使うため、前回の捕捉をそのまま使う（段階4影評価）。
                 if (cap == null) cap = latticeByReading[reading]
                 val capNow = cap
-                if (capNow != null) latticeByReading[reading] = capNow
+                if (capNow != null) {
+                    // fast（大量ダンプ）ではグラフ保持がOOMになるため上限で捨てる
+                    if (fast && latticeByReading.size > 50) latticeByReading.clear()
+                    latticeByReading[reading] = capNow
+                }
                 val seen = HashSet<String>()
                 val full = poolRes?.candidates?.filter { it.length.toInt() == reading.length && seen.add(it.string) }.orEmpty()
                 val pool = SumireLmGate.selectPool(reading, poolRes?.candidates.orEmpty(), { cand -> segPool[cand.string].orEmpty() }).map { it.first }
@@ -157,7 +165,7 @@ class RootMeasureTest {
                 var deepRank = -1
                 var deepWorstCost: Int? = null
                 var deepCount = 0
-                if (poolRank < 0) {
+                if (poolRank < 0 && !fast) {
                     val deep = try {
                         runBlocking {
                             engine.getCandidatesWithoutPredictionWithBunsetsu(
@@ -183,7 +191,7 @@ class RootMeasureTest {
                 var goldSegs = -1
                 var diffSpans = -1
                 val cp = cap
-                if (cp != null && poolRank < 0) {
+                if (cp != null && poolRank < 0 && !fast) {
                     val L = cp.length
                     val byEnd = cp.graph
                     val bos = FindPath.probeBos()
@@ -266,6 +274,7 @@ class RootMeasureTest {
                     }
                 }
                 val category = when {
+                    fast -> "fast"
                     poolRank >= 0 -> "pool"
                     fullRank >= 0 -> "type_excluded"
                     cp == null -> "nograph"
@@ -281,7 +290,7 @@ class RootMeasureTest {
                 featCap = null
                 segmentCap = null
                 var finalTop = pool.firstOrNull()?.string ?: full.firstOrNull()?.string ?: ""
-                if (reranker != null && poolRes != null && reading.length in 2..NecookeyCandidateBarConfig.DEFAULT.maxRerankInputLength) {
+                if (!fast && reranker != null && poolRes != null && reading.length in 2..NecookeyCandidateBarConfig.DEFAULT.maxRerankInputLength) {
                     val d = SumireLmGate.rerank(reranker, reading, leftContext, poolRes.candidates, { cand -> segPool[cand.string].orEmpty() }, isContextWord = ctxWord)
                     if (d != null) finalTop = d.top.string
                     if (screenOn && d != null) {

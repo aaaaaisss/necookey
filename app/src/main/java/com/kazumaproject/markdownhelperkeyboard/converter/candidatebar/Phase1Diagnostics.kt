@@ -19,7 +19,15 @@ object Phase1Diagnostics {
      */
     const val FILE_NAME = "phase1_diagnostics.txt"
 
+    // Hark案B（打鍵ポーズ×区切り境界）の影集計。既定オフの間は記録しない。
+    private val pauseBoundary = PauseBoundaryShadow()
+
     @Volatile var enabled: Boolean = false
+        set(value) {
+            field = value
+            // オフにしたら進行中の文（照合用の一時文字列含む）を即捨てる。
+            if (!value) pauseBoundary.clearRun()
+        }
 
     /** 受け入れ記録の由来（provenance）。長期学習への投入可否は由来で分ける。 */
     enum class Provenance { USER, S9_AUTO, S9_MARK, S9_REJECT, PARTNER, NOTATION }
@@ -146,6 +154,45 @@ object Phase1Diagnostics {
         correctionTaps.clear(); correctionMs.clear(); correctionActiveMs.clear()
         correctionActionCounts.fill(0); correctionRouteCounts.clear()
         lowerVisibleSamples.clear(); lowerTotalSamples.clear()
+        pauseBoundary.reset()
+    }
+
+    // ---- Hark案B: 打鍵ポーズ×区切り境界（影、既定オフ） ----
+    // 詳細と限界は PauseBoundaryShadow のコメント参照。罰・表示・確定には使わない。
+
+    /** 読みが変わるたびに呼ぶ。オフの間は何も保持しない。 */
+    fun noteReadingForPauseBoundary(reading: String, nowMs: Long) {
+        if (!enabled) {
+            pauseBoundary.clearRun()
+            return
+        }
+        pauseBoundary.noteReading(reading, nowMs)
+    }
+
+    /**
+     * 文の確定時に、確定境界（読み位置の内側境界）と照合する。
+     * 境界が特定できない経路は [boundaries] = null（境界なしとは区別する）。
+     */
+    fun finishPauseBoundary(readingLength: Int, boundaries: Set<Int>?, route: String) {
+        if (!enabled) {
+            pauseBoundary.clearRun()
+            return
+        }
+        pauseBoundary.finish(readingLength, boundaries, route)
+    }
+
+    /** かな確定・部分確定など、照合せず文を閉じる経路。 */
+    fun discardPauseBoundary(reason: String, seedBaseline: Boolean) {
+        if (!enabled) {
+            pauseBoundary.clearRun()
+            return
+        }
+        pauseBoundary.discard(reason, seedBaseline)
+    }
+
+    /** パスワード欄・非日本語入力など、記録自体を止める場面で進行中の文を捨てる。 */
+    fun clearPauseBoundaryRun() {
+        pauseBoundary.clearRun()
     }
 
     fun recordScreen(q: StructuredScreenContext.ScreenQuality) {
@@ -593,6 +640,10 @@ object Phase1Diagnostics {
             if (teacherByMargin[i].sum() == 0) continue
             val hi = if (b.second == Double.MAX_VALUE) "inf" else b.second.toInt().toString()
             sb.appendLine(teacherLine("teacher_margin[${b.first.toInt()}-$hi)", teacherByMargin[i]))
+        }
+        // Hark案B: 長い間（個人p75超）が確定境界に一致する率 vs 偶然（境界密度）。
+        for (line in pauseBoundary.summaryLines()) {
+            sb.appendLine(line)
         }
         sb.toString().trimEnd()
     }
