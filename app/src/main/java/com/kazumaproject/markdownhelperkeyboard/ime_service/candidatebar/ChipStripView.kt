@@ -117,6 +117,8 @@ class ChipStripView @JvmOverloads constructor(
     private var backgroundFill = Color.TRANSPARENT
     private var chipFill = Color.LTGRAY
     private var chipText = Color.BLACK
+    /** S9 が直したチップの塗り（白文字が読める明るさの水色）。 */
+    private val AI_FIXED_FILL = Color.rgb(0x3A, 0x9F, 0xDB)
     private var selectedFill = Color.BLUE
     private var selectedText = Color.WHITE
 
@@ -433,10 +435,18 @@ class ChipStripView @JvmOverloads constructor(
         data.items.forEachIndexed { i, item ->
             val box = laid.chips.getOrNull(i) ?: return@forEachIndexed
             if (box.right <= viewLeft || box.left >= viewRight) return@forEachIndexed
-            fillPaint.color = if (item.selected) selectedFill else chipFill
+            fillPaint.color = when {
+                item.selected -> selectedFill
+                item.aiFixed -> AI_FIXED_FILL
+                else -> chipFill
+            }
             rect.set(box.left, vPad, box.right, h - vPad)
             canvas.drawRoundRect(rect, radius, radius, fillPaint)
-            textPaint.color = if (item.selected) selectedText else chipText
+            textPaint.color = when {
+                item.selected -> selectedText
+                item.aiFixed -> Color.WHITE
+                else -> chipText
+            }
             readingPaint.color = ColorUtils.setAlphaComponent(textPaint.color, 0xB3)
             val segs = laid.segments.getOrNull(i)
             if (segs.isNullOrEmpty()) {

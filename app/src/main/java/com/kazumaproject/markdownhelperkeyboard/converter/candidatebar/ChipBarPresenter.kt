@@ -42,6 +42,8 @@ data class ChipStripItem(
     val reading: String = "",
     /** AI（S9）の印（小さな点）。タップで S9 の表記を受け入れる（[ChipBarModel.aiAccept]）。 */
     val marked: Boolean = false,
+    /** S9 が直したチップ（[Chip.before] あり）。水色で塗る（2026-12-29）。 */
+    val aiFixed: Boolean = false,
 ) {
     val expanded: Boolean get() = letters.isNotEmpty()
 }
@@ -105,6 +107,7 @@ object ChipBarPresenter {
                     letters = if (i == state.expanded) letters(state.reading, chip) else emptyList(),
                     reading = state.reading.substring(chip.start, chip.end),
                     marked = AiMarks.chipSurface(state, chip) != null,
+                    aiFixed = chip.before != null,
                 )
             },
         )

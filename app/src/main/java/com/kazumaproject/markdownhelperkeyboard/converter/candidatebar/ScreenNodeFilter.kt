@@ -67,13 +67,14 @@ object ScreenNodeFilter {
         "サインイン", "サインアウト", "ヘルプ", "フィードバック", "OK", "はい", "いいえ", "許可", "拒否", "同意", "スキップ",
         "戻す", "元に戻す", "やり直す", "全て選択", "すべて選択", "貼り付け", "切り取り", "選択", "共有する", "送る", "追加",
         "新規作成", "作成", "投稿", "投稿する", "ポスト", "再生", "一時停止", "停止", "音量", "全画面", "字幕", "保存済み",
+        "バッジ", "たった今", "今", "昨日", "プロジェクト", "絵文字キーボードを切り替える",
         "フィード", "アイデア", "目標", "ネットワーク", "オプション", "その他のオプション", "音声通話を開始", "ビデオ通話を開始",
     )
 
     /** UI の文に多い終わり方（「ファイルを添付」「サイドバーを開く」「プロジェクト一覧を開く」）。 */
     private val UI_SUFFIXES = listOf(
         "を開く", "を閉じる", "を追加", "を送信", "を添付", "を表示", "を非表示", "を検索", "を編集", "を削除", "を共有",
-        "をコピー", "を保存", "を選択", "を再生", "を停止", "に移動", "へ移動", "ボタン", "メニュー", "タブ", "を切り替え", "を開始",
+        "をコピー", "を保存", "を選択", "を再生", "を停止", "に移動", "へ移動", "ボタン", "メニュー", "タブ", "を切り替え", "を切り替える", "を開始",
         "ファイルを添付", "添付ファイルを追加",
     )
 
@@ -82,9 +83,15 @@ object ScreenNodeFilter {
 
     private val BUTTON_CLASSES = listOf("Button", "CheckBox", "Switch", "RadioButton", "Chip", "Tab", "SeekBar", "ProgressBar")
 
+    /** 時刻・経過の表示（「49分」「3時間前」「22:15」）。 */
+    private val TIME_LABEL = Regex("^(\\d{1,2}:\\d{2}|\\d+\\s*(秒|分|時間|日|週間|か月|ヶ月|年)(前)?)$")
+
     fun isUiWord(t: String): Boolean {
-        val s = t.trim()
+        // 方向の分離記号（U+2066〜2069。通知バッジの「⁨」など）は取り除いて見る。中身が無ければ UI。
+        val s = t.filterNot { it in '\u2066'..'\u2069' || it == '\u200E' || it == '\u200F' }.trim()
+        if (s.isEmpty()) return true
         if (s in UI_WORDS) return true
+        if (TIME_LABEL.matches(s)) return true
         // 「送信する」「コピーしました」などの UI 語 + 短い送り
         if (s.length <= 8 && UI_WORDS.any { s.length > it.length && s.startsWith(it) && s.substring(it.length) in UI_TAILS }) return true
         return s.length <= 16 && UI_SUFFIXES.any { s.endsWith(it) }

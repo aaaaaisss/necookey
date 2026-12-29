@@ -15831,7 +15831,14 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             val top = S9Engine.mark(applicationContext, feeding.leftContext, input) ?: return@launch
             Phase1Diagnostics.recordS9Ms((System.nanoTime() - s9T0) / 1_000_000)
             val protection = s9ProtectedSpans(input, path.words, primary)
-            val protectedSpans = protection.spans.keys
+            // 画面の語を優先（2026-12-29 ユーザー）: 古典の語が画面文脈の語（漢字を含む）そのものなら、S9 の判定では変えない。
+            val screenLex = runCatching { screenContextLexicon() }.getOrNull()
+            val protectedSpans: Set<Pair<Int, Int>> = if (screenLex == null) protection.spans.keys else {
+                protection.spans.keys + path.words.filter { w ->
+                    w.output.any { Character.UnicodeScript.of(it.code) == Character.UnicodeScript.HAN } &&
+                        screenLex.wordBonus(w.output, includePartnerKana = false) > 0
+                }.map { it.start to it.end }
+            }
             if (Phase1Diagnostics.enabled) {
                 val sourceCounts = HashMap<String, Int>()
                 for (srcs in protection.spans.values) {
@@ -15930,15 +15937,16 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 // 印タップと同じ形（aiAccept）で S9 の表記にする。選択はしない。
                 val model0 = chipBarModel
                 var adopted = 0
-                if ((autoAdoptOn || judgeAutoSpans.isNotEmpty()) && model0 != null && marks.isNotEmpty()) {
+                // 判定の自動置き換えは下の aiReplaceSpan だけで行う（aiAccept はチップ内の印を全部受け入れるため、
+                // 弱い印まで巻き込む）。ここは旧「文脈があるときはAIの変換を使う」だけ。
+                if (autoAdoptOn && model0 != null && marks.isNotEmpty()) {
                     for (index in next.chips.indices) {
                         val chip = next.chips[index]
                         // 利用者が選んだ・区切りを変えたチップは自動では変えない
                         if (chip.origin == Chip.Origin.PICKED || chip.origin == Chip.Origin.RESIZED) continue
                         val mark = marks.firstOrNull { it.start >= chip.start && it.end <= chip.end } ?: continue
                         val prob = decisions.firstOrNull { it.start == mark.start && it.end == mark.end }?.prob
-                        val byJudge = (mark.start to mark.end) in judgeAutoSpans
-                        if (!byJudge && !(autoAdoptOn && S9ContextFeeding.shouldAutoAdopt(feeding.strength, top.margin, prob))) continue
+                        if (!S9ContextFeeding.shouldAutoAdopt(feeding.strength, top.margin, prob)) continue
                         val accepted = runCatching { model0.aiAccept(next, index) }.getOrNull() ?: continue
                         // 自動採用は機械の選択なので「ユーザーが直したチップ」（PICKED）にしない。
                         // PICKED のままだと打ち足しで引き継がれ、途中の読みの表記が残り続ける（2026-12-29 実機）。
