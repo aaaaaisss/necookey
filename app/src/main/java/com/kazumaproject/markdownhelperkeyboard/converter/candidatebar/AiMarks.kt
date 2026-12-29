@@ -45,6 +45,19 @@ object AiMarks {
             d to m
         }
 
+    /**
+     * 判定で直さない食い違い（2026-12-29 実機「笑笑」がチャットで 3 回「わらわら」にされた）: 表記の揺れ、
+     * または S9 の表記がかなだけ（漢字をかなに開くのは誤りの直しでなく表記の好み＝学習の仕事）。
+     */
+    fun isStyleOnly(ours: String, ai: String, context: String = ""): Boolean {
+        if (ai.isEmpty() || ours.isEmpty()) return true
+        if (isVariant(ai, ours)) return true
+        val kanaOnly = ai.all { it in '\u3041'..'\u309F' || it in '\u30A0'..'\u30FF' || !Character.isLetter(it) }
+        // 文脈（相手の文・入力欄）にそのかなの表記があれば直す（「まおが吐いた」の まお など）
+        return kanaOnly && ours.any { Character.UnicodeScript.of(it.code) == Character.UnicodeScript.HAN } &&
+            !context.contains(ai)
+    }
+
     /** これより短い読み（かなの字数）では S9 を走らせない。 */
     const val MIN_READING_KANA = 4
 

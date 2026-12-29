@@ -140,12 +140,15 @@ object S9ContextFeeding {
         val seen = HashSet<String>()
         val picked = ArrayList<String>()
         // 新しいものから拾い、最後に時系列へ戻す。order は画面の並び（下が新しい想定）。
-        val candidates = snapshots
-            .filter {
-                it.role == ScreenRole.MESSAGE &&
-                    it.side == ScreenSide.PARTNER &&
-                    it.sideConfidence >= MIN_PARTNER_CONFIDENCE
-            }
+        val strict = snapshots.filter {
+            it.role == ScreenRole.MESSAGE &&
+                it.side == ScreenSide.PARTNER &&
+                it.sideConfidence >= MIN_PARTNER_CONFIDENCE
+        }
+        // 2026-12-29 実機「まおが吐いたっていうて」が画面にあるのに渡っていなかった: 話者分離が確信を持てないと
+        // 相手本文が 0 件になり、S9 は入力欄だけで判定していた。0 件のときは本文（MESSAGE）を話者を問わず渡す
+        // （UI・ラベル・見出しは引き続き入れない）。
+        val candidates = (strict.ifEmpty { snapshots.filter { it.role == ScreenRole.MESSAGE } })
             .sortedByDescending { it.order }
         for (snap in candidates) {
             if (picked.size >= MAX_PARTNER_MESSAGES) break

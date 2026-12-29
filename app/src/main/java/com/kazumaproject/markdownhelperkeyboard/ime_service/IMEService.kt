@@ -15886,7 +15886,12 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 emptyList()
             } else {
                 AiMarks.judgedSpans(AiMarks.allDifferingSpans(input, path.words, top), judged).filter { (d, _) ->
-                    path.words.none { w -> w.start < d.end && w.end > d.start && (w.start to w.end) in protectedSpans }
+                    path.words.none { w -> w.start < d.end && w.end > d.start && (w.start to w.end) in protectedSpans } &&
+                        !AiMarks.isStyleOnly(
+                            path.words.filter { w -> w.start < d.end && w.end > d.start }.joinToString("") { it.output },
+                            d.surface,
+                            feeding.leftContext,
+                        )
                 }
             }
             val judgeAutoSpans = judgedSpans.filter { it.second >= AiMarks.JUDGE_AUTO_MARGIN }
@@ -16531,6 +16536,16 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                     segments = bunsetsu.segments,
                     complete = tail.isEmpty() && bunsetsu.tailText.isEmpty(),
                 )
+                // 2026-12-29 実機「学習には入るのに変換ミスの記録に残らない」: 文節の区切り直し・選び直しで送ったときは
+                // この枝を通り、記録を書いていなかった。チップの状態（最初に出した表記）があればそれと比べて残す。
+                if (tail.isEmpty() && bunsetsu.tailText.isEmpty()) {
+                    val shownState = chipBarState?.takeIf { it.reading == input }
+                    val sent = bunsetsu.segments.joinToString("") { it.displayText }
+                    if (shownState != null && sent.isNotEmpty()) recordCorrection(shownState, sent, bunsetsu.segments.let { segs ->
+                        var e = 0
+                        segs.map { e += it.reading.length; e }
+                    })
+                }
                 learned = true
             }
             chipState != null -> {
@@ -16701,10 +16716,11 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
      * 変換ミスの記録（[CorrectionLog]、端末だけ）: 確定する表記が最初に出したチップ（1 位経路）と違えば 1 行残す。
      * 設定でオフ・パスワード欄・学習しない欄・シークレットでは残さない。アプリ名は残さない。
      */
-    private fun recordCorrection(state: ChipBarState, text: String) {
+    private fun recordCorrection(state: ChipBarState, text: String, bounds: List<Int>? = null) {
         val model = chipBarModel ?: return
-        if (!screenContextAllowed()) return
         if (!PreferenceManager.getDefaultSharedPreferences(this).getBoolean(CorrectionLog.PREF_KEY, true)) return
+        // 記録は端末だけに残すので、学習しない欄（IME_FLAG_NO_PERSONALIZED_LEARNING）でも残す。パスワード欄・シークレットは残さない。
+        if (currentInputType in passwordTypes || isPrivateMode) return
         val initial = try {
             model.chipsOf(state.whole, state.whole.primary)
         } catch (e: Exception) {
@@ -16713,7 +16729,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         val kind = CorrectionLog.kindOf(
             initialBounds = initial.map { it.end },
             initialText = initial.joinToString("") { it.output },
-            bounds = state.chips.map { it.end },
+            bounds = bounds ?: state.chips.map { it.end },
             text = text,
         ) ?: return
         val entry = CorrectionLog.Entry(
