@@ -68,7 +68,7 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
-          cache-read-only: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/sumire-fork' }}
+          cache-read-only: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/sumire-fork' && github.ref != 'refs/heads/muse/root-measure' }}
 
       # The runner image already ships the SDK, platform 36 and NDK 29. Only CMake 3.22.1 is
       # missing; cache just that directory (~50 MB) instead of the whole SDK.
