@@ -229,6 +229,7 @@ import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.ChipWord
 import com.kazumaproject.markdownhelperkeyboard.s9.S9Engine
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.ChipSegmentation
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.LearnedChipSplit
+import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.S9MarkController
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.ChipContext
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.ChipConverter
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.ChipConversion
@@ -15143,9 +15144,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
      * [prefix] = 直したときの読みの先頭から範囲の終わりまで。今の読みがこれで始まる間は、打鍵ごとの新しい古典の
      * チップ列にも同じ直しを当てる（[applyS9Pins]）。S9 がはっきり古典の表記に戻したら外す（[scheduleS9Marks]）。
      */
-    private data class S9Pin(val start: Int, val end: Int, val prefix: String, val surface: String)
 
-    private var s9Pins: List<S9Pin> = emptyList()
+    private var s9Pins: List<S9MarkController.Pin> = emptyList()
 
     /** 利用者が戻した S9 の直し（読み to 表記）。このセッションの間は自動で直さない（印も付けない）。 */
     private val s9Rejected = LinkedHashSet<Pair<String, String>>()
@@ -15175,17 +15175,12 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
     private fun applyS9Pins(input: String, state: ChipBarState, model: ChipBarModel): ChipBarState {
         // 利用者が選び直した・区切りを変えたチップに掛かる直しは外す（戻した直しを当て直さない）
         val userChips = state.chips.filter { it.origin == Chip.Origin.PICKED || it.origin == Chip.Origin.RESIZED }
-        val live = s9Pins.filter { pin ->
-            pin.prefix.length == pin.end && input.length >= pin.end && input.startsWith(pin.prefix) &&
-                userChips.none { it.start < pin.end && it.end > pin.start }
-        }
+            .map { it.start to it.end }
+        val part = S9MarkController.partitionPins(s9Pins, input, userChips)
+        val live = part.live
         if (live.size != s9Pins.size) {
             // 利用者が戻した（選び直した）直しは覚えて、同じ読み・表記では二度と自動で直さない
-            for (pin in s9Pins - live.toSet()) {
-                if (userChips.any { it.start < pin.end && it.end > pin.start } && input.startsWith(pin.prefix)) {
-                    s9Rejected += pin.prefix.substring(pin.start) to pin.surface
-                }
-            }
+            s9Rejected += part.newlyRejected
             s9Pins = live
         }
         if (live.isEmpty()) return state
@@ -16109,55 +16104,22 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             } else {
                 null
             }
-            val judgedSpans = if (judged == null) {
-                emptyList()
-            } else {
-                AiMarks.judgedSpans(differingSpans, judged).filter { (d, _) ->
-                    path.words.none { w -> w.start < d.end && w.end > d.start && (w.start to w.end) in protectedSpans } &&
-                        !AiMarks.isStyleOnly(
-                            path.words.filter { w -> w.start < d.end && w.end > d.start }.joinToString("") { it.output },
-                            d.surface,
-                            feeding.leftContext,
-                        )
-                }
-            }
-            // 直し先の一択判定（2026-12-30）: S9 自身がその範囲の表記を他の候補より十分に推している（S9 の語の差が
-            // [AiMarks.JUDGE_TARGET_MARGIN] 以上）ときだけ自動で置き換える。差が無いときは印だけ。
-            val perSpan = top.spanMargins?.takeIf { it.size == top.words.size }
-            fun targetSure(d: AiMark): Boolean {
-                if (perSpan == null) return true
-                val idx = top.words.indices.filter { top.words[it].start >= d.start && top.words[it].end <= d.end }
-                return idx.isNotEmpty() && idx.minOf { perSpan[it] } >= AiMarks.JUDGE_TARGET_MARGIN
-            }
-            fun rejected(d: AiMark): Boolean = (input.substring(d.start, d.end) to d.surface) in s9Rejected
-            val judgeAutoSpans = judgedSpans.filter { it.second >= AiMarks.JUDGE_AUTO_MARGIN && targetSure(it.first) && !rejected(it.first) }
-                .mapTo(HashSet()) { it.first.start to it.first.end }
+            // 判定・印・自動直し・取り下げの決め方は [S9MarkController]（純粋関数、モデル差し替えの境界）。
+            val judgedSpans = S9MarkController.judgedSpans(differingSpans, judged, path.words, protectedSpans, feeding.leftContext)
+            fun rejected(d: AiMark): Boolean = S9MarkController.isRejected(input, d, s9Rejected)
+            // 直し先の一択判定（2026-12-30）は [S9MarkController.targetSure]。
+            val judgeAutoSpans = S9MarkController.judgeAutoSpans(judgedSpans, top, ::rejected)
             // 既に直して引き継いでいる範囲（[s9Pins]）には印を重ねない
-            val livePins = s9Pins.filter { input.startsWith(it.prefix) }
-            val marks = (gateMarks + judgedSpans
-                .filter { (d, m) -> m >= AiMarks.JUDGE_MARK_MARGIN && gateMarks.none { it.start == d.start && it.end == d.end } }
-                .map { it.first })
-                .filter { d -> livePins.none { it.start < d.end && it.end > d.start } && !rejected(d) }
+            val livePins = S9MarkController.livePins(s9Pins, input)
+            val marks = S9MarkController.marks(gateMarks, judgedSpans, livePins, ::rejected)
             // S9 がはっきり古典の表記に戻した直し（範囲の S9 の表記 = 古典の表記）は外す
-            val negatedPins = livePins.filter { pin ->
-                val ours = path.words.takeIf { ws -> ws.any { it.start == pin.start } && ws.any { it.end == pin.end } }
-                    ?.filter { it.start >= pin.start && it.end <= pin.end }?.joinToString("") { it.output }
-                val theirs = top.words.takeIf { ws -> ws.any { it.start == pin.start } && ws.any { it.end == pin.end } }
-                    ?.filter { it.start >= pin.start && it.end <= pin.end }?.joinToString("") { it.output }
-                ours != null && theirs != null && ours == theirs && ours != pin.surface
-            }
+            val negatedPins = S9MarkController.negatedPins(livePins, path.words, top)
             if (judgedSpans.isNotEmpty()) {
                 Timber.d("s9 judge: spans=%d marks=%d auto=%d", judgedSpans.size, marks.size, judgeAutoSpans.size)
             }
             // 2026-12-30: 判別器の確率が低くても、S9 の 1 位の表記はチップ候補の 2 番目へ（同音の正解はたいてい S9 の上位）。
             // 保護区間・印・既に引き継いでいる直しの範囲は除く。1 位・確定は変えない。
-            val suggestions = (AiMarks.suggestionsFrom(decisions, marks) +
-                AiMarks.allDifferingSpans(input, path.words, top).filter { d ->
-                    marks.none { it.start < d.end && it.end > d.start } &&
-                        livePins.none { it.start < d.end && it.end > d.start } &&
-                        path.words.none { w -> w.start < d.end && w.end > d.start && (w.start to w.end) in protectedSpans }
-                })
-                .distinctBy { it.start to it.end }
+            val suggestions = S9MarkController.suggestions(decisions, marks, input, path.words, top, livePins, protectedSpans)
             // S9判別器の影統合（2026-12-27、既定オフ）: 記録の母集団は従来どおり
             // 印ゲートを通った食い違い（保護除外前）だけに絞る（診断の分母を変えない）。
             if (S9Discriminator.shadowEnabled) {
@@ -16185,8 +16147,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                             if ((d.start to d.end) !in judgeAutoSpans) continue
                             // 古い読みの末尾に触れる範囲は、伸びた読みで語そのものが変わりうるので引き継がない。
                             if (d.end >= input.length) continue
-                            s9Pins = s9Pins.filter { it.start != d.start || it.end != d.end } +
-                                S9Pin(d.start, d.end, input.substring(0, d.end), d.surface)
+                            s9Pins = S9MarkController.withPin(s9Pins, d, input)
                             if (Phase1Diagnostics.enabled) {
                                 Phase1Diagnostics.noteTeacherAutoApplied(
                                     input, d.start, d.end, "pin", jm,
@@ -16259,8 +16220,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                             )
                         }
                         // 打鍵が進んでも同じ直しを引き継ぐ
-                        s9Pins = s9Pins.filter { it.start != d.start || it.end != d.end } +
-                            S9Pin(d.start, d.end, input.substring(0, d.end), d.surface)
+                        s9Pins = S9MarkController.withPin(s9Pins, d, input)
                     }
                 }
                 chipBarState = next
