@@ -215,6 +215,35 @@ object FreezeWatchdog {
         }
     }
 
+    @Volatile private var lastStallAt = -ALL_STACKS_MIN_INTERVAL_MS
+
+    /**
+     * メインスレッドは動いているのに入力が止まった（変換の結果が届かない）ときの記録（2026-12-30 実機「英字・数字の後に
+     * 必ず固まるのにフリーズ記録に残らない」）。全スレッドのスタックを書き込み用スレッドで取って追記する。
+     */
+    fun recordStall(reason: String) {
+        val now = SystemClock.uptimeMillis()
+        if (now - lastStallAt < ALL_STACKS_MIN_INTERVAL_MS) return
+        lastStallAt = now
+        writer.execute {
+            val file = logFile ?: return@execute
+            val text = runCatching {
+                buildString {
+                    append(ENTRY_MARKER).append(timestamp()).append(" 入力の停止（").append(reason).append("）\n")
+                    append("アプリ: ").append(BuildConfig.VERSION_NAME).append(" (").append(BuildConfig.VERSION_CODE).append(")\n")
+                    val all = Thread.getAllStackTraces()
+                    all.entries.sortedWith(compareBy({ stateOrder(it.key.state) }, { it.key.name })).take(OTHER_THREAD_MAX)
+                        .forEach { (thread, stack) ->
+                            if (stack.isEmpty()) return@forEach
+                            append("  [").append(thread.state).append("] ").append(thread.name).append('\n')
+                            stack.take(16).forEach { append("      at ").append(it).append('\n') }
+                        }
+                }
+            }.getOrNull() ?: return@execute
+            runCatching { FreezeLogFile.append(file, text) }
+        }
+    }
+
     private fun stateOrder(state: Thread.State): Int = when (state) {
         Thread.State.BLOCKED -> 0
         Thread.State.RUNNABLE -> 1

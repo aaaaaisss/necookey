@@ -211,6 +211,7 @@ import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.ChipBarMo
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.ChipBarPresenter
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.ChipBarState
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.AiMarks
+import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.AiMark
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.S9ContextFeeding
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.S9Discriminator
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.NotationLayer
@@ -1520,7 +1521,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         private const val CHIP_SPACE_WAIT_MS = 600L
         private const val CHIP_STATE_POLL_MS = 16L
         /** AI の印: 打つ手がこれだけ止まったら S9 を走らせる（2026-12-15）。 */
-        private const val S9_MARK_PAUSE_MS = 150L
+        private const val S9_MARK_PAUSE_MS = 0L
         /** チップ確定の学習で使う候補スコア（文節セッションの既定と同じ）。 */
         private const val CHIP_LEARNING_CANDIDATE_SCORE = 3000
         /** 打ち直しで書く新しい表記の候補スコア（候補順 1 扱い）。 */
@@ -9945,6 +9946,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             if (inputString.value != string || lastComposingWriteUptime >= startedAt) return@launch
             liveComposingStallCount++
             Timber.w("live composing stalled (%d): len=%d", liveComposingStallCount, string.length)
+            com.kazumaproject.markdownhelperkeyboard.diagnostics.FreezeWatchdog.recordStall("打鍵から ${LIVE_COMPOSING_WATCHDOG_MS}ms 入力欄に何も書かれず、読み ${string.length} 字")
             applyRawComposingFallback(string)
         }
     }
@@ -15016,6 +15018,36 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         chipBarCarryFrom = null
         chipBarLowerRow = null
         chipBarPredictions = emptyList()
+        s9Pins = emptyList()
+    }
+
+    /**
+     * S9 の判定で自動で直した範囲（2026-12-30 ユーザー「直しても古典が引き継がず、打鍵ごとに直し直している」）。
+     * [prefix] = 直したときの読みの先頭から範囲の終わりまで。今の読みがこれで始まる間は、打鍵ごとの新しい古典の
+     * チップ列にも同じ直しを当てる（[applyS9Pins]）。S9 がはっきり古典の表記に戻したら外す（[scheduleS9Marks]）。
+     */
+    private data class S9Pin(val start: Int, val end: Int, val prefix: String, val surface: String)
+
+    private var s9Pins: List<S9Pin> = emptyList()
+
+    /** 今の読み [input] で生きている直しを [state] に当てる（当たらない直しは残すだけ）。 */
+    private fun applyS9Pins(input: String, state: ChipBarState, model: ChipBarModel): ChipBarState {
+        // 利用者が選び直した・区切りを変えたチップに掛かる直しは外す（戻した直しを当て直さない）
+        val userChips = state.chips.filter { it.origin == Chip.Origin.PICKED || it.origin == Chip.Origin.RESIZED }
+        val live = s9Pins.filter { pin ->
+            pin.prefix.length == pin.end && input.length >= pin.end && input.startsWith(pin.prefix) &&
+                userChips.none { it.start < pin.end && it.end > pin.start }
+        }
+        if (live.size != s9Pins.size) s9Pins = live
+        if (live.isEmpty()) return state
+        var next = state
+        for (pin in live) {
+            val replaced = runCatching {
+                model.aiReplaceSpan(next, AiMark(pin.start, pin.end, pin.surface))
+            }.getOrNull() ?: continue
+            next = replaced.copy(selected = state.selected.takeIf { it < replaced.chips.size } ?: -1, expanded = state.expanded)
+        }
+        return next
     }
 
     /**
@@ -15048,14 +15080,17 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             )
             val fresh = model.initial(insertString)
             val carried = previous?.let { model.carryOver(it, fresh, reconvert = false) }
-            val state = carried ?: fresh
+            val unpinned = carried ?: fresh
+            // S9 の直しを打鍵ごとに引き継ぐ（新しい古典のチップ列に同じ直しを当てる）
+            val state = applyS9Pins(insertString, unpinned, model)
             chipBarModel = model
             chipBarState = state
             chipBarLowerRow = model.lowerRow(state)
             chipBarCarryFrom = if (carried == null) previous else null
-            if (carried != null) {
-                applyChipComposingText(carried)
-            } else if (previous != null) {
+            if (carried != null || state !== unpinned) {
+                applyChipComposingText(state)
+            }
+            if (carried == null && previous != null) {
                 carryChipEditsInBackground(insertString, previous, fresh, model)
             }
         }
@@ -15910,9 +15945,20 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             }
             val judgeAutoSpans = judgedSpans.filter { it.second >= AiMarks.JUDGE_AUTO_MARGIN }
                 .mapTo(HashSet()) { it.first.start to it.first.end }
-            val marks = gateMarks + judgedSpans
+            // 既に直して引き継いでいる範囲（[s9Pins]）には印を重ねない
+            val livePins = s9Pins.filter { input.startsWith(it.prefix) }
+            val marks = (gateMarks + judgedSpans
                 .filter { (d, m) -> m >= AiMarks.JUDGE_MARK_MARGIN && gateMarks.none { it.start == d.start && it.end == d.end } }
-                .map { it.first }
+                .map { it.first })
+                .filter { d -> livePins.none { it.start < d.end && it.end > d.start } }
+            // S9 がはっきり古典の表記に戻した直し（範囲の S9 の表記 = 古典の表記）は外す
+            val negatedPins = livePins.filter { pin ->
+                val ours = path.words.takeIf { ws -> ws.any { it.start == pin.start } && ws.any { it.end == pin.end } }
+                    ?.filter { it.start >= pin.start && it.end <= pin.end }?.joinToString("") { it.output }
+                val theirs = top.words.takeIf { ws -> ws.any { it.start == pin.start } && ws.any { it.end == pin.end } }
+                    ?.filter { it.start >= pin.start && it.end <= pin.end }?.joinToString("") { it.output }
+                ours != null && theirs != null && ours == theirs && ours != pin.surface
+            }
             if (judgedSpans.isNotEmpty()) {
                 Timber.d("s9 judge: spans=%d marks=%d auto=%d", judgedSpans.size, marks.size, judgeAutoSpans.size)
             }
@@ -15932,15 +15978,23 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 )
                 if (Phase1Diagnostics.enabled) ioScope.launch { writePhase1DiagnosticsFile() }
             }
-            if (marks.isEmpty() && suggestions.isEmpty()) return@launch
+            if (marks.isEmpty() && suggestions.isEmpty() && judgeAutoSpans.isEmpty() && negatedPins.isEmpty()) return@launch
             chipBarOpMutex.withLock {
                 val cur = chipBarState ?: return@withLock
                 if (cur.reading != input || inputString.value != input || cur.whole.primary?.output != path.output) return@withLock
                 var next = cur.copy(aiMarks = marks, aiSuggestions = suggestions)
+                var adopted = 0
+                if (negatedPins.isNotEmpty()) {
+                    s9Pins = s9Pins - negatedPins.toSet()
+                    next = next.copy(chips = next.chips.map { c ->
+                        val hit = negatedPins.any { it.start >= c.start && it.end <= c.end }
+                        if (hit && c.origin == Chip.Origin.BUNSETSU && c.before != null) c.copy(output = c.before, before = null) else c
+                    })
+                    adopted++
+                }
                 // 文脈ありの自動採用（既定オフ）: 印のチップのうち条件を満たすものを
                 // 印タップと同じ形（aiAccept）で S9 の表記にする。選択はしない。
                 val model0 = chipBarModel
-                var adopted = 0
                 // 判定の自動置き換えは下の aiReplaceSpan だけで行う（aiAccept はチップ内の印を全部受け入れるため、
                 // 弱い印まで巻き込む）。ここは旧「文脈があるときはAIの変換を使う」だけ。
                 if (autoAdoptOn && model0 != null && marks.isNotEmpty()) {
@@ -15968,6 +16022,9 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                         val replaced = runCatching { model0.aiReplaceSpan(next, d) }.getOrNull() ?: continue
                         next = replaced.copy(selected = cur.selected.takeIf { it < replaced.chips.size } ?: -1, expanded = cur.expanded)
                         adopted++
+                        // 打鍵が進んでも同じ直しを引き継ぐ
+                        s9Pins = s9Pins.filter { it.start != d.start || it.end != d.end } +
+                            S9Pin(d.start, d.end, input.substring(0, d.end), d.surface)
                     }
                 }
                 chipBarState = next
@@ -15976,14 +16033,14 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 }
                 if (adopted > 0 && model0 != null) {
                     Timber.d("s9 auto adopt: chips=%d", adopted)
-                    val row = withContext(Dispatchers.Default) { runCatching { model0.lowerRow(next) }.getOrNull() }
+                    val row = withContext(Dispatchers.IO) { runCatching { model0.lowerRow(next) }.getOrNull() }
                     if (row != null && chipBarState === next) applyChipBarState(input, next, row)
                     return@withLock
                 }
                 // 選択中のチップがあれば下段（印は候補の1番目、繰り上げは2番目が S9 の表記）も更新
                 val model = chipBarModel
                 if (model != null && next.selected >= 0) {
-                    val row = withContext(Dispatchers.Default) { runCatching { model.lowerRow(next) }.getOrNull() }
+                    val row = withContext(Dispatchers.IO) { runCatching { model.lowerRow(next) }.getOrNull() }
                     if (row != null && chipBarState === next) applyChipBarState(input, next, row)
                 }
             }

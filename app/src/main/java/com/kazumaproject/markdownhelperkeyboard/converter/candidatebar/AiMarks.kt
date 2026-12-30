@@ -35,8 +35,10 @@ object AiMarks {
      * これ以上なら印を付ける／自動で S9 の表記に置き換える。オフライン 651 文（work/judge_compare、2026-12-29）:
      * 4,700 以上の自動置き換えで壊し 0・直し 48。印は 1,000 から（14軒 1,886 など）。
      */
-    const val JUDGE_MARK_MARGIN = 1000.0
-    const val JUDGE_AUTO_MARGIN = 4700.0
+    // 2026-12-30 実機ログ 37 件: 4,000〜4,700 に壊しなしの直し（リソース 4,049・月 4,211）、600〜1,000 に まじか 643。
+    // 打鍵ごとに判定して直しを引き継ぐ形にしたので、一度線を越えた直しが残る。
+    const val JUDGE_MARK_MARGIN = 600.0
+    const val JUDGE_AUTO_MARGIN = 4000.0
 
     /** 食い違う範囲 [spans] のうち、古典の語の判定 margin（範囲に重なる語の最大）を付けて返す。判定が無い範囲は除く。 */
     fun judgedSpans(spans: List<AiMark>, judged: List<com.kazumaproject.markdownhelperkeyboard.s9.JudgeWord>): List<Pair<AiMark, Double>> =
