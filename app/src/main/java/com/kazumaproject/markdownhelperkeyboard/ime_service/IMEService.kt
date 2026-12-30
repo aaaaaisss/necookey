@@ -14512,7 +14512,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         }
         necookeyLeftContext = leftContext
         necookeyLeftContextInput = insertString
-        val chipSegmentation = chipSegmentationWithLearning(
+        var chipSegmentation = chipSegmentationWithLearning(
             reading = insertString,
             conversion = conversion,
             base = ChipSegmentation(
@@ -14520,6 +14520,10 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 splitPatternByCandidateString = core?.bunsetsuResult?.splitPatternByCandidateString.orEmpty(),
             ),
         )
+        // 覚えたチップの区切り（結合・分割、2026-12-31）を語分割と文節区切りに当てる（表記は変えない）。
+        if (isLearnDictionaryMode == true) {
+            chipSegmentation = LearnedChipSplit.applyBoundaries(insertString, conversion, chipSegmentation, UserHistoryStage::refineBoundaries)
+        }
         if (!shouldApplyCandidateResult(insertString, token)) return
         // 確定履歴の後段（learning/history、つなぎ目 1）: 学習が先頭を決めたら、それを出して並べ替えは回さない。
         refreshNotationPreference()

@@ -257,4 +257,29 @@ class UserHistoryTest {
         h4.revertLast()
         assertTrue(h4.predictList("いつもお", limit = 6, now = t0 + 20).none { it.second == "いつもお世話になっております" })
     }
+
+    @Test
+    fun boundaryOnlyMergeIsLearnedWithDigitsAndSurvivesSaveRevertForget() {
+        // 区切りの学習（2026-12-31）: 表記を変えずに結合した「s9」は、数字入りでも区切りとして覚える。
+        val h = UserHistory()
+        val shown = listOf(Seg(0, 1, "s"), Seg(1, 2, "9"))
+        h.learn("s9", shown, listOf(Seg(0, 2, "s9")), t0)
+        assertEquals(listOf(Seg(0, 2, "s9")), h.refineBoundaries("s9", shown)?.segs)
+        val h2 = UserHistory()
+        h2.loadFrom(h.serialize())
+        assertEquals(setOf(1), h2.refineBoundaries("s9", shown)?.removeCuts)
+        h2.forget("s9", "s9")
+        assertNull(h2.refineBoundaries("s9", shown))
+        val h3 = UserHistory()
+        h3.learn("s9", shown, listOf(Seg(0, 2, "s9")), t0)
+        h3.revertLast()
+        assertNull(h3.refineBoundaries("s9", shown))
+        // 後から分割し直せば、新しい方（分割）を当てる。
+        h.learn("s9", listOf(Seg(0, 2, "s9")), shown, t0 + 1000)
+        assertEquals(shown, h.refineBoundaries("s9", listOf(Seg(0, 2, "s9")))?.segs)
+        // 表記も変えた確定は区切りの好みにしない。
+        val h4 = UserHistory()
+        h4.learn("s9", shown, listOf(Seg(0, 2, "S9")), t0)
+        assertNull(h4.refineBoundaries("s9", shown))
+    }
 }

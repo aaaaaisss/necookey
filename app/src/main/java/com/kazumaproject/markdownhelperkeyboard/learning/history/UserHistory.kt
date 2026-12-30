@@ -68,6 +68,12 @@ class UserHistory(
      * 入れず、[PREDICTION_FIXED_PHRASE_MIN_REPEATS] 回繰り返した決まり文句だけを予測に入れる。保存は "L" 行。
      */
     private val longPhraseRepeats = LinkedHashMap<Pair<String, String>, Int>()
+    /**
+     * チップの区切りの好み（2026-12-31）: （読み, 表記）→ その範囲の区切り（範囲内の相対位置の区間）と時刻。表記は変えずに
+     * 区切りだけ直した確定（チップの結合「s|9」→「s9」・分割）から覚え、次回同じ読み・表記の並びに同じ区切りを当てる。
+     * 項目（[items]）は数字を含む表記を覚えないが、区切りは表記を変えないので英字・数字混じりも覚える。保存は "B" 行。
+     */
+    private val boundaryPrefs = LinkedHashMap<Pair<String, String>, Pair<List<Seg>, Long>>()
     private var predSeq = 0L
 
     private fun predSet(key: Pair<String, String>, st: PredStat) {
@@ -222,6 +228,7 @@ class UserHistory(
         journal = j
         try {
             learnInternal(reading, shown, committed, now)
+            learnBoundaries(reading, shown, committed, now)
             for (seg in explicit) {
                 if (seg.start < 0 || seg.end > reading.length || seg.start >= seg.end) continue
                 noteExplicitPick(reading.substring(seg.start, seg.end), seg.surface, now)
@@ -415,6 +422,7 @@ class UserHistory(
         if (whole[reading]?.surface == surface) whole.remove(reading)
         accepted[reading]?.remove(surface)
         explicitPicks.remove(reading to surface)
+        boundaryPrefs.remove(reading to surface)
         longPhraseRepeats.keys.removeAll { (r, s) -> r.startsWith(reading) && s.startsWith(surface) }
         if (reading.isEmpty() || surface.isEmpty()) {
             return if (predictions.containsKey(reading to surface)) {
@@ -448,6 +456,79 @@ class UserHistory(
         return free.count.toDouble() / (free.count + conflictCount)
     }
 
+    /**
+     * 表記を変えずに区切りだけ直した範囲を覚える: 確定の 1 区間が最初の区間の並びをちょうど覆い表記が同じ（結合）、
+     * または最初の 1 区間を確定の区間の並びが覆い表記が同じ（分割）。
+     */
+    private fun learnBoundaries(reading: String, shown: List<Seg>, committed: List<Seg>, now: Long) {
+        fun inner(segs: List<Seg>, a: Int, b: Int) = segs.filter { it.start > a && it.start < b }
+        fun tiles(segs: List<Seg>, a: Int, b: Int): List<Seg>? {
+            val inside = segs.filter { it.start >= a && it.end <= b }
+            return inside.takeIf { it.isNotEmpty() && it.first().start == a && it.last().end == b && it.zipWithNext().all { (x, y) -> x.end == y.start } }
+        }
+        fun put(a: Int, b: Int, surface: String, segs: List<Seg>) {
+            if (b - a < MIN_ITEM_READING || b - a > MAX_ITEM_READING) return
+            val key = reading.substring(a, b) to surface
+            val rel = segs.map { Seg(it.start - a, it.end - a, it.surface) }
+            val old = boundaryPrefs[key]
+            journal?.add { if (old == null) boundaryPrefs.remove(key) else boundaryPrefs[key] = old }
+            boundaryPrefs.remove(key)
+            boundaryPrefs[key] = rel to now
+            while (boundaryPrefs.size > itemCapacity) boundaryPrefs.remove(boundaryPrefs.keys.first())
+        }
+        for (c in committed) {
+            if (inner(shown, c.start, c.end).isEmpty()) continue
+            val parts = tiles(shown, c.start, c.end) ?: continue
+            if (parts.joinToString("") { it.surface } == c.surface) put(c.start, c.end, c.surface, listOf(c))
+        }
+        for (s in shown) {
+            if (inner(committed, s.start, s.end).isEmpty()) continue
+            val parts = tiles(committed, s.start, s.end) ?: continue
+            if (parts.joinToString("") { it.surface } == s.surface) put(s.start, s.end, s.surface, parts)
+        }
+    }
+
+    /** [refineBoundaries] の結果: 新しい区間と、チップの区切りに足す・外す位置（読みの絶対位置）。 */
+    data class BoundaryRefinement(val segs: List<Seg>, val addCuts: Set<Int>, val removeCuts: Set<Int>)
+
+    /**
+     * 覚えた区切りの好みを区間の並び [segs] に当てる。連続する区間（最大 [BOUNDARY_MAX_WINDOW] 個）の読み・表記が
+     * 覚えた範囲と一致すれば、その範囲の区切りを覚えた形にする（長い範囲を優先）。一致が無ければ null。
+     */
+    fun refineBoundaries(reading: String, segs: List<Seg>): BoundaryRefinement? {
+        if (boundaryPrefs.isEmpty() || segs.isEmpty() || !covers(reading, segs)) return null
+        val out = ArrayList<Seg>(segs.size)
+        val add = HashSet<Int>()
+        val remove = HashSet<Int>()
+        var matched = false
+        var i = 0
+        while (i < segs.size) {
+            var hit = false
+            for (j in minOf(segs.size, i + BOUNDARY_MAX_WINDOW) - 1 downTo i) {
+                val a = segs[i].start
+                val b = segs[j].end
+                if (b - a > MAX_ITEM_READING) continue
+                val surface = buildString { for (k in i..j) append(segs[k].surface) }
+                val pref = boundaryPrefs[reading.substring(a, b) to surface]?.first ?: continue
+                val learned = pref.map { Seg(it.start + a, it.end + a, it.surface) }
+                val cur = (i + 1..j).mapTo(HashSet()) { segs[it].start }
+                val want = learned.drop(1).mapTo(HashSet()) { it.start }
+                out += learned
+                remove += cur - want
+                add += want
+                matched = true
+                hit = true
+                i = j + 1
+                break
+            }
+            if (!hit) {
+                out += segs[i]
+                i++
+            }
+        }
+        return if (matched) BoundaryRefinement(out, add, remove) else null
+    }
+
     /** 明示選択の印を付ける（[explicitPicks]）。取り消し（[revertLast]）できるよう journal に積む。 */
     fun noteExplicitPick(reading: String, surface: String, now: Long) {
         if (reading.isEmpty() || surface.isEmpty()) return
@@ -476,7 +557,7 @@ class UserHistory(
 
     fun clear() {
         items.clear(); byReading.clear(); accepted.clear(); whole.clear(); symbolPicks.clear(); predictions.clear(); predIndex.clear()
-        explicitPicks.clear(); longPhraseRepeats.clear()
+        explicitPicks.clear(); longPhraseRepeats.clear(); boundaryPrefs.clear()
         lastJournal = emptyList()
     }
 
@@ -706,6 +787,9 @@ class UserHistory(
         for ((k, v) in predictions) appendLine(listOf("P", k.first, k.second, v.time, v.count, v.unused).joinToString("\t"))
         for ((k, t) in explicitPicks) appendLine(listOf("E", k.first, k.second, t).joinToString("\t"))
         for ((k, n) in longPhraseRepeats) appendLine(listOf("L", k.first, k.second, n).joinToString("\t"))
+        for ((k, v) in boundaryPrefs) appendLine(
+            listOf("B", k.first, k.second, v.second, v.first.joinToString("\u001F") { "${it.start}:${it.end}:${it.surface}" }).joinToString("\t")
+        )
     }
 
     fun loadFrom(text: String) {
@@ -729,6 +813,13 @@ class UserHistory(
                         whole[c[1]] = Whole(c[2], c[3].toLong(), segs)
                     }
                     "S" -> if (c.size >= 4) symbolPicks[c[1] to c[2]] = c[3].toInt()
+                    "B" -> if (c.size >= 5 && c[4].isNotEmpty()) {
+                        val segs = c[4].split('\u001F').map { p ->
+                            val q = p.split(':', limit = 3)
+                            Seg(q[0].toInt(), q[1].toInt(), q[2])
+                        }
+                        if (covers(c[1], segs)) boundaryPrefs[c[1] to c[2]] = segs to c[3].toLong()
+                    }
                     "L" -> if (c.size >= 4) longPhraseRepeats[c[1] to c[2]] = c[3].toInt()
                     "E" -> if (c.size >= 4) explicitPicks[c[1] to c[2]] = c[3].toLong()
                     "P" -> if (c.size >= 6) predSet(c[1] to c[2], PredStat(c[3].toLong(), c[4].toInt(), c[5].toInt()))
@@ -787,6 +878,8 @@ class UserHistory(
         const val PREDICTION_MAX_BUNSETSU = 2
         /** 長い全文（3 文節以上）を自分の決まり文句として予測に入れる確定回数（[PREDICTION_LIST_MAX_READING] 超でも出る回数）。 */
         const val PREDICTION_FIXED_PHRASE_MIN_REPEATS = 3
+        /** [refineBoundaries] で一度に見る連続区間の数の上限。 */
+        const val BOUNDARY_MAX_WINDOW = 6
         /** 決まり文句として数える全文の読みの上限（それより長い文は数えない）。 */
         const val PREDICTION_FIXED_PHRASE_MAX_READING = 40
         /** 繰り返していない予測で出す読みの長さの上限。 */

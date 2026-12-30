@@ -112,6 +112,12 @@ object UserHistoryStage {
     /** その読み・表記を確定で使った回数（文脈つき項目・確定表記・全文・予測の最大）。 */
     fun timesUsed(reading: String, surface: String): Int = synchronized(shared) { shared.timesUsed(reading, surface) }
 
+    /** 覚えたチップの区切り（結合・分割）を区間の並びに当てる（[UserHistory.refineBoundaries]）。オフ・一致なしは null。 */
+    fun refineBoundaries(reading: String, segs: List<UserHistory.Seg>): UserHistory.BoundaryRefinement? {
+        if (!enabled) return null
+        return synchronized(shared) { shared.refineBoundaries(reading, segs) }
+    }
+
     /** 候補タップなどで明示的に選んだことがあるか（素通りの確定・自動直しは含まない）。 */
     fun explicitlyChosen(reading: String, surface: String): Boolean =
         synchronized(shared) { shared.explicitlyChosen(reading, surface) }

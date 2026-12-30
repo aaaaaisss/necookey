@@ -4,6 +4,7 @@ import com.kazumaproject.markdownhelperkeyboard.converter.candidate.Candidate
 import com.kazumaproject.markdownhelperkeyboard.converter.candidate.CandidateConversionSegment
 import com.kazumaproject.markdownhelperkeyboard.learning.database.LearnEntity
 import com.kazumaproject.markdownhelperkeyboard.learning.database.LearningScorePolicy
+import com.kazumaproject.markdownhelperkeyboard.learning.history.UserHistory
 
 /** 学習辞書の 1 行（読み・表記・文節をまとめた句か）。 */
 data class LearnedPiece(val reading: String, val output: String, val isPhrase: Boolean)
@@ -62,6 +63,43 @@ object LearnedChipSplit {
             }
             segs[c.string] = refined
             splits!![c.string] = (base + added).filter { it in 1 until reading.length }.distinct().sorted()
+        }
+        return if (segs == null) segmentation else ChipSegmentation(segs, splits!!)
+    }
+
+    /**
+     * 確定履歴が覚えたチップの区切り（2026-12-31「s9」をチップ結合で 1 つにして確定しても次回また s|9 に割れた）を、
+     * 読み全体を覆う候補ごとに語分割と文節区切りへ当てる（[refine] = UserHistoryStage.refineBoundaries）。表記・順位は
+     * 変えない。チップは文節区切りのうち語の頭の位置で切れるので、結合した範囲は内側の区切りを外し、分割した範囲は足す。
+     */
+    fun applyBoundaries(
+        reading: String,
+        candidates: List<Candidate>,
+        segmentation: ChipSegmentation,
+        refine: (String, List<UserHistory.Seg>) -> UserHistory.BoundaryRefinement?,
+    ): ChipSegmentation {
+        var segs: MutableMap<String, List<CandidateConversionSegment>>? = null
+        var splits: MutableMap<String, List<Int>>? = null
+        val seen = HashSet<String>()
+        for (c in candidates) {
+            if (c.length.toInt() != reading.length || c.string.isEmpty() || !seen.add(c.string)) continue
+            val original = segmentation.segmentsByString[c.string].orEmpty().ifEmpty { c.conversionSegments }
+            if (original.isEmpty() || original.joinToString("") { it.output } != c.string) continue
+            val hs = original.map { UserHistory.Seg(it.inputStart, it.inputEnd, it.output) }
+            if (!UserHistory.covers(reading, hs)) continue
+            val refined = refine(reading, hs) ?: continue
+            val newSegs = refined.segs.map { CandidateConversionSegment(it.start, it.end, it.surface) }
+            val baseSplits = segmentation.splitPatternByCandidateString[c.string] ?: ChipBarPresenter.contentSplits(original)
+            val starts = newSegs.mapTo(HashSet()) { it.inputStart }
+            val newSplits = ((baseSplits.toSet() - refined.removeCuts) + refined.addCuts)
+                .filter { it in 1 until reading.length && it in starts }.sorted()
+            if (newSegs == original && newSplits == baseSplits) continue
+            if (segs == null) {
+                segs = LinkedHashMap(segmentation.segmentsByString)
+                splits = LinkedHashMap(segmentation.splitPatternByCandidateString)
+            }
+            segs[c.string] = newSegs
+            splits!![c.string] = newSplits
         }
         return if (segs == null) segmentation else ChipSegmentation(segs, splits!!)
     }
