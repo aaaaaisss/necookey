@@ -2410,6 +2410,9 @@ class FindPath(
                 )
 
                 for (prevNode in prevNodes) {
+                    // 桁あふれ監査（2026-12-30）: 到達不能ノード（f=Int.MAX_VALUE）を
+                    // g+f に入れると負にあふれて最優先になる。本経路と同じく使わない。
+                    if (prevNode.f == Int.MAX_VALUE) continue
                     val edgeScore = getEdgeCost(
                         prev = prevNode,
                         node = node.first,

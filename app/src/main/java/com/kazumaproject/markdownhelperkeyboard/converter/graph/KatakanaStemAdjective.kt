@@ -63,8 +63,9 @@ internal object KatakanaStemAdjective {
                 if (n.score >= target) continue
                 val d = target - n.score
                 n.score += d
-                n.f += d
-                n.g += d
+                // f/g が未確定（Int.MAX_VALUE 等）のときに足すと桁あふれするので飽和させる。
+                if (n.f != Int.MAX_VALUE) n.f += d
+                if (n.g != Int.MAX_VALUE) n.g += d
                 n.adjustedScore = n.score
                 n.provenance = n.provenance or NodeProvenance.KATAKANA_STEM_ADJ
             }
