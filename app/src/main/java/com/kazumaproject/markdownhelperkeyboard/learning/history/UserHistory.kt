@@ -63,6 +63,11 @@ class UserHistory(
      * （素通り）ものや自動直しは入れない。S9 の保護で「1 回でも守る」根拠に使う。保存は "E" 行（古い版は読み飛ばす）。
      */
     private val explicitPicks = LinkedHashMap<Pair<String, String>, Long>()
+    /**
+     * 頭 [PREDICTION_MAX_BUNSETSU] 文節を超える全文（読み, 表記）を確定した回数（2026-12-30）。長文は一度きりでは予測に
+     * 入れず、[PREDICTION_FIXED_PHRASE_MIN_REPEATS] 回繰り返した決まり文句だけを予測に入れる。保存は "L" 行。
+     */
+    private val longPhraseRepeats = LinkedHashMap<Pair<String, String>, Int>()
     private var predSeq = 0L
 
     private fun predSet(key: Pair<String, String>, st: PredStat) {
@@ -410,6 +415,7 @@ class UserHistory(
         if (whole[reading]?.surface == surface) whole.remove(reading)
         accepted[reading]?.remove(surface)
         explicitPicks.remove(reading to surface)
+        longPhraseRepeats.keys.removeAll { (r, s) -> r.startsWith(reading) && s.startsWith(surface) }
         if (reading.isEmpty() || surface.isEmpty()) {
             return if (predictions.containsKey(reading to surface)) {
                 predRemove(reading to surface); 1
@@ -470,7 +476,7 @@ class UserHistory(
 
     fun clear() {
         items.clear(); byReading.clear(); accepted.clear(); whole.clear(); symbolPicks.clear(); predictions.clear(); predIndex.clear()
-        explicitPicks.clear()
+        explicitPicks.clear(); longPhraseRepeats.clear()
         lastJournal = emptyList()
     }
 
@@ -505,6 +511,28 @@ class UserHistory(
             PredictionQuality.fragmentPenalty(g) < PredictionQuality.FRAGMENT_THRESHOLD
         ) {
             predPut(reading to g, now)
+        } else if (committed.size > PREDICTION_MAX_BUNSETSU &&
+            reading.length <= PREDICTION_FIXED_PHRASE_MAX_READING &&
+            endsLikePhrase(g)
+        ) {
+            // 自分の決まり文句（2026-12-30）: 長い全文は一度きりでは覚えず（長文の垂れ流し防止）、同じ全文を
+            // [PREDICTION_FIXED_PHRASE_MIN_REPEATS] 回確定したら予測に入れる（回数つきなので長さの上限も越えて出る）。
+            // 長い文は内部の助詞・長さで断片らしさの罰が付くので、ここでは繰り返しを証拠にし、文の途中で切れた
+            // 形（助詞・読点・て/ば終わり）だけを除く。
+            val key = reading to g
+            val old = longPhraseRepeats[key]
+            journal?.add { if (old == null) longPhraseRepeats.remove(key) else longPhraseRepeats[key] = old }
+            val n = (old ?: 0) + 1
+            longPhraseRepeats.remove(key)
+            longPhraseRepeats[key] = n
+            while (longPhraseRepeats.size > WHOLE_CAPACITY) longPhraseRepeats.remove(longPhraseRepeats.keys.first())
+            if (predictions.containsKey(key)) {
+                predPut(key, now)
+            } else if (n >= PREDICTION_FIXED_PHRASE_MIN_REPEATS) {
+                journal?.add { predRemove(key) }
+                predSet(key, PredStat(now, n, 0))
+                while (predictions.size > predictionCapacity) predRemove(predictions.keys.first())
+            }
         }
         val cb = boundsMap(committed) ?: return
         for ((index, b) in cb.keys.sorted().withIndex()) {
@@ -531,6 +559,17 @@ class UserHistory(
             }
         }
     }
+
+    /** 文として終わっている（末尾が助詞・読点・て/ば でない。文末の か/ね/よ/わ は可）。 */
+    private fun endsLikePhrase(g: String): Boolean {
+        if (g.length < 2) return false
+        val trailing = PredictionQuality.fragmentPenalty(g) - PredictionQuality.fragmentPenalty(g, forSuccessor = true)
+        return trailing < PredictionQuality.CHAIN_MIN_PENALTY || g.last() in "かねよわ"
+    }
+
+    /** 自分の決まり文句として予測に入った長い全文か（包含の絞り込みで短い連鎖員に負けさせない）。 */
+    private fun isFixedPhrase(key: Pair<String, String>, st: PredStat): Boolean =
+        st.count >= PREDICTION_FIXED_PHRASE_MIN_REPEATS && (longPhraseRepeats[key] ?: 0) >= PREDICTION_FIXED_PHRASE_MIN_REPEATS
 
     private fun predPut(key: Pair<String, String>, now: Long) {
         val old = predictions[key]
@@ -617,7 +656,7 @@ class UserHistory(
             for (surface in surfaces.keys) {
                 val st = predictions[r to surface] ?: continue
                 // 前に覚えた長い文（3 文節以上）は、繰り返し使った定型（3 回以上）でなければ出さない
-                if (r.length > PREDICTION_LIST_MAX_READING && st.count < 3) continue
+                if (r.length > PREDICTION_LIST_MAX_READING && st.count < PREDICTION_FIXED_PHRASE_MIN_REPEATS) continue
                 if (st.unused >= PREDICTION_LIST_MAX_UNUSED && st.count < 3) continue
                 val penalty = PredictionQuality.fragmentPenalty(surface)
                 if (st.count < 2) {
@@ -638,7 +677,10 @@ class UserHistory(
             )
             .distinctBy { it.first.second }
             .map { it.first }
-        return PredictionQuality.collapseContained(ranked) { it.second }.take(limit)
+        return PredictionQuality.collapseContained(
+            ranked,
+            exempt = { key -> predictions[key]?.let { isFixedPhrase(key, it) } == true },
+        ) { it.second }.take(limit)
     }
 
     /** 履歴予測の点数（大きいほど上）: ln(1+減衰後の回数)＋直近加点−未使用の罰。 */
@@ -663,6 +705,7 @@ class UserHistory(
         for ((k, n) in symbolPicks) appendLine(listOf("S", k.first, k.second, n).joinToString("\t"))
         for ((k, v) in predictions) appendLine(listOf("P", k.first, k.second, v.time, v.count, v.unused).joinToString("\t"))
         for ((k, t) in explicitPicks) appendLine(listOf("E", k.first, k.second, t).joinToString("\t"))
+        for ((k, n) in longPhraseRepeats) appendLine(listOf("L", k.first, k.second, n).joinToString("\t"))
     }
 
     fun loadFrom(text: String) {
@@ -686,6 +729,7 @@ class UserHistory(
                         whole[c[1]] = Whole(c[2], c[3].toLong(), segs)
                     }
                     "S" -> if (c.size >= 4) symbolPicks[c[1] to c[2]] = c[3].toInt()
+                    "L" -> if (c.size >= 4) longPhraseRepeats[c[1] to c[2]] = c[3].toInt()
                     "E" -> if (c.size >= 4) explicitPicks[c[1] to c[2]] = c[3].toLong()
                     "P" -> if (c.size >= 6) predSet(c[1] to c[2], PredStat(c[3].toLong(), c[4].toInt(), c[5].toInt()))
                 }
@@ -741,6 +785,10 @@ class UserHistory(
         const val PREDICTION_LIST_MIN_REST = 1
         /** 予測に覚える頭の文節数（続きは後続語）。 */
         const val PREDICTION_MAX_BUNSETSU = 2
+        /** 長い全文（3 文節以上）を自分の決まり文句として予測に入れる確定回数（[PREDICTION_LIST_MAX_READING] 超でも出る回数）。 */
+        const val PREDICTION_FIXED_PHRASE_MIN_REPEATS = 3
+        /** 決まり文句として数える全文の読みの上限（それより長い文は数えない）。 */
+        const val PREDICTION_FIXED_PHRASE_MAX_READING = 40
         /** 繰り返していない予測で出す読みの長さの上限。 */
         const val PREDICTION_LIST_MAX_READING = 10
         const val PREDICTION_LIST_MAX_UNUSED = 3

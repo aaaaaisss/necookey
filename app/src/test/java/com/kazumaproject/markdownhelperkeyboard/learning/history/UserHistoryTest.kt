@@ -226,4 +226,35 @@ class UserHistoryTest {
         h4.loadFrom(old)
         assertTrue(!h4.explicitlyChosen("きしゃが", "記者が"))
     }
+
+    @Test
+    fun repeatedLongFixedPhraseBecomesPredictionButOneOffDoesNot() {
+        // 予測の長さ制限（2026-12-30）: 3 文節以上の長い全文は一度きりでは予測に出さず（長文の垂れ流し防止）、
+        // 同じ全文を 3 回確定した自分の決まり文句は、読み 10 字超でも予測に出す。
+        val h = UserHistory()
+        val r = "いつもおせわになっております"
+        val sg = segs("いつも|おせわに|なっております", "いつも|お世話に|なっております")
+        h.learn(r, sg, sg, t0)
+        assertTrue(h.predictList("いつもお", limit = 6, now = t0 + 1000).none { it.second == "いつもお世話になっております" })
+        h.learn(r, sg, sg, t0 + 2000)
+        assertTrue(h.predictList("いつもお", limit = 6, now = t0 + 3000).none { it.second == "いつもお世話になっております" })
+        h.learn(r, sg, sg, t0 + 4000)
+        assertTrue(h.predictList("いつもお", limit = 6, now = t0 + 5000).any { it.second == "いつもお世話になっております" })
+        // 保存・復元しても数え途中が残る。
+        val h2 = UserHistory()
+        val other = "あしたのかいぎはじゅうじからです"
+        val og = segs("あしたの|かいぎは|じゅうじから|です", "明日の|会議は|十時から|です")
+        h2.learn(other, og, og, t0)
+        h2.learn(other, og, og, t0 + 1000)
+        val h3 = UserHistory()
+        h3.loadFrom(h2.serialize())
+        h3.learn(other, og, og, t0 + 2000)
+        assertTrue(h3.predictList("あしたの", limit = 6, now = t0 + 3000).any { it.second == "明日の会議は十時からです" })
+        // 取り消しで昇格も戻る。
+        val h4 = UserHistory()
+        repeat(2) { h4.learn(r, sg, sg, t0 + it) }
+        h4.learn(r, sg, sg, t0 + 10)
+        h4.revertLast()
+        assertTrue(h4.predictList("いつもお", limit = 6, now = t0 + 20).none { it.second == "いつもお世話になっております" })
+    }
 }
