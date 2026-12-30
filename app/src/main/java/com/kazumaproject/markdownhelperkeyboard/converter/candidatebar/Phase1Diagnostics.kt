@@ -168,6 +168,13 @@ object Phase1Diagnostics {
     // 提示数・受け入れ数・却下数だけ。文・読み・表記は保持しない。
     // 却下 = 提示したまま次の確定・打鍵・欄離脱で消えた件数（無視と区別できない）。
     private var fullTextRuns = 0
+    // ZQNG 後続候補（2026-12-30）: 後続候補の行を出した回数・件数と、そのうち ZQNG 由来の件数、選ばれた数（数字のみ）。
+    private var zqLists = 0
+    private var zqItems = 0
+    private var zqNgramLists = 0
+    private var zqNgramItems = 0
+    private var zqNgramPicked = 0
+    private var zqOtherPicked = 0
     private var fullTextShown = 0
     private var fullTextAccepted = 0
     private var fullTextRejected = 0
@@ -204,6 +211,7 @@ object Phase1Diagnostics {
         correctionActionCounts.fill(0); correctionRouteCounts.clear()
         lowerVisibleSamples.clear(); lowerTotalSamples.clear()
         fullTextRuns = 0; fullTextShown = 0; fullTextAccepted = 0; fullTextRejected = 0
+        zqLists = 0; zqItems = 0; zqNgramLists = 0; zqNgramItems = 0; zqNgramPicked = 0; zqOtherPicked = 0
         pauseBoundary.reset()
     }
 
@@ -712,6 +720,21 @@ object Phase1Diagnostics {
     }
 
     /** 全文チェックの提示を受け入れた（タップで置換した）。 */
+    /** 後続候補の行を出した（[total] 件、うち ZQNG 由来 [ngram] 件）。 */
+    fun recordZeroQueryShown(total: Int, ngram: Int) {
+        if (!enabled || total <= 0) return
+        synchronized(lock) {
+            zqLists++; zqItems += total
+            if (ngram > 0) { zqNgramLists++; zqNgramItems += ngram }
+        }
+    }
+
+    /** 後続候補がタップで選ばれた（[ngram] = ZQNG 由来か）。 */
+    fun recordZeroQueryPicked(ngram: Boolean) {
+        if (!enabled) return
+        synchronized(lock) { if (ngram) zqNgramPicked++ else zqOtherPicked++ }
+    }
+
     fun recordFullTextAccepted() {
         if (!enabled) return
         synchronized(lock) { fullTextAccepted++ }
@@ -964,6 +987,11 @@ object Phase1Diagnostics {
             sb.appendLine(line)
         }
         // Hark案D: 全文チェックの提示・受け入れ・却下（数字のみ）。
+        sb.appendLine(
+            "zq_successor: lists=$zqLists items=$zqItems ngram_lists=$zqNgramLists ngram_items=$zqNgramItems " +
+                "ngram_picked=$zqNgramPicked other_picked=$zqOtherPicked " +
+                "ngram_pick_rate=${ratio(zqNgramPicked, zqNgramLists)}"
+        )
         sb.appendLine(
             "full_text_check: runs=$fullTextRuns shown=$fullTextShown " +
                 "accepted=$fullTextAccepted rejected=$fullTextRejected " +

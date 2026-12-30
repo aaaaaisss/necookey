@@ -38,6 +38,8 @@ object ZeroQuerySuccessorPolicy {
         val surface: String,
         val reading: String,
         val learned: Boolean,
+        /** ZQNG 辞書（本家 #1629）由来（診断の「出した数・選ばれた数」用）。 */
+        val ngram: Boolean = false,
     )
 
     private val afterContent = listOf(
@@ -99,7 +101,7 @@ object ZeroQuerySuccessorPolicy {
             for (surface in ngramSuccessors(left, ngram)) {
                 if (surface.length >= 2 && left.endsWith(surface)) continue
                 if (!seen.add(surface)) continue
-                result += Suggestion(surface, surface, learned = false)
+                result += Suggestion(surface, surface, learned = false, ngram = true)
                 if (result.size >= limit) return result
             }
         }

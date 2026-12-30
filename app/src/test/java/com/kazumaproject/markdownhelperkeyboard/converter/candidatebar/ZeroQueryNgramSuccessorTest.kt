@@ -31,6 +31,8 @@ class ZeroQueryNgramSuccessorTest {
         assertEquals(listOf("ね", "ございます", "ござい"), plan.take(3).map { it.surface })
         assertTrue(plan[0].learned)
         assertFalse(plan[1].learned)
+        assertTrue(plan[1].ngram && plan[2].ngram && !plan[0].ngram)
+        assertTrue(plan.drop(3).none { it.ngram })
         assertTrue(plan.drop(3).any { it.surface == "は" })
         assertEquals(plan.size, plan.map { it.surface }.distinct().size)
     }

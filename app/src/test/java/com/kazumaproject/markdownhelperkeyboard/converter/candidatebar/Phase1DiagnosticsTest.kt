@@ -369,4 +369,22 @@ class Phase1DiagnosticsTest {
             Phase1Diagnostics.reset()
         }
     }
+
+    @Test
+    fun zeroQueryNgramShownAndPickedAreNumbersOnly() {
+        Phase1Diagnostics.enabled = true
+        Phase1Diagnostics.reset()
+        try {
+            Phase1Diagnostics.recordZeroQueryShown(total = 6, ngram = 3)
+            Phase1Diagnostics.recordZeroQueryShown(total = 4, ngram = 0)
+            Phase1Diagnostics.recordZeroQueryPicked(ngram = true)
+            Phase1Diagnostics.recordZeroQueryPicked(ngram = false)
+            val s = Phase1Diagnostics.summary()
+            assertTrue(s, s.contains(
+                "zq_successor: lists=2 items=10 ngram_lists=1 ngram_items=3 ngram_picked=1 other_picked=1 ngram_pick_rate=1.000"))
+        } finally {
+            Phase1Diagnostics.enabled = false
+            Phase1Diagnostics.reset()
+        }
+    }
 }

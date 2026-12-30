@@ -14825,7 +14825,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 return@launch
             }
             val ngramDictionary = withContext(Dispatchers.IO) { zeroQueryNgramDictionary() }
-            val candidates = ZeroQuerySuccessorPolicy.plan(
+            val planned = ZeroQuerySuccessorPolicy.plan(
                 leftContext = leftContext,
                 learned = learned,
                 ngram = ngramDictionary.takeUnless { it.isEmpty }?.let { dict -> dict::lookup },
@@ -14834,7 +14834,9 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 } else {
                     null
                 },
-            ).map { suggestion ->
+            )
+            val ngramSurfaces = planned.filter { it.ngram }.mapTo(HashSet()) { it.surface }
+            val candidates = planned.map { suggestion ->
                 Candidate(
                     string = suggestion.surface,
                     type = CANDIDATE_TYPE_NEXT_WORD,
@@ -14850,6 +14852,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                     return@withContext
                 }
                 zeroQuerySuccessorLeftContext = leftContext
+                zeroQueryNgramShown = ngramSurfaces
+                Phase1Diagnostics.recordZeroQueryShown(candidates.size, ngramSurfaces.size)
                 // Hark案Dの提示が残っていれば後続候補の前に保つ（勝手に消さない）。
                 val fullTextItems = zeroQuerySuccessorCandidates
                     .filter { it.type == CANDIDATE_TYPE_FULL_TEXT_CHECK }
@@ -14858,6 +14862,9 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             }
         }
     }
+
+    /** 今出している後続候補のうち ZQNG 由来の表記（診断の数え分け用。メモリ内だけ、保存しない）。 */
+    private var zeroQueryNgramShown: Set<String> = emptySet()
 
     @Volatile
     private var zeroQueryNgramDictionaryCache: PackedZeroQueryNgramDictionary? = null
@@ -14882,6 +14889,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         if (surface.isEmpty()) return
         val reading = candidate.yomi?.takeIf { it.isNotEmpty() } ?: surface
         val leftContext = zeroQuerySuccessorLeftContext
+        Phase1Diagnostics.recordZeroQueryPicked(ngram = surface in zeroQueryNgramShown)
+        zeroQueryNgramShown = emptySet()
         zeroQuerySuccessorRequestId.incrementAndGet()
         zeroQuerySuccessorJob?.cancel()
         zeroQuerySuccessorCandidates = emptyList()
