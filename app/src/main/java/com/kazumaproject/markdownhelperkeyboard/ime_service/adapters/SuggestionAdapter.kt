@@ -10,6 +10,7 @@ import android.text.SpannableString
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.style.RelativeSizeSpan
+import android.view.Choreographer
 import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
@@ -428,6 +429,7 @@ class SuggestionAdapter internal constructor(
 
     fun release() {
         released = true
+        cancelStripFrame()
         onItemClickListener = null
         onItemLongClickListener = null
         onItemHelperIconClickListener = null
@@ -694,7 +696,7 @@ class SuggestionAdapter internal constructor(
         get() = candidateSuggestions
         set(value) {
             traceDebugSection("SuggestionAdapter.suggestions.set") {
-                if (candidateSuggestions == value) return
+                if (candidateSuggestions == value && !rowsRetainedForNextResult) return
 
                 submitContent(
                     if (value.isEmpty()) {
@@ -734,11 +736,37 @@ class SuggestionAdapter internal constructor(
         )
     }
 
+    /**
+     * 本家 #1656: 確定・文節確定の途中（残りの読みの結果がすぐ来る）では候補欄を空にせず、表示中の行を残して
+     * 次の結果で差し替える（空→候補のちらつき対策）。残した行はタップ・キー操作の対象にしない
+     * （[suggestions] は空、クリックは無視）。次に内容が来たら解除する（同じ内容なら操作だけ戻す）。
+     */
+    fun retainRowsUntilNextResult() {
+        if (currentContent !is CandidateStripContent.Candidates) {
+            suggestions = emptyList()
+            return
+        }
+        rowsRetainedForNextResult = true
+        candidateSuggestions = emptyList()
+    }
+
+    val isRetainingRowsForNextResult: Boolean
+        get() = rowsRetainedForNextResult
+
+    private var rowsRetainedForNextResult = false
+
     private fun submitContent(
         content: CandidateStripContent,
         onCommitted: (() -> Unit)?,
     ) {
         traceDebugSection("SuggestionAdapter.submitContent") {
+            if (rowsRetainedForNextResult) {
+                rowsRetainedForNextResult = false
+                if (currentContent == content) {
+                    candidateSuggestions = content.candidatesForClicks()
+                    return
+                }
+            }
             if (currentContent == content) return
             currentContent = content
             candidateSuggestions = content.candidatesForClicks()
@@ -759,6 +787,64 @@ class SuggestionAdapter internal constructor(
 
             val newStartAnchorSignature = startAnchorSignatureFor(newItems)
             val generation = ++displayGeneration
+            val submit = { submitDisplayItems(newItems, newStartAnchorSignature, generation, onCommitted) }
+            // 本家 #1637: 見えている候補欄への更新は Choreographer で 1 フレームにまとめ、最後の 1 回だけ反映する。
+            // クリック・キー操作は最新の candidateSuggestions を使うので、ここで待つのは表示の差分だけ。
+            if (canBatchStripUpdates()) {
+                if (pendingStripCommit == null) Choreographer.getInstance().postFrameCallback(stripFrame)
+                pendingStripCommit = submit
+            } else {
+                cancelStripFrame()
+                submit()
+            }
+        }
+    }
+
+    private val attachedStrips = mutableSetOf<RecyclerView>()
+
+    override fun onAttachedToRecyclerView(recyclerView: RecyclerView) {
+        super.onAttachedToRecyclerView(recyclerView)
+        attachedStrips += recyclerView
+    }
+
+    override fun onDetachedFromRecyclerView(recyclerView: RecyclerView) {
+        super.onDetachedFromRecyclerView(recyclerView)
+        attachedStrips -= recyclerView
+        flushStripFrame()
+    }
+
+    private fun canBatchStripUpdates(): Boolean {
+        val strip = attachedStrips.singleOrNull() ?: return false
+        return strip.isAttachedToWindow && strip.isShown &&
+            strip.scrollState == RecyclerView.SCROLL_STATE_IDLE
+    }
+
+    private var pendingStripCommit: (() -> Unit)? = null
+    private val stripFrame = Choreographer.FrameCallback {
+        val commit = pendingStripCommit
+        pendingStripCommit = null
+        if (!released) commit?.invoke()
+    }
+
+    private fun cancelStripFrame() {
+        if (pendingStripCommit == null) return
+        Choreographer.getInstance().removeFrameCallback(stripFrame)
+        pendingStripCommit = null
+    }
+
+    private fun flushStripFrame() {
+        val commit = pendingStripCommit ?: return
+        cancelStripFrame()
+        commit()
+    }
+
+    private fun submitDisplayItems(
+        newItems: List<SuggestionDisplayItem>,
+        newStartAnchorSignature: StartAnchorSignature?,
+        generation: Int,
+        onCommitted: (() -> Unit)?,
+    ) {
+        run {
             differ.submitList(newItems) {
                 if (released || generation != displayGeneration) return@submitList
                 val previousStartAnchorSignature = committedStartAnchorSignature
@@ -1764,9 +1850,12 @@ class SuggestionAdapter internal constructor(
         holder.typeText.text = typeLabel
         holder.itemView.isPressed = position == highlightedPosition
         holder.itemView.setOnClickListener {
+            // 次の結果待ちで残している行（[retainRowsUntilNextResult]）は押させない。
+            if (rowsRetainedForNextResult) return@setOnClickListener
             onItemClickListener?.invoke(suggestion, position)
         }
         holder.itemView.setOnLongClickListener {
+            if (rowsRetainedForNextResult) return@setOnLongClickListener true
             onItemLongClickListener?.invoke(suggestion, position)
             true
         }

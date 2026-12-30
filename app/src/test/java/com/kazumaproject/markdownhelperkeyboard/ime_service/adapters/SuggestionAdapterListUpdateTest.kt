@@ -25,6 +25,39 @@ import java.util.concurrent.atomic.AtomicInteger
 @Config(sdk = [35])
 class SuggestionAdapterListUpdateTest {
 
+    /** 本家 #1656: 確定途中は表示中の行を残し、操作対象からは外す。次の結果で戻る。 */
+    @Test
+    fun retainedRowsStayVisibleButAreNotClickableUntilNextResult() {
+        val executor = QueuedExecutor()
+        val adapter = SuggestionAdapter(executor)
+        val candidates = listOf(
+            Candidate(string = "今日", type = 1, length = 3u, score = 0),
+            Candidate(string = "京", type = 1, length = 3u, score = 0),
+        )
+        adapter.submitContent(CandidateStripContent.Candidates(candidates = candidates))
+        executor.runAll()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(2, adapter.itemCount)
+
+        adapter.retainRowsUntilNextResult()
+        executor.runAll()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(2, adapter.itemCount)
+        assertTrue(adapter.suggestions.isEmpty())
+        assertTrue(adapter.isRetainingRowsForNextResult)
+
+        adapter.submitContent(CandidateStripContent.Candidates(candidates = candidates))
+        assertEquals(candidates, adapter.suggestions)
+        assertTrue(!adapter.isRetainingRowsForNextResult)
+
+        adapter.retainRowsUntilNextResult()
+        adapter.suggestions = emptyList()
+        executor.runAll()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(0, adapter.itemCount)
+        adapter.release()
+    }
+
     @Test
     fun pendingEmptyDiffDoesNotReplaceResubmittedCustomLayoutPicker() {
         val executor = QueuedExecutor()

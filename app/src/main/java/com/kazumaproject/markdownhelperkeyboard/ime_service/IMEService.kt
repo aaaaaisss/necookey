@@ -883,6 +883,25 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         }
     }
 
+    /**
+     * 本家 #1656: 確定・文節確定の途中で、残りの読みの結果がすぐ来るときは候補欄を空にせず表示中の行を残す
+     * （押せないようにして、次の結果で差し替える）。内部の候補一覧は従来どおり空にする。
+     */
+    private fun retainSuggestionRowsUntilNextResult() {
+        runOnMainThread {
+            collapseShortcutEntryExpansion(refreshContent = false)
+            currentCandidateStripCandidates = emptyList()
+            currentCandidateStripFullCandidates = emptyList()
+            val main = suggestionAdapter
+            if (main == null) {
+                refreshCandidateStripContent()
+            } else {
+                main.retainRowsUntilNextResult()
+                suggestionAdapterFull?.retainRowsUntilNextResult()
+            }
+        }
+    }
+
     private suspend fun updateSuggestionAdaptersOnMain(
         candidates: List<Candidate>,
         insertString: String,
@@ -10955,7 +10974,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         _dakutenPressed.value = false
         lastFlickConvertedNextHiragana.set(true)
         isContinuousTapInputEnabled.set(true)
-        setSuggestionAdaptersOnMain(emptyList())
+        if (tailText.isNotEmpty()) retainSuggestionRowsUntilNextResult() else setSuggestionAdaptersOnMain(emptyList())
         suggestionAdapter?.updateHighlightPosition(RecyclerView.NO_POSITION)
         if (false
         ) {
@@ -12587,7 +12606,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         _dakutenPressed.value = false
         lastFlickConvertedNextHiragana.set(true)
         isContinuousTapInputEnabled.set(true)
-        setSuggestionAdaptersOnMain(emptyList())
+        if (nextInput.isNotEmpty()) retainSuggestionRowsUntilNextResult() else setSuggestionAdaptersOnMain(emptyList())
         suggestionAdapter?.updateHighlightPosition(RecyclerView.NO_POSITION)
         if (false
         ) {
