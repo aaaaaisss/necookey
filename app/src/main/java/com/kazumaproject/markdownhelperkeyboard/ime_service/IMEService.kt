@@ -16163,12 +16163,19 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                     // applyS9Pins が新しいチップ列に当て、pending の S9 判定が最新読みで
                     // 確認し直す。計算結果を丸ごと捨てるより、確信の強い直しだけ引き継ぐ。
                     if (inputString.value.startsWith(input) && judgeAutoSpans.isNotEmpty()) {
-                        for ((d, _) in judgedSpans) {
+                        for ((d, jm) in judgedSpans) {
                             if ((d.start to d.end) !in judgeAutoSpans) continue
                             // 古い読みの末尾に触れる範囲は、伸びた読みで語そのものが変わりうるので引き継がない。
                             if (d.end >= input.length) continue
                             s9Pins = s9Pins.filter { it.start != d.start || it.end != d.end } +
                                 S9Pin(d.start, d.end, input.substring(0, d.end), d.surface)
+                            if (Phase1Diagnostics.enabled) {
+                                Phase1Diagnostics.noteTeacherAutoApplied(
+                                    input, d.start, d.end, "pin", jm,
+                                    path.words.filter { w -> w.start < d.end && w.end > d.start }.joinToString("") { it.output },
+                                    d.surface,
+                                )
+                            }
                         }
                     }
                     return@withLock
@@ -16177,6 +16184,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 var adopted = 0
                 if (negatedPins.isNotEmpty()) {
                     s9Pins = s9Pins - negatedPins.toSet()
+                    negatedPins.forEach { Phase1Diagnostics.noteTeacherAutoWithdrawn(it.start, it.end) }
                     next = next.copy(chips = next.chips.map { c ->
                         val hit = negatedPins.any { it.start >= c.start && it.end <= c.end }
                         if (hit && c.origin == Chip.Origin.BUNSETSU && c.before != null) c.copy(output = c.before, before = null) else c
@@ -16204,15 +16212,34 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                         }
                         next = accepted.copy(chips = restored, selected = cur.selected, expanded = cur.expanded)
                         adopted++
+                        // 実機受け入れ教師: 自動適用の時点で受け入れ済み扱い（戻されたら REVERTED と数える）。
+                        if (Phase1Diagnostics.enabled) {
+                            for (mk in marks) {
+                                if (mk.start < chip.start || mk.end > chip.end) continue
+                                Phase1Diagnostics.noteTeacherAutoApplied(
+                                    input, mk.start, mk.end, "accept",
+                                    judgedSpans.firstOrNull { it.first.start == mk.start && it.first.end == mk.end }?.second ?: Double.NaN,
+                                    path.words.filter { w -> w.start < mk.end && w.end > mk.start }.joinToString("") { it.output },
+                                    mk.surface,
+                                )
+                            }
+                        }
                     }
                 }
                 // 判定で「とても悪い」範囲のうち、チップをまたぐもの・上で置き換わらなかったものを置き換える（複数文節も可）
                 if (model0 != null && judgeAutoSpans.isNotEmpty()) {
-                    for ((d, _) in judgedSpans) {
+                    for ((d, jm) in judgedSpans) {
                         if ((d.start to d.end) !in judgeAutoSpans) continue
                         val replaced = runCatching { model0.aiReplaceSpan(next, d) }.getOrNull() ?: continue
                         next = replaced.copy(selected = cur.selected.takeIf { it < replaced.chips.size } ?: -1, expanded = cur.expanded)
                         adopted++
+                        if (Phase1Diagnostics.enabled) {
+                            Phase1Diagnostics.noteTeacherAutoApplied(
+                                input, d.start, d.end, "replace", jm,
+                                path.words.filter { w -> w.start < d.end && w.end > d.start }.joinToString("") { it.output },
+                                d.surface,
+                            )
+                        }
                         // 打鍵が進んでも同じ直しを引き継ぐ
                         s9Pins = s9Pins.filter { it.start != d.start || it.end != d.end } +
                             S9Pin(d.start, d.end, input.substring(0, d.end), d.surface)

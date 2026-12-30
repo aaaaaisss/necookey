@@ -221,12 +221,12 @@ class Phase1DiagnosticsTest {
             val s = Phase1Diagnostics.summary()
             assertTrue(s.contains(
                 "len<=8 pred_n=1 pred_p50=10 pred_p95=10 pred_skip=0 " +
-                    "conv_n=1 conv_p50=20 conv_p95=20 stale=1"))
+                    "conv_n=1 conv_p50=20 conv_p95=20 rerank_n=0 rerank_p50=-1 rerank_p95=-1 stale=1"))
             assertTrue(s.contains("len9-16 pred_n=2 pred_p50=11"))
             assertTrue(s.contains("len17-32 pred_n=2 pred_p50=17"))
             assertTrue(s.contains(
                 "len33+ pred_n=1 pred_p50=33 pred_p95=33 pred_skip=1 " +
-                    "conv_n=0 conv_p50=-1 conv_p95=-1 stale=2"))
+                    "conv_n=0 conv_p50=-1 conv_p95=-1 rerank_n=0 rerank_p50=-1 rerank_p95=-1 stale=2"))
             // サンプル上限（MAX_SAMPLES=512）を超えて溜めない
             Phase1Diagnostics.reset()
             repeat(600) { Phase1Diagnostics.recordKeystrokeLatency(5, predictionMs = 1) }
@@ -307,6 +307,63 @@ class Phase1DiagnosticsTest {
             assertTrue(s, s.contains("abandoned=1"))
             assertTrue(s, s.contains("teacher_abandoned_by: reading_edited=1"))
             assertTrue(!s.contains("なおす") && !s.contains("直す"))
+        } finally {
+            Phase1Diagnostics.enabled = false
+            Phase1Diagnostics.reset()
+        }
+    }
+
+    @Test
+    fun teacherAutoAppliedRevertsCountAsRevertedAndOtherIsBrokenDown() {
+        Phase1Diagnostics.enabled = true
+        Phase1Diagnostics.reset()
+        try {
+            fun decision(start: Int, end: Int, classical: String, s9: String) =
+                S9Discriminator.ShadowDecision(
+                    start, end, classical, s9, 0.9, false,
+                    ProtectedSegments.Decision.AUTO_ADOPT, margin = 1500.0,
+                )
+            // 表示された印が自動直しされ、利用者がチップで古典に戻した → REVERTED（従来は CLASSICAL_KEPT）。
+            Phase1Diagnostics.beginTeacher("なおす", listOf(decision(0, 3, "直す", "治す")), setOf(0 to 3))
+            Phase1Diagnostics.noteTeacherAutoApplied("なおす", 0, 3, "replace", 5000.0, "直す", "治す")
+            Phase1Diagnostics.noteTeacherPick(0, 3, "直す", null, "直す")
+            Phase1Diagnostics.resolveTeacherOnCommit(listOf(Triple(0, 3, "直す")), reading = "なおす")
+            var s = Phase1Diagnostics.summary()
+            assertTrue(s, s.contains("teacher_all: n=1 accepted=0 reverted=1 classical_kept=0"))
+            assertTrue(s, s.contains("teacher_auto_replace[4000-6000]: n=1 accepted=0 reverted=1"))
+            assertTrue(s, s.contains("revert_rate=1.000"))
+
+            // 印の無い自動直し（自動だけの pending）: 確定時に古典表記なら REVERTED、従来の表には混ぜない。
+            Phase1Diagnostics.noteTeacherAutoApplied("きしゃ", 0, 3, "replace", 12000.0, "汽車", "記者")
+            Phase1Diagnostics.resolveTeacherOnCommit(listOf(Triple(0, 3, "汽車")), reading = "きしゃ")
+            // そのまま確定 → ACCEPTED。
+            Phase1Diagnostics.noteTeacherAutoApplied("きしゃ", 0, 3, "replace", 12000.0, "汽車", "記者")
+            Phase1Diagnostics.resolveTeacherOnCommit(listOf(Triple(0, 3, "記者")), reading = "きしゃ")
+            // S9 自身の取り下げは戻しに数えない。
+            Phase1Diagnostics.noteTeacherAutoApplied("きしゃ", 0, 3, "pin", 4500.0, "汽車", "記者")
+            Phase1Diagnostics.noteTeacherAutoWithdrawn(0, 3)
+            Phase1Diagnostics.resolveTeacherOnCommit(listOf(Triple(0, 3, "汽車")), reading = "きしゃ")
+            s = Phase1Diagnostics.summary()
+            assertTrue(s, s.contains("teacher_all: n=1 "))
+            assertTrue(s, s.contains("teacher_auto_replace[10000-20000]: n=2 accepted=1 reverted=1"))
+            assertTrue(s, s.contains("teacher_auto_withdrawn: 1"))
+            assertTrue(s, !s.contains("teacher_auto_pin"))
+
+            // OTHER の内訳: 第三の表記を選んだ・範囲ちょうどでどちらでもない・区切りが変わってどちらも含まない・かな確定。
+            Phase1Diagnostics.beginTeacher("なおす", listOf(decision(0, 3, "直す", "治す")), setOf(0 to 3))
+            Phase1Diagnostics.noteTeacherPick(0, 3, "なおす", "治す", "直す")
+            Phase1Diagnostics.resolveTeacherOnCommit(listOf(Triple(0, 3, "なおす")), reading = "なおす")
+            Phase1Diagnostics.beginTeacher("なおす", listOf(decision(0, 3, "直す", "治す")), setOf(0 to 3))
+            Phase1Diagnostics.resolveTeacherOnCommit(listOf(Triple(0, 3, "なほす")), reading = "なおす")
+            Phase1Diagnostics.beginTeacher("なおす", listOf(decision(0, 3, "直す", "治す")), setOf(0 to 3))
+            Phase1Diagnostics.beginTeacher("なおすよ", listOf(decision(0, 3, "直す", "治す")), setOf(0 to 3))
+            Phase1Diagnostics.resolveTeacherOnCommit(listOf(Triple(0, 4, "な押すよ")), reading = "なおすよ")
+            Phase1Diagnostics.beginTeacher("なおす", listOf(decision(0, 3, "直す", "治す")), setOf(0 to 3))
+            Phase1Diagnostics.resolveTeacherOther(reading = "なおす")
+            s = Phase1Diagnostics.summary()
+            assertTrue(s, s.contains(
+                "teacher_other_by: exact_neither=1 kana_commit=1 pick_other=1 split_neither+ext=1"))
+            assertTrue(!s.contains("なおす") && !s.contains("直す") && !s.contains("記者"))
         } finally {
             Phase1Diagnostics.enabled = false
             Phase1Diagnostics.reset()

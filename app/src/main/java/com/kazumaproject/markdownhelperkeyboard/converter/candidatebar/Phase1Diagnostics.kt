@@ -36,6 +36,10 @@ object Phase1Diagnostics {
     // p帯は decide() の閾値 0.3 / 0.5 を境に含む（自動採用候補の校正を見るため）。
     private val P_BUCKETS = listOf(0.0 to 0.3, 0.3 to 0.5, 0.5 to 0.6, 0.6 to 0.8, 0.8 to 1.01)
     private val MARGIN_BUCKETS = listOf(0.0 to 500.0, 500.0 to 1000.0, 1000.0 to 2000.0, 2000.0 to Double.MAX_VALUE)
+    // 自動直しの判定 margin 帯（自動の閾値 4000 の上を細かく見る。閾値そのものは変えない）。
+    private val AUTO_MARGIN_BUCKETS = listOf(
+        0.0 to 4000.0, 4000.0 to 6000.0, 6000.0 to 10000.0, 10000.0 to 20000.0, 20000.0 to Double.MAX_VALUE,
+    )
     private val lock = Any()
 
     private var screenSamples = 0
@@ -93,6 +97,18 @@ object Phase1Diagnostics {
     ) {
         var provisional: TeacherOutcome? = null
         var everAccepted = false
+        // 利用者が印タップ・下段でS9表記を選んだ（自動適用とは別に持つ。機械の取り下げで消さない）。
+        var userAccepted = false
+        // 自動直し（aiAccept / aiReplaceSpan）でS9表記が適用された（2026-12-30）。適用時点で受け入れ済み扱いにし、
+        // その後の古典への戻しを REVERTED と数える。[autoPath]・[autoMargin] は自動直し表の行。
+        var autoApplied = false
+        var autoPath: String? = null
+        var autoMargin: Double = Double.NaN
+        // 表示された印ではなく、自動直しだけで生まれた pending（従来の表・shown には数えない）。
+        var autoOnly = false
+        // 印が付いた後に読みが伸びた・変わった（OTHER の内訳用）。
+        var readingChanged = false
+        var otherReason: String? = null
     }
 
     private var teacherReading: String? = null
@@ -110,6 +126,14 @@ object Phase1Diagnostics {
     private val teacherByDecision = HashMap<ProtectedSegments.Decision, IntArray>()
     private val teacherBySpanMargin = Array(2) { IntArray(TeacherOutcome.values().size) } // 0=absent 1=present
     private val teacherByMargin = Array(MARGIN_BUCKETS.size) { IntArray(TeacherOutcome.values().size) }
+    // OTHER の内訳（経路名→件数、2026-12-30）。pick_other=チップで第三の表記を選んだ、
+    // exact_neither=印の範囲ちょうどの最終表記がどちらでもない、split_both/split_neither=区切りが変わり
+    // 重なる区間に両方含む／どちらも含まない、kana_commit=かな確定など。読みが印の後に伸びた・変わった
+    // ものは末尾に +ext。
+    private val teacherOtherBy = HashMap<String, Int>()
+    // 自動直しの結果（"経路[margin帯]"→[outcome ordinal]）。戻し率 = reverted / (accepted+reverted)。
+    private val teacherAuto = HashMap<String, IntArray>()
+    private var teacherAutoWithdrawn = 0
 
     // ---- 修正コスト実測（2026-12-29、Hark検証）----
     // チップに触ってから確定・送信までのタップ数と秒数、下段1画面の表示件数。
@@ -171,6 +195,7 @@ object Phase1Diagnostics {
         teacherByDecision.clear()
         teacherBySpanMargin.forEach { it.fill(0) }
         teacherByMargin.forEach { it.fill(0) }
+        teacherOtherBy.clear(); teacherAuto.clear(); teacherAutoWithdrawn = 0
         pendingCorrection = null
         correctionSessions = 0; correctionEdited = 0
         correctionUnedited = 0; correctionAbandoned = 0
@@ -382,17 +407,7 @@ object Phase1Diagnostics {
         if (!enabled) return
         synchronized(lock) {
             val labelable = decisions.filter { !it.protected && (it.start to it.end) in shownSpans }
-            val prev = teacherReading
-            if (prev != null && teacherPending.isNotEmpty()) {
-                val common = commonPrefixLength(prev, reading)
-                val stale = teacherPending.filter { it.end > common }
-                if (stale.isNotEmpty()) {
-                    finalizeTeacherLocked(stale, { TeacherOutcome.ABANDONED }) {
-                        if (common == 0) "next_sentence" else "reading_edited"
-                    }
-                }
-            }
-            teacherReading = reading
+            switchTeacherReadingLocked(reading)
             for (d in labelable) {
                 val existing = teacherPending.firstOrNull { it.start == d.start && it.end == d.end }
                 if (existing == null) {
@@ -414,6 +429,64 @@ object Phase1Diagnostics {
         }
     }
 
+    private fun switchTeacherReadingLocked(reading: String) {
+        val prev = teacherReading
+        if (prev != null && teacherPending.isNotEmpty()) {
+            val common = commonPrefixLength(prev, reading)
+            val stale = teacherPending.filter { it.end > common }
+            if (stale.isNotEmpty()) {
+                finalizeTeacherLocked(stale, { TeacherOutcome.ABANDONED }) {
+                    if (common == 0) "next_sentence" else "reading_edited"
+                }
+            }
+            if (prev != reading) teacherPending.forEach { it.readingChanged = true }
+        }
+        teacherReading = reading
+    }
+
+    /**
+     * 自動直しが [start, end) にS9表記を適用した（2026-12-30）。表示された印の pending があれば
+     * 受け入れ済み扱いにし、無ければ自動直し表だけに数える pending を作る。[path] は
+     * "accept"（チップ単位の自動採用）／"replace"（判定の範囲置換）、[margin] は判定の差（無ければ NaN）。
+     * 最終ラベルは従来どおり確定時に決まり、古典表記に戻されていれば REVERTED になる。
+     */
+    fun noteTeacherAutoApplied(
+        reading: String, start: Int, end: Int, path: String, margin: Double,
+        classicalSurface: String, s9Surface: String,
+    ) {
+        if (!enabled) return
+        synchronized(lock) {
+            switchTeacherReadingLocked(reading)
+            val m = teacherPending.firstOrNull { it.start == start && it.end == end }
+                ?: PendingMark(
+                    start, end, Double.NaN, ProtectedSegments.Decision.AUTO_ADOPT, Double.NaN,
+                    false, classicalSurface, s9Surface,
+                ).also { it.autoOnly = true; teacherPending += it }
+            if (m.autoApplied) return
+            m.autoApplied = true
+            m.everAccepted = true
+            m.autoPath = path
+            m.autoMargin = margin
+            if (m.classicalSurface.isEmpty()) m.classicalSurface = classicalSurface
+            if (m.s9Surface.isEmpty()) m.s9Surface = s9Surface
+        }
+    }
+
+    /** S9 自身が自動直しを取り下げた（範囲の S9 表記が古典表記に戻った）。利用者の戻しとは数えない。 */
+    fun noteTeacherAutoWithdrawn(start: Int, end: Int) {
+        if (!enabled) return
+        synchronized(lock) {
+            for (m in teacherPending) {
+                if (!m.autoApplied || m.start < start || m.end > end) continue
+                m.autoApplied = false
+                m.everAccepted = m.userAccepted
+                teacherAutoWithdrawn++
+                if (m.autoOnly) teacherPending.remove(m)
+                break
+            }
+        }
+    }
+
     /**
      * チップの表記が変わったときの暫定ラベル。[s9ChipSurface] は印チップのS9表記
      * （受け入れ後は null）、[classicalChipSurface] は受け入れ前の古典表記。
@@ -429,11 +502,11 @@ object Phase1Diagnostics {
                 if (m.start < chipStart || m.end > chipEnd) continue
                 m.provisional = when {
                     s9ChipSurface != null && picked == s9ChipSurface -> {
-                        m.everAccepted = true; TeacherOutcome.ACCEPTED
+                        m.everAccepted = true; m.userAccepted = true; TeacherOutcome.ACCEPTED
                     }
                     classicalChipSurface != null && picked == classicalChipSurface ->
                         if (m.everAccepted) TeacherOutcome.REVERTED else TeacherOutcome.CLASSICAL_KEPT
-                    else -> TeacherOutcome.OTHER
+                    else -> TeacherOutcome.OTHER.also { m.otherReason = "pick_other" }
                 }
             }
         }
@@ -502,9 +575,9 @@ object Phase1Diagnostics {
                             }
                             if (surface != null) {
                                 when (surface) {
-                                    m.classicalSurface -> TeacherOutcome.CLASSICAL_KEPT
+                                    m.classicalSurface -> classicalOutcome(m)
                                     m.s9Surface -> TeacherOutcome.ACCEPTED
-                                    else -> TeacherOutcome.OTHER
+                                    else -> TeacherOutcome.OTHER.also { m.otherReason = "exact_neither" }
                                 }
                             } else {
                                 // 区切りが変わって印の範囲をちょうど覆えない（文が伸びて
@@ -513,7 +586,7 @@ object Phase1Diagnostics {
                                     .filter { it.first < m.end && it.second > m.start }
                                     .sortedBy { it.first }
                                 if (overlapping.isEmpty()) {
-                                    TeacherOutcome.CLASSICAL_KEPT
+                                    classicalOutcome(m)
                                 } else {
                                     val joined = overlapping.joinToString("") { it.third }
                                     val hasClassical = m.classicalSurface.isNotEmpty() &&
@@ -522,8 +595,10 @@ object Phase1Diagnostics {
                                         joined.contains(m.s9Surface)
                                     when {
                                         hasS9 && !hasClassical -> TeacherOutcome.ACCEPTED
-                                        hasClassical && !hasS9 -> TeacherOutcome.CLASSICAL_KEPT
-                                        else -> TeacherOutcome.OTHER
+                                        hasClassical && !hasS9 -> classicalOutcome(m)
+                                        else -> TeacherOutcome.OTHER.also {
+                                            m.otherReason = if (hasS9) "split_both" else "split_neither"
+                                        }
                                     }
                                 }
                             }
@@ -550,7 +625,11 @@ object Phase1Diagnostics {
             }
             finalizeTeacherLocked(
                 outcomeOf = { m ->
-                    if (m.end > common) TeacherOutcome.ABANDONED else TeacherOutcome.OTHER
+                    if (m.end > common) {
+                        TeacherOutcome.ABANDONED
+                    } else {
+                        TeacherOutcome.OTHER.also { if (m.otherReason == null) m.otherReason = "kana_commit" }
+                    }
                 },
                 abandonedReasonOf = { if (common == 0) "other_unrelated" else "reading_edited" },
             )
@@ -654,6 +733,17 @@ object Phase1Diagnostics {
         }
     }
 
+    /** 確定時に古典表記だった: 受け入れ済み（タップ・自動直し）なら戻し。 */
+    private fun classicalOutcome(m: PendingMark): TeacherOutcome =
+        if (m.everAccepted) TeacherOutcome.REVERTED else TeacherOutcome.CLASSICAL_KEPT
+
+    private fun autoBucketLabel(margin: Double): String = when {
+        margin.isNaN() -> "na"
+        else -> AUTO_MARGIN_BUCKETS.firstOrNull { margin >= it.first && margin < it.second }
+            ?.let { b -> "${b.first.toInt()}-${if (b.second == Double.MAX_VALUE) "inf" else b.second.toInt().toString()}" }
+            ?: "lt0"
+    }
+
     private fun finalizeTeacherLocked(
         marks: List<PendingMark> = teacherPending.toList(),
         outcomeOf: (PendingMark) -> TeacherOutcome,
@@ -661,11 +751,21 @@ object Phase1Diagnostics {
     ) {
         for (m in marks) {
             val o = outcomeOf(m)
+            if (m.autoApplied) {
+                val key = "${m.autoPath ?: "auto"}[${autoBucketLabel(m.autoMargin)}]"
+                teacherAuto.getOrPut(key) { IntArray(TeacherOutcome.values().size) }[o.ordinal]++
+            }
+            // 自動直しだけの pending は従来の表（shown の分母）に混ぜない。
+            if (m.autoOnly) continue
             if (o == TeacherOutcome.ABANDONED) {
                 abandonedReasonOf(m)?.let { reason ->
                     teacherAbandonedByReason[reason] =
                         (teacherAbandonedByReason[reason] ?: 0) + 1
                 }
+            }
+            if (o == TeacherOutcome.OTHER) {
+                val key = (m.otherReason ?: "unknown") + if (m.readingChanged) "+ext" else ""
+                teacherOtherBy[key] = (teacherOtherBy[key] ?: 0) + 1
             }
             teacherByOutcome[o.ordinal]++
             val pb = P_BUCKETS.indexOfFirst { m.prob >= it.first && m.prob < it.second }
@@ -831,6 +931,19 @@ object Phase1Diagnostics {
                     .sortedBy { it.key }.joinToString(" ") { "${it.key}=${it.value}" }
             )
         }
+        if (teacherOtherBy.isNotEmpty()) {
+            sb.appendLine(
+                "teacher_other_by: " + teacherOtherBy.entries
+                    .sortedBy { it.key }.joinToString(" ") { "${it.key}=${it.value}" }
+            )
+        }
+        // 自動直し: margin 帯別の戻し率 = reverted / (accepted + reverted)。
+        for ((key, c) in teacherAuto.entries.sortedBy { it.key }) {
+            val acc = c[TeacherOutcome.ACCEPTED.ordinal]
+            val rev = c[TeacherOutcome.REVERTED.ordinal]
+            sb.appendLine(teacherLine("teacher_auto_$key", c) + " revert_rate=${ratio(rev, acc + rev)}")
+        }
+        if (teacherAutoWithdrawn > 0) sb.appendLine("teacher_auto_withdrawn: $teacherAutoWithdrawn")
         for ((i, b) in P_BUCKETS.withIndex()) {
             if (teacherByPBucket[i].sum() == 0) continue
             sb.appendLine(teacherLine("teacher_p[${b.first}-${minOf(b.second, 1.0)})", teacherByPBucket[i]))
