@@ -1522,6 +1522,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         private const val CHIP_STATE_POLL_MS = 16L
         /** AI の印: 打つ手がこれだけ止まったら S9 を走らせる（2026-12-15）。 */
         private const val S9_MARK_PAUSE_MS = 0L
+        /** S9 の判定から守る学習・履歴の語の使用回数の下限（1 回だけの確定は守らない）。 */
+        private const val S9_PROTECT_MIN_USES = 2
         /** チップ確定の学習で使う候補スコア（文節セッションの既定と同じ）。 */
         private const val CHIP_LEARNING_CANDIDATE_SCORE = 3000
         /** 打ち直しで書く新しい表記の候補スコア（候補順 1 扱い）。 */
@@ -9032,6 +9034,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
     private suspend fun learnedSpans(
         insertString: String,
         segments: List<CandidateConversionSegment>,
+        minUsage: Int = 1,
     ): Set<Pair<Int, Int>> {
         val repo = learnedRepositoryForSuggestion() ?: return emptySet()
         val now = LearningScorePolicy.clock()
@@ -9045,7 +9048,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 Timber.w(e, "screen-pair: learned lookup failed")
                 emptyList()
             }
-            rows.map { it.out to LearningScorePolicy.isLive(it.score, it.usageCount, it.lastUsedAt, now) }
+            rows.map { it.out to (it.usageCount >= minUsage && LearningScorePolicy.isLive(it.score, it.usageCount, it.lastUsedAt, now)) }
         }
         return LearnedSpanMatcher.find(insertString, segments) { reading, output ->
             live(reading).any { (o, ok) -> ok && o == output }
@@ -15030,6 +15033,30 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
 
     private var s9Pins: List<S9Pin> = emptyList()
 
+    /** 利用者が戻した S9 の直し（読み to 表記）。このセッションの間は自動で直さない（印も付けない）。 */
+    private val s9Rejected = LinkedHashSet<Pair<String, String>>()
+
+    /**
+     * チカチカ対策（2026-12-30、仕組↔仕組み）: 前の打鍵で出していたチップと同じ範囲（読みが変わっていない部分）が
+     * 表記の揺れ（送り仮名・かな漢字の違い）だけで変わったら、前の表記のまま出す。
+     */
+    private fun stabilizeVariants(previous: ChipBarState?, input: String, state: ChipBarState): ChipBarState {
+        if (previous == null || previous.reading == input) return state
+        val stable = previous.reading.commonPrefixWith(input).length
+        var changed = false
+        val chips = state.chips.map { c ->
+            if (c.end >= stable || c.origin != Chip.Origin.BUNSETSU || c.before != null) return@map c
+            val old = previous.chips.firstOrNull { it.start == c.start && it.end == c.end } ?: return@map c
+            if (old.output != c.output && AiMarks.isVariant(old.output, c.output)) {
+                changed = true
+                c.copy(output = old.output)
+            } else {
+                c
+            }
+        }
+        return if (changed) state.copy(chips = chips) else state
+    }
+
     /** 今の読み [input] で生きている直しを [state] に当てる（当たらない直しは残すだけ）。 */
     private fun applyS9Pins(input: String, state: ChipBarState, model: ChipBarModel): ChipBarState {
         // 利用者が選び直した・区切りを変えたチップに掛かる直しは外す（戻した直しを当て直さない）
@@ -15038,7 +15065,15 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             pin.prefix.length == pin.end && input.length >= pin.end && input.startsWith(pin.prefix) &&
                 userChips.none { it.start < pin.end && it.end > pin.start }
         }
-        if (live.size != s9Pins.size) s9Pins = live
+        if (live.size != s9Pins.size) {
+            // 利用者が戻した（選び直した）直しは覚えて、同じ読み・表記では二度と自動で直さない
+            for (pin in s9Pins - live.toSet()) {
+                if (userChips.any { it.start < pin.end && it.end > pin.start } && input.startsWith(pin.prefix)) {
+                    s9Rejected += pin.prefix.substring(pin.start) to pin.surface
+                }
+            }
+            s9Pins = live
+        }
         if (live.isEmpty()) return state
         var next = state
         for (pin in live) {
@@ -15082,7 +15117,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             val carried = previous?.let { model.carryOver(it, fresh, reconvert = false) }
             val unpinned = carried ?: fresh
             // S9 の直しを打鍵ごとに引き継ぐ（新しい古典のチップ列に同じ直しを当てる）
-            val state = applyS9Pins(insertString, unpinned, model)
+            val state = stabilizeVariants(current, insertString, applyS9Pins(insertString, unpinned, model))
             chipBarModel = model
             chipBarState = state
             chipBarLowerRow = model.lowerRow(state)
@@ -15943,14 +15978,23 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                         )
                 }
             }
-            val judgeAutoSpans = judgedSpans.filter { it.second >= AiMarks.JUDGE_AUTO_MARGIN }
+            // 直し先の一択判定（2026-12-30）: S9 自身がその範囲の表記を他の候補より十分に推している（S9 の語の差が
+            // [AiMarks.JUDGE_TARGET_MARGIN] 以上）ときだけ自動で置き換える。差が無いときは印だけ。
+            val perSpan = top.spanMargins?.takeIf { it.size == top.words.size }
+            fun targetSure(d: AiMark): Boolean {
+                if (perSpan == null) return true
+                val idx = top.words.indices.filter { top.words[it].start >= d.start && top.words[it].end <= d.end }
+                return idx.isNotEmpty() && idx.minOf { perSpan[it] } >= AiMarks.JUDGE_TARGET_MARGIN
+            }
+            fun rejected(d: AiMark): Boolean = (input.substring(d.start, d.end) to d.surface) in s9Rejected
+            val judgeAutoSpans = judgedSpans.filter { it.second >= AiMarks.JUDGE_AUTO_MARGIN && targetSure(it.first) && !rejected(it.first) }
                 .mapTo(HashSet()) { it.first.start to it.first.end }
             // 既に直して引き継いでいる範囲（[s9Pins]）には印を重ねない
             val livePins = s9Pins.filter { input.startsWith(it.prefix) }
             val marks = (gateMarks + judgedSpans
                 .filter { (d, m) -> m >= AiMarks.JUDGE_MARK_MARGIN && gateMarks.none { it.start == d.start && it.end == d.end } }
                 .map { it.first })
-                .filter { d -> livePins.none { it.start < d.end && it.end > d.start } }
+                .filter { d -> livePins.none { it.start < d.end && it.end > d.start } && !rejected(d) }
             // S9 がはっきり古典の表記に戻した直し（範囲の S9 の表記 = 古典の表記）は外す
             val negatedPins = livePins.filter { pin ->
                 val ours = path.words.takeIf { ws -> ws.any { it.start == pin.start } && ws.any { it.end == pin.end } }
@@ -15962,7 +16006,15 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             if (judgedSpans.isNotEmpty()) {
                 Timber.d("s9 judge: spans=%d marks=%d auto=%d", judgedSpans.size, marks.size, judgeAutoSpans.size)
             }
-            val suggestions = AiMarks.suggestionsFrom(decisions, marks)
+            // 2026-12-30: 判別器の確率が低くても、S9 の 1 位の表記はチップ候補の 2 番目へ（同音の正解はたいてい S9 の上位）。
+            // 保護区間・印・既に引き継いでいる直しの範囲は除く。1 位・確定は変えない。
+            val suggestions = (AiMarks.suggestionsFrom(decisions, marks) +
+                AiMarks.allDifferingSpans(input, path.words, top).filter { d ->
+                    marks.none { it.start < d.end && it.end > d.start } &&
+                        livePins.none { it.start < d.end && it.end > d.start } &&
+                        path.words.none { w -> w.start < d.end && w.end > d.start && (w.start to w.end) in protectedSpans }
+                })
+                .distinctBy { it.start to it.end }
             // S9判別器の影統合（2026-12-27、既定オフ）: 記録の母集団は従来どおり
             // 印ゲートを通った食い違い（保護除外前）だけに絞る（診断の分母を変えない）。
             if (S9Discriminator.shadowEnabled) {
@@ -16318,7 +16370,9 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         fun add(span: Pair<Int, Int>, source: String) {
             out.getOrPut(span) { LinkedHashSet() } += source
         }
-        runCatching { learnedSpans(input, segments) }
+        // 2026-12-30「返還」: 1 回確定しただけ（1 位をそのまま確定して覚えた誤りを含む）の学習・履歴は守らない。
+        // 2 回以上使った語だけ S9 の判定から守る。
+        runCatching { learnedSpans(input, segments, minUsage = S9_PROTECT_MIN_USES) }
             .onFailure { if (it is CancellationException) throw it }
             .getOrDefault(emptySet())
             .forEach { add(it, "learned_dictionary") }
@@ -16348,19 +16402,17 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             output in userCache[reading].orEmpty()
         }.forEach { add(it, "user_dictionary") }
         LearnedSpanMatcher.find(input, segments) { reading, output ->
-            UserHistoryStage.knows(reading, output)
+            UserHistoryStage.timesUsed(reading, output) >= S9_PROTECT_MIN_USES
         }.forEach { add(it, "history") }
         val wholeOutput = words.joinToString("") { it.output }
         when (primary?.type) {
-            CANDIDATE_TYPE_LEARNED_DICTIONARY ->
-                words.forEach { add(it.start to it.end, "learned_dictionary") }
             CANDIDATE_TYPE_USER_DICTIONARY ->
                 words.forEach { add(it.start to it.end, "user_dictionary") }
         }
         if (wholeOutput in userCache[input].orEmpty()) {
             words.forEach { add(it.start to it.end, "user_dictionary") }
         }
-        if (UserHistoryStage.knows(input, wholeOutput)) {
+        if (UserHistoryStage.timesUsed(input, wholeOutput) >= S9_PROTECT_MIN_USES) {
             words.forEach { add(it.start to it.end, "history") }
         }
         // 確定表記は単語＋並び＋全文で渡す（判別器側の照合用）。

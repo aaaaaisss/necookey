@@ -213,12 +213,13 @@ class PredictionQualityTest {
         val wrong = segs("かがく|の|じっけん", "科学|の|実験")
         val right = segs("かがく|の|じっけん", "化学|の|実験")
         h.learn(r, wrong, wrong, t0)
-        assertTrue(h.predictList("かがく", limit = 6, now = t0 + day).any { it.second == "科学の実験" })
+        // 2026-12-30: 予測に覚えるのは頭の 2 文節まで（3 文節の全文は覚えない）
+        assertTrue(h.predictList("かが", limit = 6, now = t0 + day).any { it.second.startsWith("科学") })
         // 直して確定したら、直す前の形の予測はまとめて消える（長押し不要）。
         h.learn(r, wrong, right, t0 + day)
-        val list = h.predictList("かがく", limit = 6, now = t0 + 2 * day)
+        val list = h.predictList("かが", limit = 6, now = t0 + 2 * day)
         assertTrue(list.none { it.second.contains("科学") })
-        assertTrue(list.any { it.second == "化学の実験" })
+        assertTrue(list.any { it.second.startsWith("化学") })
     }
 
     @Test

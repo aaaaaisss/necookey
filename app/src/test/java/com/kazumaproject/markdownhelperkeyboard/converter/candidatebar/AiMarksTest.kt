@@ -275,7 +275,7 @@ class AiMarksTest {
     fun suggestionDoesNotDropPreviouslyShownCandidates() {
         val primary = path("きかい|を|つかう", "機会|を|使う", listOf(4))
         val whole = ChipConversion(reading, listOf(primary))
-        val many = (1..12).map { path("きかい|を", "候補${it}を") }
+        val many = (1..12).map { path("きかい|を", "候補${it}|を") }
         val conv = ChipConverter { r, _ ->
             when (r) {
                 reading -> whole

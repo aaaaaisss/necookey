@@ -103,6 +103,9 @@ object UserHistoryStage {
 
     fun knows(reading: String, surface: String): Boolean = synchronized(shared) { shared.knows(reading, surface) }
 
+    /** その読み・表記を確定で使った回数（文脈つき項目・確定表記・全文・予測の最大）。 */
+    fun timesUsed(reading: String, surface: String): Int = synchronized(shared) { shared.timesUsed(reading, surface) }
+
     /** 表記好み学習の設定（既定オフ）。IMEService が設定値を反映する。 */
     var notationPreferenceEnabled: Boolean
         get() = UserHistory.notationPreferenceEnabled

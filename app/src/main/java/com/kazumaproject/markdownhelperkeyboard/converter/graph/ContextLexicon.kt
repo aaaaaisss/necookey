@@ -499,7 +499,8 @@ class ContextLexicon private constructor(
             return out
         }
 
-        const val MIN_KATAKANA = 3
+        // 2026-12-30: 画面の 2 字カタカナ（タイ・パン）も拾う（3 字からだと拾えなかった）
+        const val MIN_KATAKANA = 2
         /** 1 回の作り直しで入れる部分文字列の上限（画面 6000 字でも数万件まで）。 */
         const val MAX_WORDS = 40_000
         /** カタカナ語の一時辞書のノードコスト（加点の前。辞書のカタカナ語並み）。 */

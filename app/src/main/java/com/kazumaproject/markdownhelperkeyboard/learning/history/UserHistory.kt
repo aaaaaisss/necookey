@@ -432,6 +432,14 @@ class UserHistory(
         return free.count.toDouble() / (free.count + conflictCount)
     }
 
+    fun timesUsed(reading: String, surface: String): Int {
+        var n = accepted[reading]?.get(surface)?.count ?: 0
+        byReading[reading]?.forEach { item -> if (item.surface == surface) n = maxOf(n, items[item]?.count ?: 0) }
+        n = maxOf(n, predictions[reading to surface]?.count ?: 0)
+        if (n == 0 && whole[reading]?.surface == surface) n = 1
+        return n
+    }
+
     fun knows(reading: String, surface: String): Boolean =
         byReading[reading]?.any { it.surface == surface } == true || whole[reading]?.surface == surface ||
             predictions.containsKey(reading to surface)
@@ -466,11 +474,16 @@ class UserHistory(
         // 全文は定型・完結した句だけ覚える（繰り返し使う文は予測に出てよい）。
         // 文の断片の全文（「これからしばらくは情報収集して煮詰める」）は覚えない:
         // 覚えると長さ違いの連鎖の最長員になって下段を汚す。変換の全文一致学習は別に残る。
-        if (PredictionQuality.fragmentPenalty(g) < PredictionQuality.FRAGMENT_THRESHOLD) {
+        // 2026-12-30 ユーザー「予測が学習した長い文を丸ごと出すのは意味がない。後続語があるのだから分けて出せばいい」:
+        // 予測に覚えるのは頭の [PREDICTION_MAX_BUNSETSU] 文節まで。続きは確定後の後続語が出す。
+        if (committed.size <= PREDICTION_MAX_BUNSETSU &&
+            PredictionQuality.fragmentPenalty(g) < PredictionQuality.FRAGMENT_THRESHOLD
+        ) {
             predPut(reading to g, now)
         }
         val cb = boundsMap(committed) ?: return
-        for (b in cb.keys.sorted()) {
+        for ((index, b) in cb.keys.sorted().withIndex()) {
+            if (index > PREDICTION_MAX_BUNSETSU) break  // 0 番目は読みの頭（0）
             if (b < PREDICTION_MIN_CHUNK || b >= reading.length) continue
             val r = reading.substring(0, b)
             val s = g.substring(0, cb[b]!!)
@@ -578,6 +591,8 @@ class UserHistory(
             if (r.length - prefix.length < PREDICTION_LIST_MIN_REST) continue
             for (surface in surfaces.keys) {
                 val st = predictions[r to surface] ?: continue
+                // 前に覚えた長い文（3 文節以上）は、繰り返し使った定型（3 回以上）でなければ出さない
+                if (r.length > PREDICTION_LIST_MAX_READING && st.count < 3) continue
                 if (st.unused >= PREDICTION_LIST_MAX_UNUSED && st.count < 3) continue
                 val penalty = PredictionQuality.fragmentPenalty(surface)
                 if (st.count < 2) {
@@ -697,6 +712,10 @@ class UserHistory(
         /** [predictList] 用: 2字から、補完で1字でも減れば出す。 */
         const val PREDICTION_LIST_MIN_PREFIX = 2
         const val PREDICTION_LIST_MIN_REST = 1
+        /** 予測に覚える頭の文節数（続きは後続語）。 */
+        const val PREDICTION_MAX_BUNSETSU = 2
+        /** 繰り返していない予測で出す読みの長さの上限。 */
+        const val PREDICTION_LIST_MAX_READING = 10
         const val PREDICTION_LIST_MAX_UNUSED = 3
         const val PREDICTION_HALF_LIFE_DAYS = 21.0
         /** [predictList] の並びで断片らしさ（[PredictionQuality.fragmentPenalty]）にかける重み。 */

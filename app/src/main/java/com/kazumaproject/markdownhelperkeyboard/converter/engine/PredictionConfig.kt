@@ -56,7 +56,10 @@ data class PredictionConfig(
         val extraLength = (readingLength - inputLength).coerceAtLeast(0)
         if (extraLength == 0) return 0
         val standardPenalty = if (inputLength <= 5 || longInputFlatPenalty == null) {
-            penaltyPerCharacter * extraLength
+            // 2026-12-30: 1 字 8000 の線形だと きーぼ→キーボード（+2 字）が 5 位に沈んだ。
+            // 2 字までは半分の重さ、その先は今までどおり（長い補完が短い打鍵で出すぎないように）。
+            val head = minOf(extraLength, 2)
+            penaltyPerCharacter / 2 * head + penaltyPerCharacter * (extraLength - head)
         } else {
             longInputFlatPenalty
         }

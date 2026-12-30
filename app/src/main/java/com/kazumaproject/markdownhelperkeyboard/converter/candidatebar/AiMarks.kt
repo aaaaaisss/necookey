@@ -39,6 +39,8 @@ object AiMarks {
     // 打鍵ごとに判定して直しを引き継ぐ形にしたので、一度線を越えた直しが残る。
     const val JUDGE_MARK_MARGIN = 600.0
     const val JUDGE_AUTO_MARGIN = 4000.0
+    /** 自動で置き換える直し先の確かさ（S9 の 1 位の語と、同じ範囲の別の語との差の下限）。 */
+    const val JUDGE_TARGET_MARGIN = 500.0
 
     /** 食い違う範囲 [spans] のうち、古典の語の判定 margin（範囲に重なる語の最大）を付けて返す。判定が無い範囲は除く。 */
     fun judgedSpans(spans: List<AiMark>, judged: List<com.kazumaproject.markdownhelperkeyboard.s9.JudgeWord>): List<Pair<AiMark, Double>> =

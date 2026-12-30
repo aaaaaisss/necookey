@@ -77,8 +77,9 @@ class PredictionConfigTest {
         val config = PredictionConfig()
 
         assertEquals(6_000, config.completionPenalty(inputLength = 6, readingLength = 9))
+        // 2026-12-30: 補完の頭 2 字は半分の重さ（4000×2＋8000）
         assertEquals(
-            24_000,
+            16_000,
             config.completionPenalty(
                 inputLength = 6,
                 readingLength = 9,
@@ -87,7 +88,7 @@ class PredictionConfigTest {
             ),
         )
         assertEquals(
-            4_500,
+            3_000,
             config.completionPenalty(
                 inputLength = 6,
                 readingLength = 9,

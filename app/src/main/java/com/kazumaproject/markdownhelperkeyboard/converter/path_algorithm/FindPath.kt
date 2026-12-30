@@ -1047,10 +1047,12 @@ class FindPath(
         private val bosNodes: List<Node> = listOf(BOS)
         private const val MAX_BUNSETSU_SPLIT_PATTERNS = 8
         /** 後ろ向き A* の取り出し回数の上限（普段の文は数千回で終わる）。 */
-        private const val MAX_BACKWARD_POPS = 100_000
+        private const val MAX_BACKWARD_POPS = 30_000
+        private const val MAX_BACKWARD_MS = 250L
+        private const val SOFT_BACKWARD_MS = 80L
 
         /** 後ろ向き探索の状態表の上限（配列 8 本 × 100 万枠ほどで止まる）。 */
-        internal const val MAX_STATE_ENTRIES = 400_000
+        internal const val MAX_STATE_ENTRIES = 150_000
 
         /** 上限で打ち切った回数（診断・テスト用）。 */
         @Volatile
@@ -1432,8 +1434,17 @@ class FindPath(
         } ?: return resultFinal
 
         var cancellationPollCounter = 0
+        val searchStartedAt = System.nanoTime()
         while (pQueue.isNotEmpty()) {
-            if (cancellationPollCounter++ and 0x3f == 0) cancellationCheck()
+            if (cancellationPollCounter++ and 0x3f == 0) {
+                cancellationCheck()
+                // 2026-12-30 実機「dddさすがにききき…」で 1 打鍵ごとに数秒: 時間でも打ち切る（候補が出ていれば早めに）。
+                val elapsedMs = (System.nanoTime() - searchStartedAt) / 1_000_000
+                if (elapsedMs > MAX_BACKWARD_MS || (elapsedMs > SOFT_BACKWARD_MS && resultFinal.isNotEmpty())) {
+                    backwardPopCapHits++
+                    break
+                }
+            }
             // 2026-12-30 実機「abc愛上陸」で後ろ向き探索の状態表が際限なく育って OutOfMemoryError（英字・数字の後に固まる正体）。
             // 取り出し回数の上限で打ち切り、それまでに見つかった候補で返す。
             if (cancellationPollCounter > MAX_BACKWARD_POPS) { backwardPopCapHits++; break }
@@ -1516,6 +1527,10 @@ class FindPath(
                 val prevNodes = getPrevNodes(graph, node, i)
 
                 for (prev in prevNodes) {
+                    // 根本原因（2026-12-30、英字・数字の後に固まる/OOM）: 前に繋がるノードが無いノードの f は Int.MAX_VALUE。
+                    // それを足すと桁あふれで大きな負の値になり、たどり着けないノードが「一番安い」扱いになって、
+                    // 後ろ向き探索がそこから際限なく広がっていた。たどり着けない前ノードは使わない。
+                    if (prev.f == Int.MAX_VALUE) continue
                     val edgeCost = getEdgeCost(
                         prev = prev,
                         node = node,
@@ -1584,6 +1599,10 @@ class FindPath(
                 val prevNodes = getPrevNodes(graph, node, i)
 
                 for (prev in prevNodes) {
+                    // 根本原因（2026-12-30、英字・数字の後に固まる/OOM）: 前に繋がるノードが無いノードの f は Int.MAX_VALUE。
+                    // それを足すと桁あふれで大きな負の値になり、たどり着けないノードが「一番安い」扱いになって、
+                    // 後ろ向き探索がそこから際限なく広がっていた。たどり着けない前ノードは使わない。
+                    if (prev.f == Int.MAX_VALUE) continue
                     val edgeCost = getEdgeCost(
                         prev = prev,
                         node = node,
@@ -1737,6 +1756,8 @@ class FindPath(
         element: PathQueueElement,
         scratch: BackwardSearchScratch,
     ) {
+        // BOS からたどり着けないノード（f が Int.MAX_VALUE）は積まない（足すと桁あふれで最優先になる）。
+        if (previousNode.f == Int.MAX_VALUE) return
         val outputPathId = if (previousNode.tango == "BOS") {
             element.outputPathId
         } else {
@@ -2114,8 +2135,17 @@ class FindPath(
             }
 
         var cancellationPollCounter = 0
+        val searchStartedAt = System.nanoTime()
         while (pQueue.isNotEmpty()) {
-            if (cancellationPollCounter++ and 0x3f == 0) cancellationCheck()
+            if (cancellationPollCounter++ and 0x3f == 0) {
+                cancellationCheck()
+                // 2026-12-30 実機「dddさすがにききき…」で 1 打鍵ごとに数秒: 時間でも打ち切る（候補が出ていれば早めに）。
+                val elapsedMs = (System.nanoTime() - searchStartedAt) / 1_000_000
+                if (elapsedMs > MAX_BACKWARD_MS || (elapsedMs > SOFT_BACKWARD_MS && resultFinal.isNotEmpty())) {
+                    backwardPopCapHits++
+                    break
+                }
+            }
             // 2026-12-30 実機「abc愛上陸」で後ろ向き探索の状態表が際限なく育って OutOfMemoryError（英字・数字の後に固まる正体）。
             // 取り出し回数の上限で打ち切り、それまでに見つかった候補で返す。
             if (cancellationPollCounter > MAX_BACKWARD_POPS) { backwardPopCapHits++; break }
@@ -2737,6 +2767,7 @@ class FindPath(
         element: PathQueueElement,
         scratch: BackwardSearchScratch,
     ) {
+        if (previousNode.f == Int.MAX_VALUE) return
         val backwardCost = element.backwardCost + localCost
         val currentNode = element.node
         val splitPathId = if (
