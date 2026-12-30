@@ -3,6 +3,7 @@ package com.kazumaproject.markdownhelperkeyboard.converter.candidatebar
 import com.kazumaproject.markdownhelperkeyboard.learning.history.PredictionQuality
 import com.kazumaproject.markdownhelperkeyboard.learning.nextword.NextWordEntity
 import com.kazumaproject.markdownhelperkeyboard.learning.nextword.NextWordPolicy
+import com.kazumaproject.markdownhelperkeyboard.zeroquery.ZeroQueryNgramEntry
 
 /**
  * 未入力時（ゼロクエリ）の後続候補（2026-12-29）。
@@ -26,6 +27,12 @@ object ZeroQuerySuccessorPolicy {
 
     /** 相手表記一致の最大加点（[NextWordPolicy.rankScore] と同じ尺度）。 */
     const val EXPRESSION_WEIGHT = 1.8
+
+    /** ZQNG 辞書（本家 #1629）のキーの最大長（本家 MAX_CONTEXT_TRIGRAM_KEY_LENGTH）。 */
+    const val MAX_NGRAM_KEY_LENGTH = 16
+
+    /** ZQNG 辞書から足す最大件数（学習済みの後・定番の前）。 */
+    const val MAX_NGRAM_SUGGESTIONS = 8
 
     data class Suggestion(
         val surface: String,
@@ -53,6 +60,7 @@ object ZeroQuerySuccessorPolicy {
         limit: Int = DEFAULT_LIMIT,
         expressionBank: ExpressionBank? = null,
         now: Long = System.currentTimeMillis(),
+        ngram: ((String) -> List<ZeroQueryNgramEntry>)? = null,
     ): List<Suggestion> {
         if (limit <= 0) return emptyList()
         val left = leftContext.substringAfterLast('\n')
@@ -86,6 +94,15 @@ object ZeroQuerySuccessorPolicy {
             result += Suggestion(surface, entry.reading, learned = true)
             if (result.size >= limit) return result
         }
+        // 本家 #1629 ZQNG（Bigram・Trigram・文脈助詞/句読点）: 学習した後続語の後、定番の前に差し込む。
+        if (ngram != null) {
+            for (surface in ngramSuccessors(left, ngram)) {
+                if (surface.length >= 2 && left.endsWith(surface)) continue
+                if (!seen.add(surface)) continue
+                result += Suggestion(surface, surface, learned = false)
+                if (result.size >= limit) return result
+            }
+        }
         val fallback = when {
             last in clauseEnd -> emptyList()
             last in particles -> afterParticle
@@ -97,5 +114,31 @@ object ZeroQuerySuccessorPolicy {
             if (result.size >= limit) break
         }
         return result
+    }
+
+    /**
+     * 左文脈の末尾で ZQNG を引く。キーは確定した語をつないだ表層（本家の Trigram キー = 前の語＋今の語）なので、
+     * 末尾の長い方から [MAX_NGRAM_KEY_LENGTH] 字まで試し、最初に当たったキー（最も長い文脈）の結果を点数順に使う。
+     */
+    internal fun ngramSuccessors(
+        left: String,
+        ngram: (String) -> List<ZeroQueryNgramEntry>,
+    ): List<String> {
+        val maxLength = minOf(MAX_NGRAM_KEY_LENGTH, left.length)
+        for (length in maxLength downTo 1) {
+            val key = left.substring(left.length - length)
+            if (key.first().isWhitespace()) continue
+            val hits = ngram(key)
+            if (hits.isEmpty()) continue
+            return hits
+                .asSequence()
+                .filter { it.value.isNotBlank() }
+                .sortedByDescending { it.score }
+                .map { it.value }
+                .distinct()
+                .take(MAX_NGRAM_SUGGESTIONS)
+                .toList()
+        }
+        return emptyList()
     }
 }

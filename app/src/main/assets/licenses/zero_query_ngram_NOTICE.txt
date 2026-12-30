@@ -1,0 +1,17 @@
+mozc/zero_query/zero_query_ngram.dat (zero-query next-word Bigram & Trigram dictionary)
+
+Taken unchanged from Sumire (KazumaProject/JapaneseKeyboard) v1.7.204, PR #1629.
+Compiled from the `full` track (CC BY-SA 4.0) of KazumaProject/japanese-zero-query-ngram
+(v0.2.0, Hugging Face Datasets commit d438d25be818fdd60c2ab8fa000b2eec347e228b):
+  https://github.com/KazumaProject/japanese-zero-query-ngram
+  https://huggingface.co/datasets/KazumaNaka/japanese-zero-query-ngram
+  License: https://creativecommons.org/licenses/by-sa/4.0/
+  Data terms: https://github.com/KazumaProject/japanese-zero-query-ngram/blob/v0.2.0/LICENSE-DATA.md
+
+Upstream attributions preserved:
+  - HuggingFaceFW/fineweb-2 (ODC-By 1.0 & Common Crawl Terms of Use)
+  - nu-dialogue/real-persona-chat (CC BY-SA 4.0)
+  - llm-jp/llm-jp-chatbot-arena-conversations user prompts (CC BY 4.0)
+  - wikimedia/wikipedia (CC BY-SA 3.0/4.0)
+  - globis-university/aozorabunko-clean modern-orthography public-domain works (CC BY 4.0)
+  - UniDic 2.1.2 (unidic-mecab, Copyright (c) 2011-2017 The UniDic Consortium, BSD 3-Clause License election)

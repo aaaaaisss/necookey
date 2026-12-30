@@ -22,6 +22,7 @@ import com.kazumaproject.markdownhelperkeyboard.setting_activity.other.LicenseDi
 import com.kazumaproject.markdownhelperkeyboard.setting_activity.other.MozcLicense
 import com.kazumaproject.markdownhelperkeyboard.setting_activity.other.NeologdLicense
 import com.kazumaproject.markdownhelperkeyboard.setting_activity.other.WikiLicense
+import com.kazumaproject.markdownhelperkeyboard.setting_activity.other.ZeroQueryNgramLicense
 import com.kazumaproject.markdownhelperkeyboard.setting_activity.other.WikiTextLicense
 import com.kazumaproject.markdownhelperkeyboard.setting_activity.ui.setting.SettingsListCardDecoration
 import com.kazumaproject.markdownhelperkeyboard.setting_activity.ui.setting.SettingsListCards
@@ -167,6 +168,18 @@ class OpenSourceFragment : Fragment() {
                     "https://ja.wikipedia.org/wiki/Wikipedia:%E3%82%A6%E3%82%A3%E3%82%AD%E3%83%9A%E3%83%87%E3%82%A3%E3%82%A2%E3%82%92%E4%BA%8C%E6%AC%A1%E5%88%A9%E7%94%A8%E3%81%99%E3%82%8B",
                     "Wikipedia CC BY-SA",
                     WikiLicense()
+                )
+            )
+        }
+
+        entries += LicenseEntry(ZeroQueryNgramLicense.NAME) {
+            showLicenseDialog(
+                title = ZeroQueryNgramLicense.NAME,
+                notice = Notice(
+                    "japanese-zero-query-ngram (zero_query_ngram.dat)",
+                    ZeroQueryNgramLicense.URL,
+                    "KazumaProject, CC BY-SA 4.0",
+                    ZeroQueryNgramLicense()
                 )
             )
         }

@@ -220,6 +220,8 @@ import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.FullTextC
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.CANDIDATE_TYPE_FULL_TEXT_CHECK
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.PredictionRanker
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.ZeroQuerySuccessorPolicy
+import com.kazumaproject.markdownhelperkeyboard.zeroquery.PackedZeroQueryNgramDictionary
+import com.kazumaproject.markdownhelperkeyboard.zeroquery.ZERO_QUERY_NGRAM_ASSET_PATH
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.StructuredScreenContext
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.ScreenRole
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.ScreenSide
@@ -14779,9 +14781,11 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             ) {
                 return@launch
             }
+            val ngramDictionary = withContext(Dispatchers.IO) { zeroQueryNgramDictionary() }
             val candidates = ZeroQuerySuccessorPolicy.plan(
                 leftContext = leftContext,
                 learned = learned,
+                ngram = ngramDictionary.takeUnless { it.isEmpty }?.let { dict -> dict::lookup },
                 expressionBank = if (screenContextAllowed()) {
                     ScreenContextStore.expressionBank(screenContextPackage(), System.currentTimeMillis())
                 } else {
@@ -14810,6 +14814,21 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 syncNecookeyPredictionRow(candidatesShown = false)
             }
         }
+    }
+
+    @Volatile
+    private var zeroQueryNgramDictionaryCache: PackedZeroQueryNgramDictionary? = null
+
+    /** 本家 #1629 の ZQNG 辞書（assets、約 2MB）。初回だけ読む（IO スレッドから呼ぶ）。読めなければ空。 */
+    private fun zeroQueryNgramDictionary(): PackedZeroQueryNgramDictionary {
+        zeroQueryNgramDictionaryCache?.let { return it }
+        val dict = runCatching {
+            val bytes = assets.open(ZERO_QUERY_NGRAM_ASSET_PATH).use { it.readBytes() }
+            PackedZeroQueryNgramDictionary.read(bytes)
+        }.onFailure { Timber.w(it, "zero-query ngram: load failed") }
+            .getOrDefault(PackedZeroQueryNgramDictionary.EMPTY)
+        zeroQueryNgramDictionaryCache = dict
+        return dict
     }
 
     /** 下段の後続候補タップ: そのまま確定し、後続語の連なりとして学習して次の後続を出す。 */
