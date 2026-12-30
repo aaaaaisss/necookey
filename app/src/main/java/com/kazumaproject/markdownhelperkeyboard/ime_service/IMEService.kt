@@ -15673,9 +15673,17 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
 
     private var s9MarkJob: Job? = null
 
+    /** 実行中の S9 判定の読みと、実行中に来た次の読み（最新だけ残す）。 */
+    private var s9MarkJobInput: String? = null
+    private var s9PendingInput: String? = null
+    private var s9PendingPrimary: Candidate? = null
+
     private fun cancelS9Marks() {
         s9MarkJob?.cancel()
         s9MarkJob = null
+        s9MarkJobInput = null
+        s9PendingInput = null
+        s9PendingPrimary = null
     }
 
     /**
@@ -15908,12 +15916,26 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
      * 学習やユーザー辞書が 1 位の文は走らせない。同じ読み・文脈は 1 回だけ S9 を走らせる（キャッシュ）。
      */
     private fun scheduleS9Marks(input: String, primary: Candidate?) {
-        cancelS9Marks()
         // Hark案D: 打ち始めたら全文チェックの提示は役目を終える（却下として数える）。
         if (input.isNotEmpty()) {
             fullTextCheckJob?.cancel()
             clearFullTextShown(countRejected = true)
         }
+        // 実行中の S9 判定は、読みが伸びただけなら捨てない。native 推論は途中で止められず、
+        // キャンセルしても計算は走り切って結果だけ捨てる形になっていた。最新読みを
+        // pending に残し、実行中ジョブの完了後にそちらを回す（間の読みは間引く）。
+        // 実行中ジョブの自動直しは pin として救済する（適用側）。読みが分岐した
+        // （削除・編集）ときだけ従来どおりキャンセルする。
+        val runningInput = s9MarkJobInput
+        if (s9MarkJob?.isActive == true && runningInput != null) {
+            if (input == runningInput) return
+            if (input.startsWith(runningInput)) {
+                s9PendingInput = input
+                s9PendingPrimary = primary
+                return
+            }
+        }
+        cancelS9Marks()
         if (!isChipBarMode() || currentInputType in passwordTypes) return
         val s9On = S9Engine.marksEnabled(applicationContext)
         refreshPhase1DiagnosticsEnabled()
@@ -15934,7 +15956,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         if (screenContextAllowed()) {
             ScreenContextStore.requestRefreshIfStale(screenContextPackage(), System.currentTimeMillis())
         }
-        s9MarkJob = scope.launch {
+        s9MarkJobInput = input
+        val job = scope.launch {
             delay(S9_MARK_PAUSE_MS)
             if (inputString.value != input) return@launch
             // 停止時pool200再変換（影、既定オフ）: 表示は変えず記録だけ。
@@ -16049,11 +16072,17 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                     if (words != null) S9Engine.setUserWords(words.map { it.reading to it.word }, rev)
                 }
             }
-            val judged = if (judgeOn) S9Engine.judge(applicationContext, feeding.leftContext, input, path.output) else null
+            // 食い違いが無ければ判定（2回目の native 呼び出し）は不要。
+            val differingSpans = AiMarks.allDifferingSpans(input, path.words, top)
+            val judged = if (judgeOn && differingSpans.isNotEmpty()) {
+                S9Engine.judge(applicationContext, feeding.leftContext, input, path.output)
+            } else {
+                null
+            }
             val judgedSpans = if (judged == null) {
                 emptyList()
             } else {
-                AiMarks.judgedSpans(AiMarks.allDifferingSpans(input, path.words, top), judged).filter { (d, _) ->
+                AiMarks.judgedSpans(differingSpans, judged).filter { (d, _) ->
                     path.words.none { w -> w.start < d.end && w.end > d.start && (w.start to w.end) in protectedSpans } &&
                         !AiMarks.isStyleOnly(
                             path.words.filter { w -> w.start < d.end && w.end > d.start }.joinToString("") { it.output },
@@ -16117,7 +16146,21 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             if (marks.isEmpty() && suggestions.isEmpty() && judgeAutoSpans.isEmpty() && negatedPins.isEmpty()) return@launch
             chipBarOpMutex.withLock {
                 val cur = chipBarState ?: return@withLock
-                if (cur.reading != input || inputString.value != input || cur.whole.primary?.output != path.output) return@withLock
+                if (cur.reading != input || inputString.value != input || cur.whole.primary?.output != path.output) {
+                    // 読みが伸びただけなら、自動直しの範囲を pin として残す。次の公開で
+                    // applyS9Pins が新しいチップ列に当て、pending の S9 判定が最新読みで
+                    // 確認し直す。計算結果を丸ごと捨てるより、確信の強い直しだけ引き継ぐ。
+                    if (inputString.value.startsWith(input) && judgeAutoSpans.isNotEmpty()) {
+                        for ((d, _) in judgedSpans) {
+                            if ((d.start to d.end) !in judgeAutoSpans) continue
+                            // 古い読みの末尾に触れる範囲は、伸びた読みで語そのものが変わりうるので引き継がない。
+                            if (d.end >= input.length) continue
+                            s9Pins = s9Pins.filter { it.start != d.start || it.end != d.end } +
+                                S9Pin(d.start, d.end, input.substring(0, d.end), d.surface)
+                        }
+                    }
+                    return@withLock
+                }
                 var next = cur.copy(aiMarks = marks, aiSuggestions = suggestions)
                 var adopted = 0
                 if (negatedPins.isNotEmpty()) {
@@ -16179,6 +16222,25 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                     val row = withContext(Dispatchers.IO) { runCatching { model.lowerRow(next) }.getOrNull() }
                     if (row != null && chipBarState === next) applyChipBarState(input, next, row)
                 }
+            }
+        }
+        s9MarkJob = job
+        job.invokeOnCompletion { cause ->
+            // 実行中に読みが伸びていたら、最新読みで改めて回す。完了ハンドラは任意のスレッドで
+            // 呼ばれうるので、状態の読み書きは scope（Main）に戻してから行う。
+            if (cause != null) return@invokeOnCompletion
+            scope.launch {
+            if (s9MarkJob === job) {
+                s9MarkJob = null
+                s9MarkJobInput = null
+                val pending = s9PendingInput
+                val pendingPrimary = s9PendingPrimary
+                s9PendingInput = null
+                s9PendingPrimary = null
+                if (pending != null && pending == inputString.value) {
+                    scheduleS9Marks(pending, pendingPrimary)
+                }
+            }
             }
         }
     }
