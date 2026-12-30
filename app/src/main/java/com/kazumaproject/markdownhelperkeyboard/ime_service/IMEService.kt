@@ -8179,6 +8179,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             var prevFlag: CandidateShowFlag? = null
             candidateRefreshRequests.collectLatest { request ->
                 deleteLongPressConversionGate.onCandidateRefreshStarted()
+                writeInterruptedGateComposing(request.input)
                 val currentFlag = request.flag
                 val insertString = request.input
                 Timber.d(
@@ -10053,8 +10054,11 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
     private fun applyFirstSuggestion(
         candidate: Candidate
     ) {
+        applyLiveComposingText(getCandidateCommitString(candidate))
+    }
+
+    private fun applyLiveComposingText(commitString: String) {
         beginBatchEdit()
-        val commitString = getCandidateCommitString(candidate)
         lastCandidate = commitString
         val newSpannable = createSpannableWithTail(commitString)
         setComposingTextAfterEdit(
@@ -10087,6 +10091,29 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
      */
     private fun armComposingGate(insertString: String, base: Candidate) {
         composingGate.arm(insertString, base)
+    }
+
+    /**
+     * Main. 本家 #1642: 新しい打鍵 [next] の処理を始める前に、打ち切られた前の打鍵の結果（並べ替えの最終 1 位か、
+     * 無ければラティスの 1 位）を 1 回だけ入力欄に出す。追加で打ったかなは後ろにそのまま付ける。
+     * 前の読みの続きでない・チップを触った・カタカナ変換中なら何もしない。候補欄は古い読みのものを出さない
+     * （選ぶと読みとずれるため）。次の結果で差し替わる。
+     */
+    private fun writeInterruptedGateComposing(next: String) {
+        if (!shouldGateComposing()) return
+        val (previous, candidate) = composingGate.takeInterrupted(next) ?: return
+        heldCandidateUi.drop(previous)
+        if (hasConvertedKatakana || inputString.value != next) return
+        if (isChipBarTouched(previous) || isChipBarTouched(next)) return
+        val addedKana = next.substring(previous.length)
+        val text = getCandidateCommitString(candidate)
+        if (text.isEmpty()) return
+        composingGateWriting = true
+        try {
+            applyLiveComposingText(text + addedKana)
+        } finally {
+            composingGateWriting = false
+        }
     }
 
     private fun clearComposingGate() {
@@ -13026,8 +13053,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
     ) {
         recordCandidateLearning(
             currentInputMode = currentInputMode,
-            originalReading = insertString + stringInTail.get(),
-            segmentReading = insertString,
+            typedOriginalReading = insertString + stringInTail.get(),
+            typedSegmentReading = insertString,
             output = candidateString,
             candidate = candidate,
             candidateIndex = position,
@@ -13145,8 +13172,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         val tail = stringInTail.get()
         recordCandidateLearning(
             currentInputMode = currentInputMode,
-            originalReading = reading + tail,
-            segmentReading = reading,
+            typedOriginalReading = reading + tail,
+            typedSegmentReading = reading,
             output = getCandidateCommitString(candidate),
             candidate = candidate,
             candidateIndex = selectedIndex,
@@ -13170,8 +13197,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 val tail = stringInTail.get()
                 recordCandidateLearning(
                     currentInputMode = currentInputMode,
-                    originalReading = fullReading + tail,
-                    segmentReading = fullReading,
+                    typedOriginalReading = fullReading + tail,
+                    typedSegmentReading = fullReading,
                     output = candidateString,
                     candidate = candidate,
                     candidateIndex = position,
@@ -13182,8 +13209,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         } else if (insertString.length > candidateLength) {
             recordCandidateLearning(
                 currentInputMode = currentInputMode,
-                originalReading = insertString,
-                segmentReading = insertString.substring(0, candidateLength),
+                typedOriginalReading = insertString,
+                typedSegmentReading = insertString.substring(0, candidateLength),
                 output = candidateString,
                 candidate = candidate,
                 candidateIndex = position,
@@ -13279,8 +13306,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
 
     private fun recordCandidateLearning(
         currentInputMode: InputMode,
-        originalReading: String,
-        segmentReading: String,
+        typedOriginalReading: String,
+        typedSegmentReading: String,
         output: String,
         candidate: Candidate,
         candidateIndex: Int,
@@ -13293,15 +13320,27 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         }
         if (!LearningReadingGuard.candidateMatchesReading(
                 candidate = candidate,
-                reading = segmentReading,
+                reading = typedSegmentReading,
                 candidateInput = learningCandidateListInput,
             )
         ) {
             // The candidate was built for another reading (stale list after a same-length edit
             // such as a dakuten toggle). Learning it would pair this reading with that output.
-            Timber.d("learning skipped: candidate %s does not belong to %s", candidate.string, segmentReading)
+            Timber.d("learning skipped: candidate %s does not belong to %s", candidate.string, typedSegmentReading)
             conversionLearningSession.cancel()
             return
+        }
+        // 本家 #1673: 末尾予測（補完）を選んだら、打った読みではなく補完後の読みに結んで覚える。
+        val completion = LearningFragment.completionReading(
+            reading = typedSegmentReading,
+            candidateLength = candidate.length.toInt(),
+            yomi = candidate.yomi,
+        )
+        val segmentReading = completion ?: typedSegmentReading
+        val originalReading = if (completion != null) {
+            completion + typedOriginalReading.removePrefix(typedSegmentReading)
+        } else {
+            typedOriginalReading
         }
         captureLearningSessionLeftContext(originalReading)
         conversionLearningSession.beginIfNeeded(originalReading)
@@ -16758,8 +16797,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 withTopRowLearningInput(input) {
                     recordCandidateLearning(
                         currentInputMode = currentInputModeForSession,
-                        originalReading = input + tail,
-                        segmentReading = input,
+                        typedOriginalReading = input + tail,
+                        typedSegmentReading = input,
                         output = getCandidateCommitString(candidate),
                         candidate = candidate,
                         candidateIndex = 0,

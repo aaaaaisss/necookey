@@ -81,4 +81,28 @@ class ComposingTextGateTest {
         ui.drop("かき") // 最終結果を出した: ラティスの結果は捨てる
         assertNull(ui.take("かき"))
     }
+
+    /** 本家 #1642: 打ち切られた前の読みの結果は、次の読みがその続きのときだけ 1 回出す。 */
+    @Test
+    fun interruptedResultIsTakenOnceWhenNextContinuesReading() {
+        val gate = ComposingTextGate<String>()
+        gate.arm("きょう", "今日")
+        gate.offerFinal("きょう", "京")
+        assertEquals("きょう" to "京", gate.takeInterrupted("きょうは"))
+        assertNull(gate.takeInterrupted("きょうは"))
+        assertNull(gate.flush())
+    }
+
+    @Test
+    fun interruptedResultIsNotTakenForUnrelatedOrShorterReading() {
+        val gate = ComposingTextGate<String>()
+        gate.arm("きょう", "今日")
+        assertNull(gate.takeInterrupted("きょ"))
+        assertNull(gate.takeInterrupted("きょう"))
+        assertNull(gate.takeInterrupted("あした"))
+        // 古いものは次の arm で捨てられる。
+        gate.arm("きょ", "虚")
+        assertNull(gate.takeInterrupted("あしたは"))
+        assertEquals("きょ" to "虚", gate.takeInterrupted("きょう"))
+    }
 }

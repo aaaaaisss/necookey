@@ -16,7 +16,21 @@ data class LearningFragment(
      * not be split into bunsetsu. Such fragments are only learned when they are short.
      */
     val unsplitWhole: Boolean = false,
-)
+) {
+    companion object {
+        /**
+         * 本家 #1673（LearningFragment.fromCandidate）: 末尾予測（補完）の候補は打った読みだけを消費する。
+         * 打った読みに補完後の表記を結んで覚えると、次に同じ読みを打ったとき補完した語尾がもう一度付く。
+         * 補完候補（長さ＝打った読み、読みが打った読みの続き）なら補完後の読みを返す。そうでなければ null。
+         */
+        fun completionReading(reading: String, candidateLength: Int, yomi: String?): String? {
+            if (yomi == null || reading.isEmpty()) return null
+            return yomi.takeIf {
+                candidateLength == reading.length && it.length > reading.length && it.startsWith(reading)
+            }
+        }
+    }
+}
 
 /**
  * Collects every committed fragment until the original reading has been fully committed.

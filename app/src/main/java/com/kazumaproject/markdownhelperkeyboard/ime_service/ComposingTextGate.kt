@@ -67,6 +67,20 @@ class ComposingTextGate<T : Any> {
         return p.input to (p.final ?: p.base)
     }
 
+    /**
+     * 本家 #1642（PendingLiveRanking / finishInterruptedLiveRanking）: 次の打鍵で並べ替えが打ち切られた。
+     * 待っていた読みを [next] がそのまま延ばしている（前の読み＋追加のかな）ときだけ、（前の読み, 書くもの）を
+     * 1 回だけ返して閉じる。速く打ち続けても入力欄が何も変わらないままにならないようにする。
+     * 読みが続いていない（削除・別の読み）・同じ読みのときは何も返さず、待ちもそのまま（次の [arm] が捨てる）。
+     */
+    @Synchronized
+    fun takeInterrupted(next: String): Pair<String, T>? {
+        val p = pending ?: return null
+        if (p.input.isEmpty() || next.length <= p.input.length || !next.startsWith(p.input)) return null
+        pending = null
+        return p.input to (p.final ?: p.base)
+    }
+
     /** ほかの経路が入力欄を書いた・確定した・入力が空になった: 待ちを捨てる（何も書かない）。 */
     @Synchronized
     fun clear() {
