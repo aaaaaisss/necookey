@@ -14692,6 +14692,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                         inputString.value == insertString && !isChipBarTouched(insertString)
                 }
             }
+            val rerankStartMs = SystemClock.uptimeMillis()
             val outcome = try {
                 runSumireLmStep(insertString, sumireTop, context, conversion, screenPair, rerank)
             } catch (e: CancellationException) {
@@ -14700,6 +14701,12 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 Timber.e(e, "sumire-lm rerank (two-row) failed")
                 null
             }
+            // 候補欄・入力欄はこの並べ替え（pool クエリ＋採点）が終わるまで門で待つ。
+            // 予測/変換と同じ読み長バケットで測り、待ち時間の内訳を見えるようにする。
+            Phase1Diagnostics.recordKeystrokeLatency(
+                insertString.length,
+                rerankMs = SystemClock.uptimeMillis() - rerankStartMs,
+            )
             if (outcome == null) {
                 // 失敗・使えない: 持っていたラティスの結果を今 1 回出す
                 if (stillCurrent()) releaseHeldRerankResult(insertString)
@@ -17832,42 +17839,51 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         token: CandidateRequestToken,
         nBestOverride: Int? = null,
         coreResultSink: ((KanaKanjiQueryResult) -> Unit)? = null,
-    ): List<Candidate> {
+    ): List<Candidate> = coroutineScope {
+        // 補助候補（ユーザー辞書・学習辞書・ローマ字）の取得を変換エンジンと並行させる。
+        // 以前はユーザー辞書 → 学習辞書を直列に引いてからエンジンを起動していたため、
+        // 毎打鍵、エンジン開始前に Room の待ち時間が上乗せされていた
+        // （getSuggestionList 側は既に並行化されている）。候補の内容・順序は不変。
         // 同じ打鍵の予測（getSuggestionList）で同じ読み・同じ件数・ユーザー辞書の版が同じなら、その結果をそのまま使う（lean-1211）。
         val sharedUserDictionary = lastUserDictionaryPrefixLookup?.takeIf {
             it.token === token && it.input == insertString &&
                 it.revision == userDictionaryRepository.conversionRevision &&
                 it.limit == userDictionaryPredictionCandidateLimit
         }
-        val resultFromUserDictionary = if (isUserDictionaryEnable == true) {
-            if (sharedUserDictionary != null) sharedUserDictionary.result
-            else withContext(Dispatchers.IO) {
-                val prefixMatchNumber = (userDictionaryPrefixMatchNumber ?: 2) - 1
-                if (insertString.length <= prefixMatchNumber) return@withContext emptyList<Candidate>()
-                userDictionaryRepository.searchByReadingPrefixSuspend(
-                    prefix = insertString, limit = userDictionaryPredictionCandidateLimit
-                ).map {
-                    Candidate(
-                        string = it.word,
-                        type = CANDIDATE_TYPE_USER_DICTIONARY,
-                        length = (it.reading.length).toUByte(),
-                        score = it.posScore
-                    )
-                }.sortedWith(userDictionaryExactFirst(insertString))
+        val userDictionaryDeferred = async(Dispatchers.IO) {
+            if (isUserDictionaryEnable == true) {
+                if (sharedUserDictionary != null) sharedUserDictionary.result
+                else {
+                    val prefixMatchNumber = (userDictionaryPrefixMatchNumber ?: 2) - 1
+                    if (insertString.length <= prefixMatchNumber) {
+                        emptyList()
+                    } else {
+                        userDictionaryRepository.searchByReadingPrefixSuspend(
+                            prefix = insertString, limit = userDictionaryPredictionCandidateLimit
+                        ).map {
+                            Candidate(
+                                string = it.word,
+                                type = CANDIDATE_TYPE_USER_DICTIONARY,
+                                length = (it.reading.length).toUByte(),
+                                score = it.posScore
+                            )
+                        }.sortedWith(userDictionaryExactFirst(insertString))
+                    }
+                }
+            } else {
+                emptyList()
             }
-        } else {
-            emptyList()
         }
 
-
         val suggestionLearnRepository = learnedRepositoryForSuggestion()
-        val resultFromLearnDictionary =
+        val learnDictionaryDeferred = async(Dispatchers.IO) {
             if (enablePredictionSearchLearnDictionaryPreference == true &&
                 suggestionLearnRepository != null
             ) {
-                withContext(Dispatchers.IO) {
-                    val prefixMatchNumber = (learnPredictionPreference ?: 2) - 1
-                    if (insertString.length <= prefixMatchNumber) return@withContext emptyList<Candidate>()
+                val prefixMatchNumber = (learnPredictionPreference ?: 2) - 1
+                if (insertString.length <= prefixMatchNumber) {
+                    emptyList()
+                } else {
                     suggestionLearnRepository.predictiveSearchByInput(
                         prefix = insertString, limit = learnDictionaryPredictionCandidateLimit
                     ).map {
@@ -17883,10 +17899,19 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             } else {
                 emptyList()
             }
+        }
+
+        val romajiDeferred = async(Dispatchers.Default) {
+            if (conversionCandidatesRomajiEnablePreference == true) {
+                getRomajiCandidates(insertString = insertString)
+            } else {
+                emptyList()
+            }
+        }
 
         val ngWords: List<NgWord> =
             if (isNgWordEnable == true) ngWordsList.value else emptyList()
-        val coreResult = withContext(kanaKanjiConversionDispatcher) {
+        val coreResultDeferred = async(kanaKanjiConversionDispatcher) {
             queryKanaKanjiCore(
                 input = insertString,
                 mode = CandidateQueryMode.CONVERSION,
@@ -17894,18 +17919,15 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 nOverride = nBestOverride,
             )
         }
+        val coreResult = coreResultDeferred.await()
         coreResultSink?.invoke(coreResult)
+        val resultFromUserDictionary = userDictionaryDeferred.await()
+        val resultFromLearnDictionary = learnDictionaryDeferred.await()
         val engineResult = coreResult.bunsetsuResult
         val engineCandidates = coreResult.candidates
 
-        val result = if (conversionCandidatesRomajiEnablePreference == true) {
-            val romajiConversionResultList: List<Candidate> = withContext(Dispatchers.Default) {
-                getRomajiCandidates(insertString = insertString)
-            }
-            resultFromLearnDictionary + resultFromUserDictionary + engineCandidates + romajiConversionResultList
-        } else {
-            resultFromLearnDictionary + resultFromUserDictionary + engineCandidates
-        }
+        val result = resultFromLearnDictionary + resultFromUserDictionary +
+            engineCandidates + romajiDeferred.await()
 
         val filteredCandidates = result.filter { candidate ->
             !NgWordMatcher.matchesAny(insertString, candidate.string, ngWords)
@@ -17926,7 +17948,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             )
         }
 
-        return orderedCandidates
+        orderedCandidates
     }
 
     private fun shouldCollectCandidateRubySegments(): Boolean =

@@ -73,6 +73,7 @@ object Phase1Diagnostics {
     // バケット: <=8 / 9-16 / 17-32 / 33+。数字のみ、サンプル上限は MAX_SAMPLES。
     private val keystrokePredictionMs = Array(4) { ArrayList<Long>() }
     private val keystrokeConversionMs = Array(4) { ArrayList<Long>() }
+    private val keystrokeRerankMs = Array(4) { ArrayList<Long>() }
     private val keystrokeStale = IntArray(4)
     private val keystrokePredictionSkipped = IntArray(4)
     private val acceptance = HashMap<Provenance, IntArray>() // [accepted, rejected]
@@ -160,6 +161,7 @@ object Phase1Diagnostics {
         s9Ms.clear(); pauseMs.clear(); acceptance.clear()
         keystrokePredictionMs.forEach { it.clear() }
         keystrokeConversionMs.forEach { it.clear() }
+        keystrokeRerankMs.forEach { it.clear() }
         keystrokeStale.fill(0); keystrokePredictionSkipped.fill(0)
         teacherReading = null; teacherPending.clear()
         teacherShown = 0; teacherExplicitClassical = 0; teacherImplicitByRoute.clear()
@@ -309,6 +311,7 @@ object Phase1Diagnostics {
         predictionMs: Long? = null,
         conversionMs: Long? = null,
         predictionEngineSkipped: Boolean = false,
+        rerankMs: Long? = null,
     ) {
         if (!enabled || readingLength <= 0) return
         synchronized(lock) {
@@ -322,6 +325,11 @@ object Phase1Diagnostics {
                 keystrokeConversionMs[b].size < MAX_SAMPLES
             ) {
                 keystrokeConversionMs[b] += conversionMs
+            }
+            if (rerankMs != null && rerankMs >= 0 &&
+                keystrokeRerankMs[b].size < MAX_SAMPLES
+            ) {
+                keystrokeRerankMs[b] += rerankMs
             }
             if (predictionEngineSkipped) keystrokePredictionSkipped[b]++
         }
@@ -752,10 +760,13 @@ object Phase1Diagnostics {
             "keystroke_ms: " + keystrokeLabels.indices.joinToString("; ") { b ->
                 val pred = keystrokePredictionMs[b]
                 val conv = keystrokeConversionMs[b]
+                val rerank = keystrokeRerankMs[b]
                 "${keystrokeLabels[b]} pred_n=${pred.size} pred_p50=${percentile(pred, 0.50)} " +
                     "pred_p95=${percentile(pred, 0.95)} pred_skip=${keystrokePredictionSkipped[b]} " +
                     "conv_n=${conv.size} conv_p50=${percentile(conv, 0.50)} " +
-                    "conv_p95=${percentile(conv, 0.95)} stale=${keystrokeStale[b]}"
+                    "conv_p95=${percentile(conv, 0.95)} " +
+                    "rerank_n=${rerank.size} rerank_p50=${percentile(rerank, 0.50)} " +
+                    "rerank_p95=${percentile(rerank, 0.95)} stale=${keystrokeStale[b]}"
             }
         )
         for (p in Provenance.values()) {
