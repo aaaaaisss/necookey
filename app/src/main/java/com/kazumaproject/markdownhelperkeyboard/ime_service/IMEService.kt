@@ -1531,6 +1531,9 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
          * （ラティスの 1 位を書き、並べ替えの 1 位が違えばもう一度書き換える）。
          */
         private const val RERANK_COMPOSING_GATE_ENABLED = true
+
+        /** 門の安全弁（ms）。並べ替えがこれを超えたときだけ持っていたラティスの結果を先に出す（2026-12-14 に通常の期限は外した経緯あり。凍結防止のみ）。 */
+        private const val RERANK_HOLD_DEADLINE_MS = 250L
         private const val PAGE_SIZE: Int = 5
         /** Height of necookey's bottom (prediction) candidate row. */
         private const val NECOOKEY_PREDICTION_ROW_HEIGHT_DP = 44
@@ -14693,6 +14696,13 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 }
             }
             val rerankStartMs = SystemClock.uptimeMillis()
+            val deadlineJob = scope.launch {
+                delay(RERANK_HOLD_DEADLINE_MS)
+                if (stillCurrent() && heldCandidateUi.isHolding(insertString)) {
+                    Timber.d("rerank hold deadline: releasing lattice result")
+                    releaseHeldRerankResult(insertString)
+                }
+            }
             val outcome = try {
                 runSumireLmStep(insertString, sumireTop, context, conversion, screenPair, rerank)
             } catch (e: CancellationException) {
@@ -14700,6 +14710,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             } catch (e: Exception) {
                 Timber.e(e, "sumire-lm rerank (two-row) failed")
                 null
+            } finally {
+                deadlineJob.cancel()
             }
             // 候補欄・入力欄はこの並べ替え（pool クエリ＋採点）が終わるまで門で待つ。
             // 予測/変換と同じ読み長バケットで測り、待ち時間の内訳を見えるようにする。
