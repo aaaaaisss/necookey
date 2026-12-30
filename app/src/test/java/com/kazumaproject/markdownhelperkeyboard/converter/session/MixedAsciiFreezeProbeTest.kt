@@ -19,12 +19,12 @@ class MixedAsciiFreezeProbeTest {
         input = input,
         mode = mode,
         bunsetsuSeparation = true,
-        n = 4,
-        mozcUtPersonName = false,
-        mozcUtPlaces = false,
-        mozcUtWiki = false,
-        mozcUtNeologd = false,
-        mozcUtWeb = false,
+        n = 30,
+        mozcUtPersonName = true,
+        mozcUtPlaces = true,
+        mozcUtWiki = true,
+        mozcUtNeologd = true,
+        mozcUtWeb = true,
         userDictionaryRepository = repo,
         learnRepository = null,
         beamWidth = 20,
@@ -40,6 +40,10 @@ class MixedAsciiFreezeProbeTest {
         }
         val session = KanaKanjiConversionSession(engine)
         val texts = listOf(
+            "abcあいうえおかきくけこ",
+            "aaaああああいいいい",
+            "abcあいじょうりく",
+            "abcdefあいじょうりくしたよ",
             "apkなんかいもやったけど",
             "pcもってきてね",
             "14けんのみせにいった",
@@ -58,13 +62,13 @@ class MixedAsciiFreezeProbeTest {
                     val f = ex.submit<Int> { runBlocking { session.query(request(r, mode, repo)).candidates.size } }
                     val res = try { f.get(8, TimeUnit.SECONDS).toString() } catch (e: TimeoutException) { f.cancel(true); "TIMEOUT" } catch (e: Exception) { "ERR ${e.cause ?: e}" }
                     val ms = (System.nanoTime() - t0) / 1_000_000
-                    println("FREEZEPROBE\t$mode\t$r\t${ms}ms\t$res")
+                    println("FREEZEPROBE\t$mode\t$r\t${ms}ms\t$res\tcap=${com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.FindPath.backwardPopCapHits}")
                     if (res == "TIMEOUT") return
                 }
                 val t1 = System.nanoTime()
                 val f = ex.submit<Int> { runBlocking { session.queryRerankPool(request(r, CandidateQueryMode.CONVERSION, repo), 30).candidates.size } }
                 val res = try { f.get(8, TimeUnit.SECONDS).toString() } catch (e: TimeoutException) { f.cancel(true); "TIMEOUT" } catch (e: Exception) { "ERR ${e.cause ?: e}" }
-                println("FREEZEPROBE\tPOOL\t$r\t${(System.nanoTime() - t1) / 1_000_000}ms\t$res")
+                println("FREEZEPROBE\tPOOL\t$r\t${(System.nanoTime() - t1) / 1_000_000}ms\t$res\tcap=${com.kazumaproject.markdownhelperkeyboard.converter.path_algorithm.FindPath.backwardPopCapHits}")
                 if (res == "TIMEOUT") return
             }
         }

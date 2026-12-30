@@ -718,6 +718,8 @@ class FindPath(
                 }
                 slot = (slot + 1) and (stamps.size - 1)
             }
+            // 状態表の上限（2026-12-30 実機 OOM: 英字混じりの読みで表が 800 万枠まで育った）。超えたら新しい状態は積まない。
+            if (entryCount >= MAX_STATE_ENTRIES) return false
             stamps[slot] = generation
             this.nodeIdentity[slot] = nodeIdentity
             this.nextIdentity1[slot] = nextIdentity1
@@ -1044,6 +1046,16 @@ class FindPath(
         private val defaultNgramRuleScorer: NgramRuleScorer = NgramRuleScorer.createDefault()
         private val bosNodes: List<Node> = listOf(BOS)
         private const val MAX_BUNSETSU_SPLIT_PATTERNS = 8
+        /** 後ろ向き A* の取り出し回数の上限（普段の文は数千回で終わる）。 */
+        private const val MAX_BACKWARD_POPS = 100_000
+
+        /** 後ろ向き探索の状態表の上限（配列 8 本 × 100 万枠ほどで止まる）。 */
+        internal const val MAX_STATE_ENTRIES = 400_000
+
+        /** 上限で打ち切った回数（診断・テスト用）。 */
+        @Volatile
+        @JvmStatic
+        var backwardPopCapHits: Int = 0
 
         /** 文節チップ: 元の区切り規則に戻す（NK_CHIP_V0=1）。 */
         @Volatile
@@ -1422,6 +1434,9 @@ class FindPath(
         var cancellationPollCounter = 0
         while (pQueue.isNotEmpty()) {
             if (cancellationPollCounter++ and 0x3f == 0) cancellationCheck()
+            // 2026-12-30 実機「abc愛上陸」で後ろ向き探索の状態表が際限なく育って OutOfMemoryError（英字・数字の後に固まる正体）。
+            // 取り出し回数の上限で打ち切り、それまでに見つかった候補で返す。
+            if (cancellationPollCounter > MAX_BACKWARD_POPS) { backwardPopCapHits++; break }
             val element = pQueue.poll() ?: break
             val currentNode = element.node
             if (!isCurrentBestBackwardState(element, searchScratch)) continue
@@ -2101,6 +2116,9 @@ class FindPath(
         var cancellationPollCounter = 0
         while (pQueue.isNotEmpty()) {
             if (cancellationPollCounter++ and 0x3f == 0) cancellationCheck()
+            // 2026-12-30 実機「abc愛上陸」で後ろ向き探索の状態表が際限なく育って OutOfMemoryError（英字・数字の後に固まる正体）。
+            // 取り出し回数の上限で打ち切り、それまでに見つかった候補で返す。
+            if (cancellationPollCounter > MAX_BACKWARD_POPS) { backwardPopCapHits++; break }
             val element = pQueue.poll() ?: break
             val currentNode = element.node
             if (!isCurrentBestBackwardState(element, searchScratch)) continue
