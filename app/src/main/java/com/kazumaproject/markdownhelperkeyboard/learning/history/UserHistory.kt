@@ -58,6 +58,11 @@ class UserHistory(
      * 同点のときは今までどおり先に入った方が勝つ。[predictions] を書き換えるところは必ず [predSet]/[predRemove] を通す。
      */
     private val predIndex = java.util.TreeMap<String, HashMap<String, Long>>()
+    /**
+     * 利用者が候補タップなどで明示的に選んだ（読み, 表記）→ 最後に選んだ時刻（2026-12-30）。1 位をそのまま確定した
+     * （素通り）ものや自動直しは入れない。S9 の保護で「1 回でも守る」根拠に使う。保存は "E" 行（古い版は読み飛ばす）。
+     */
+    private val explicitPicks = LinkedHashMap<Pair<String, String>, Long>()
     private var predSeq = 0L
 
     private fun predSet(key: Pair<String, String>, st: PredStat) {
@@ -205,13 +210,17 @@ class UserHistory(
      * 確定を覚える。[shown] = 最初に出した変換の区間（ユーザーが見たもの）、[committed] = 確定した区間（チップ）。
      * 区間はどちらも読みを隙間なく覆うこと（覆っていなければ何もしない）。直した区間が 1 つも無ければ既定の確定として扱う。
      */
-    fun learn(reading: String, shown: List<Seg>, committed: List<Seg>, now: Long) {
+    fun learn(reading: String, shown: List<Seg>, committed: List<Seg>, now: Long, explicit: List<Seg> = emptyList()) {
         if (reading.isEmpty()) return
         if (!covers(reading, shown) || !covers(reading, committed)) return
         val j = ArrayList<() -> Unit>()
         journal = j
         try {
             learnInternal(reading, shown, committed, now)
+            for (seg in explicit) {
+                if (seg.start < 0 || seg.end > reading.length || seg.start >= seg.end) continue
+                noteExplicitPick(reading.substring(seg.start, seg.end), seg.surface, now)
+            }
             // 直された形（変換ミス）を覚えた予測は、確定のたびにまとめて落とす。
             // 一個ずつ長押しで消さなくても、直す行為そのものが掃除になる。
             val shownSurface = shown.joinToString("") { it.surface }
@@ -400,6 +409,7 @@ class UserHistory(
         for (key in byReading[reading].orEmpty().toList()) if (key.surface == surface) removeItemRaw(key)
         if (whole[reading]?.surface == surface) whole.remove(reading)
         accepted[reading]?.remove(surface)
+        explicitPicks.remove(reading to surface)
         if (reading.isEmpty() || surface.isEmpty()) {
             return if (predictions.containsKey(reading to surface)) {
                 predRemove(reading to surface); 1
@@ -432,6 +442,20 @@ class UserHistory(
         return free.count.toDouble() / (free.count + conflictCount)
     }
 
+    /** 明示選択の印を付ける（[explicitPicks]）。取り消し（[revertLast]）できるよう journal に積む。 */
+    fun noteExplicitPick(reading: String, surface: String, now: Long) {
+        if (reading.isEmpty() || surface.isEmpty()) return
+        val key = reading to surface
+        val old = explicitPicks[key]
+        journal?.add { if (old == null) explicitPicks.remove(key) else explicitPicks[key] = old }
+        explicitPicks.remove(key)
+        explicitPicks[key] = now
+        while (explicitPicks.size > itemCapacity) explicitPicks.remove(explicitPicks.keys.first())
+    }
+
+    /** 候補タップなどで明示的に選んだことがあるか（素通りの確定・自動直しでは真にならない）。 */
+    fun explicitlyChosen(reading: String, surface: String): Boolean = explicitPicks.containsKey(reading to surface)
+
     fun timesUsed(reading: String, surface: String): Int {
         var n = accepted[reading]?.get(surface)?.count ?: 0
         byReading[reading]?.forEach { item -> if (item.surface == surface) n = maxOf(n, items[item]?.count ?: 0) }
@@ -446,6 +470,7 @@ class UserHistory(
 
     fun clear() {
         items.clear(); byReading.clear(); accepted.clear(); whole.clear(); symbolPicks.clear(); predictions.clear(); predIndex.clear()
+        explicitPicks.clear()
         lastJournal = emptyList()
     }
 
@@ -637,6 +662,7 @@ class UserHistory(
         for ((r, v) in whole) appendLine(listOf("W", r, v.surface, v.time, v.segs.joinToString("\u001F") { "${it.start}:${it.end}:${it.surface}" }).joinToString("\t"))
         for ((k, n) in symbolPicks) appendLine(listOf("S", k.first, k.second, n).joinToString("\t"))
         for ((k, v) in predictions) appendLine(listOf("P", k.first, k.second, v.time, v.count, v.unused).joinToString("\t"))
+        for ((k, t) in explicitPicks) appendLine(listOf("E", k.first, k.second, t).joinToString("\t"))
     }
 
     fun loadFrom(text: String) {
@@ -660,6 +686,7 @@ class UserHistory(
                         whole[c[1]] = Whole(c[2], c[3].toLong(), segs)
                     }
                     "S" -> if (c.size >= 4) symbolPicks[c[1] to c[2]] = c[3].toInt()
+                    "E" -> if (c.size >= 4) explicitPicks[c[1] to c[2]] = c[3].toLong()
                     "P" -> if (c.size >= 6) predSet(c[1] to c[2], PredStat(c[3].toLong(), c[4].toInt(), c[5].toInt()))
                 }
             } catch (e: NumberFormatException) {

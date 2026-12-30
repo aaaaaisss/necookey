@@ -80,14 +80,20 @@ object UserHistoryStage {
     }
 
     /** 確定（[shown] = 最初に出したチップ、[committed] = 確定したチップ。いずれも読みの区間と表記）。 */
-    fun learn(reading: String, shown: List<UserHistory.Seg>, committed: List<UserHistory.Seg>): Boolean {
+    /** [explicit] = 確定したチップのうち利用者が候補タップなどで明示的に選んだ区間（S9 保護の「1 回でも守る」根拠）。 */
+    fun learn(
+        reading: String,
+        shown: List<UserHistory.Seg>,
+        committed: List<UserHistory.Seg>,
+        explicit: List<UserHistory.Seg> = emptyList(),
+    ): Boolean {
         if (!enabled) return false
         val now = clock()
         synchronized(shared) {
             val committedText = committed.joinToString("") { it.surface }
             lastPrediction?.let { (r, s) -> if (!reading.startsWith(r) || !committedText.startsWith(s)) shared.predictionIgnored(r, s) }
             lastPrediction = null
-            shared.learn(reading, shown, committed, now)
+            shared.learn(reading, shown, committed, now, explicit)
         }
         return true
     }
@@ -105,6 +111,10 @@ object UserHistoryStage {
 
     /** その読み・表記を確定で使った回数（文脈つき項目・確定表記・全文・予測の最大）。 */
     fun timesUsed(reading: String, surface: String): Int = synchronized(shared) { shared.timesUsed(reading, surface) }
+
+    /** 候補タップなどで明示的に選んだことがあるか（素通りの確定・自動直しは含まない）。 */
+    fun explicitlyChosen(reading: String, surface: String): Boolean =
+        synchronized(shared) { shared.explicitlyChosen(reading, surface) }
 
     /** 表記好み学習の設定（既定オフ）。IMEService が設定値を反映する。 */
     var notationPreferenceEnabled: Boolean

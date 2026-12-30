@@ -9060,6 +9060,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         insertString: String,
         segments: List<CandidateConversionSegment>,
         minUsage: Int = 1,
+        // 使用回数が [minUsage] 未満でも守る（読み, 表記）。S9 保護の「明示選択は 1 回でも」用。
+        protectAnyway: (String, String) -> Boolean = { _, _ -> false },
     ): Set<Pair<Int, Int>> {
         val repo = learnedRepositoryForSuggestion() ?: return emptySet()
         val now = LearningScorePolicy.clock()
@@ -9073,7 +9075,10 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 Timber.w(e, "screen-pair: learned lookup failed")
                 emptyList()
             }
-            rows.map { it.out to (it.usageCount >= minUsage && LearningScorePolicy.isLive(it.score, it.usageCount, it.lastUsedAt, now)) }
+            rows.map {
+                it.out to ((it.usageCount >= minUsage || protectAnyway(reading, it.out)) &&
+                    LearningScorePolicy.isLive(it.score, it.usageCount, it.lastUsedAt, now))
+            }
         }
         return LearnedSpanMatcher.find(insertString, segments) { reading, output ->
             live(reading).any { (o, ok) -> ok && o == output }
@@ -16555,9 +16560,11 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         fun add(span: Pair<Int, Int>, source: String) {
             out.getOrPut(span) { LinkedHashSet() } += source
         }
-        // 2026-12-30「返還」: 1 回確定しただけ（1 位をそのまま確定して覚えた誤りを含む）の学習・履歴は守らない。
-        // 2 回以上使った語だけ S9 の判定から守る。
-        runCatching { learnedSpans(input, segments, minUsage = S9_PROTECT_MIN_USES) }
+        // 2026-12-30「返還」: 1 位をそのまま確定して（素通りで）覚えた学習・履歴は 2 回以上使った語だけ守る。
+        // 候補タップなどで明示的に選んだ語は 1 回でも守る（[UserHistoryStage.explicitlyChosen]）。
+        runCatching {
+            learnedSpans(input, segments, minUsage = S9_PROTECT_MIN_USES, protectAnyway = UserHistoryStage::explicitlyChosen)
+        }
             .onFailure { if (it is CancellationException) throw it }
             .getOrDefault(emptySet())
             .forEach { add(it, "learned_dictionary") }
@@ -16587,7 +16594,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             output in userCache[reading].orEmpty()
         }.forEach { add(it, "user_dictionary") }
         LearnedSpanMatcher.find(input, segments) { reading, output ->
-            UserHistoryStage.timesUsed(reading, output) >= S9_PROTECT_MIN_USES
+            UserHistoryStage.timesUsed(reading, output) >= S9_PROTECT_MIN_USES ||
+                UserHistoryStage.explicitlyChosen(reading, output)
         }.forEach { add(it, "history") }
         val wholeOutput = words.joinToString("") { it.output }
         when (primary?.type) {
@@ -16597,7 +16605,9 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         if (wholeOutput in userCache[input].orEmpty()) {
             words.forEach { add(it.start to it.end, "user_dictionary") }
         }
-        if (UserHistoryStage.timesUsed(input, wholeOutput) >= S9_PROTECT_MIN_USES) {
+        if (UserHistoryStage.timesUsed(input, wholeOutput) >= S9_PROTECT_MIN_USES ||
+            UserHistoryStage.explicitlyChosen(input, wholeOutput)
+        ) {
             words.forEach { add(it.start to it.end, "history") }
         }
         // 確定表記は単語＋並び＋全文で渡す（判別器側の照合用）。
@@ -17203,6 +17213,9 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             state.reading,
             initial.map { UserHistory.Seg(it.start, it.end, it.output) },
             state.chips.map { UserHistory.Seg(it.start, it.end, it.output) },
+            // 利用者が候補タップ・印タップで選んだチップ（自動直しは元の origin に戻すので入らない）。
+            explicit = state.chips.filter { it.origin == Chip.Origin.PICKED }
+                .map { UserHistory.Seg(it.start, it.end, it.output) },
         )
         if (learned) saveUserHistory()
     }

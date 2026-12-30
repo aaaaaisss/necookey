@@ -196,4 +196,34 @@ class UserHistoryTest {
         }
         assertEquals(8, h.itemCount)
     }
+
+    @Test
+    fun explicitPickIsMarkedButPassThroughIsNot() {
+        // S9 保護（2026-12-30）: 候補タップで明示的に選んだ語は 1 回で印が付き、素通りの確定では付かない。
+        val h = UserHistory()
+        val shown = segs("きしゃが|きた", "汽車が|来た")
+        val committed = segs("きしゃが|きた", "記者が|来た")
+        h.learn("きしゃがきた", shown, committed, t0, explicit = listOf(Seg(0, 4, "記者が")))
+        assertTrue(h.explicitlyChosen("きしゃが", "記者が"))
+        assertTrue(!h.explicitlyChosen("きた", "来た"))
+        // 素通り（明示なし）: 回数は増えても印は付かない。
+        val pass = segs("あめが|ふる", "雨が|降る")
+        h.learn("あめがふる", pass, pass, t0)
+        assertTrue(!h.explicitlyChosen("あめが", "雨が"))
+        // 保存・復元で残り、取り消しで消え、長押し削除でも消える。
+        val h2 = UserHistory()
+        h2.loadFrom(h.serialize())
+        assertTrue(h2.explicitlyChosen("きしゃが", "記者が"))
+        h2.forget("きしゃが", "記者が")
+        assertTrue(!h2.explicitlyChosen("きしゃが", "記者が"))
+        val h3 = UserHistory()
+        h3.learn("きしゃがきた", shown, committed, t0, explicit = listOf(Seg(0, 4, "記者が")))
+        h3.revertLast()
+        assertTrue(!h3.explicitlyChosen("きしゃが", "記者が"))
+        // 古い保存（E 行なし）も読める。
+        val old = h.serialize().lineSequence().filterNot { it.startsWith("E\t") }.joinToString("\n")
+        val h4 = UserHistory()
+        h4.loadFrom(old)
+        assertTrue(!h4.explicitlyChosen("きしゃが", "記者が"))
+    }
 }
