@@ -2,11 +2,12 @@ package com.kazumaproject.markdownhelperkeyboard.ime_service.screen_context
 
 import android.accessibilityservice.AccessibilityService
 import android.os.Handler
-import android.os.Looper
+import android.os.HandlerThread
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.preference.PreferenceManager
+import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.Phase1Diagnostics
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.ScreenContextStore
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.ScreenNodeFilter
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.StructuredScreenContext
@@ -24,12 +25,16 @@ import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.Structure
 class ScreenContextAccessibilityService : AccessibilityService() {
     companion object {
         const val PREF_KEY = "screen_context_accessibility_preference"
-        private const val THROTTLE_MS = 500L
+        // 打鍵中は画面が変わり続けるので、変化が止まってから読む（デバウンス）。
+        // 従来は500ms間隔で打鍵の合間にも読み、文字の多い画面で重かった。
+        private const val DEBOUNCE_MS = 800L
+        /** 画面が変わり続けても（アニメーション・流れるチャット）この時間内には必ず読む。 */
+        private const val MAX_WAIT_MS = 2500L
         /** 一時的な読み取り失敗（ウィンドウ遷移中など）の再試行。次のイベントが来ない画面で古いまま止まらない。 */
         private const val RETRY_MS = 700L
         private const val MAX_RETRIES = 2
         /** 1 回に見るノードの数（UI のノードは文字数に数えなくなったので 600 → 1000、2026-12-13）。 */
-        private const val MAX_NODES = 1000
+        private const val MAX_NODES = 400
         /** 選ぶ前に集める文字数の上限（本文だけにしてから [MAX_CHARS] に収める）。 */
         private const val MAX_RAW_CHARS = 3 * ScreenContextStore.MAX_SCREEN_CHARS
         private const val MAX_DEPTH = 40
@@ -55,12 +60,19 @@ class ScreenContextAccessibilityService : AccessibilityService() {
         }
     }
 
-    private val handler = Handler(Looper.getMainLooper())
-    private var scheduled = false
+    // 読み取り（ノード走査のIPC・解析）はメインスレッドでやらない。
+    private val thread = HandlerThread("screen-context").apply { start() }
+    private val handler = Handler(thread.looper)
+    private var lastNodeHash: Int = 0
+    private var lastNodePkg: String = ""
+    @Volatile private var scheduled = false
+    /** 先送り中の最初のイベント時刻（0 = 先送りなし）。デバウンスの飢餓を防ぐ。 */
+    @Volatile private var pendingSince = 0L
     private var lastRun = 0L
     private var retries = 0
     private val runnable = Runnable {
         scheduled = false
+        pendingSince = 0L
         lastRun = SystemClock.uptimeMillis()
         captureSafely()
     }
@@ -95,13 +107,17 @@ class ScreenContextAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event == null || scheduled) return
+        if (event == null) return
         if (!ScreenContextStore.keyboardVisible) return
         val target = ScreenContextStore.inputPackage
         if (target.isEmpty() || event.packageName?.toString() != target) return
-        val wait = (lastRun + THROTTLE_MS - SystemClock.uptimeMillis()).coerceIn(0L, THROTTLE_MS)
+        // 変化が続く間は先送りする（打鍵中に読み取らない）。
         retries = 0
+        val now = SystemClock.uptimeMillis()
+        if (pendingSince == 0L) pendingSince = now
+        val wait = minOf(DEBOUNCE_MS, pendingSince + MAX_WAIT_MS - now).coerceAtLeast(0L)
         scheduled = true
+        handler.removeCallbacks(runnable)
         handler.postDelayed(runnable, wait)
     }
 
@@ -131,6 +147,7 @@ class ScreenContextAccessibilityService : AccessibilityService() {
     }
 
     private fun capture(): CaptureOutcome {
+        val captureT0 = System.nanoTime()
         if (!enabled()) {
             ScreenContextStore.clearScreen()
             return CaptureOutcome.PERMANENT
@@ -225,6 +242,22 @@ class ScreenContextAccessibilityService : AccessibilityService() {
                 }
             }
         }
+        // 前回と同じ画面なら解析・語抽出・lexicon作り直しを省略し、期限だけ延ばす。
+        var nodeHash = pkg.hashCode()
+        for (n in nodeList) {
+            nodeHash = nodeHash * 31 + n.text.hashCode()
+            nodeHash = nodeHash * 31 + n.left
+            nodeHash = nodeHash * 31 + n.top
+        }
+        if (nodeHash == lastNodeHash && pkg == lastNodePkg && nodeList.isNotEmpty()) {
+            ScreenContextStore.touchScreen(pkg, System.currentTimeMillis())
+            Phase1Diagnostics.recordScreenCapture(
+                (System.nanoTime() - captureT0) / 1_000_000, nodes, skippedUnchanged = true,
+            )
+            return CaptureOutcome.DONE
+        }
+        lastNodeHash = nodeHash
+        lastNodePkg = pkg
         val texts = ScreenNodeFilter.select(nodeList, MAX_CHARS)
         // 構造化スナップショット（役割・相手/自分・位置）と表現バンク。
         // 品質（落としたUI数込み）も一緒に保存し、診断集計が実数で見えるようにする。
@@ -244,6 +277,9 @@ class ScreenContextAccessibilityService : AccessibilityService() {
         ScreenContextStore.recordStructuredScreen(pkg, result.snapshots, result.quality, System.currentTimeMillis())
         // 語だけを残し、元の文字列はここで捨てる（recordScreen が語を取り出す）
         ScreenContextStore.recordScreen(pkg, texts, System.currentTimeMillis())
+        Phase1Diagnostics.recordScreenCapture(
+            (System.nanoTime() - captureT0) / 1_000_000, nodes,
+        )
         return CaptureOutcome.DONE
     }
 
@@ -267,6 +303,7 @@ class ScreenContextAccessibilityService : AccessibilityService() {
         ScreenContextStore.captureRequester = null
         ScreenContextStore.serviceConnected = false
         ScreenContextStore.clearScreen()
+        thread.quitSafely()
         super.onDestroy()
     }
 }

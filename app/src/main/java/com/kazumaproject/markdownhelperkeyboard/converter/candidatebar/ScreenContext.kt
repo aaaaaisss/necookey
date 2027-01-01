@@ -113,6 +113,17 @@ object ScreenContextStore {
      * ユーザー補助サービスから: 構造化した画面ノード（[StructuredScreenContext.fromNodes]）。
      * 表現バンクもここで作る。保存しない・期限は画面と同じ・キーボードが出ている間だけ。
      */
+    /** 画面が前回と不変だったとき: 中身はそのまま、期限だけ延ばす（作り直し省略用）。 */
+    fun touchScreen(pkg: String, now: Long) {
+        synchronized(lock) {
+            screens[pkg]?.let { screens[pkg] = Entry(it.text, now) }
+            structured[pkg]?.let { structured[pkg] = now to it.second }
+            structuredQuality[pkg]?.let { structuredQuality[pkg] = now to it.second }
+            expressionBanks[pkg]?.retime(now)
+        }
+        lastCapture = CaptureNote(now, pkg, "ok", lastCapture?.words ?: 0)
+    }
+
     fun recordStructuredScreen(pkg: String, snapshots: List<ScreenNodeSnapshot>, now: Long) =
         recordStructuredScreen(pkg, snapshots, StructuredScreenContext.quality(snapshots), now)
 
@@ -473,10 +484,12 @@ object ScreenContextStore {
             partnerTexts = partnerTextsOf(snapshots)
             if (partnerTexts.isNotEmpty()) expires = minOf(expires, time + SCREEN_TTL_MS)
         }
+        val buildT0 = System.nanoTime()
         val built = ContextLexicon.build(
             revision, expires, texts, screenStems, screenSingles, screenNames, screenHira,
             partnerTexts = partnerTexts,
         )
+        Phase1Diagnostics.recordLexiconBuild((System.nanoTime() - buildT0) / 1_000_000)
         lexiconCache = built
         lexiconPkg = pkg
         built.takeIf { !it.isEmpty }

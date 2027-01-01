@@ -57,6 +57,8 @@ object S9Discriminator {
         val margin: Double = Double.NaN,
         /** 区間margin。null = spanMargins未充填/不一致で文全体marginに落とした。 */
         val spanMargin: Double? = null,
+        /** 印の範囲に重なる古典の語全体の表記（教師照合用。範囲をまたぐ語を含む）。 */
+        val classicalOverlapSurface: String = "",
     )
 
     // s9_discriminator.py --export-json（2026-12-28、combined pool200）の全データ学習値。
@@ -383,6 +385,9 @@ object S9Discriminator {
                 protectedBy = protectedBy,
                 margin = ai.margin,
                 spanMargin = if (perSpan != null) spanMargin else null,
+                classicalOverlapSurface = classicalWords
+                    .filter { it.start < mark.end && it.end > mark.start }
+                    .joinToString("") { it.output },
             )
         }
         return out

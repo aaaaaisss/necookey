@@ -37,8 +37,11 @@ object Phase1Diagnostics {
     private val P_BUCKETS = listOf(0.0 to 0.3, 0.3 to 0.5, 0.5 to 0.6, 0.6 to 0.8, 0.8 to 1.01)
     private val MARGIN_BUCKETS = listOf(0.0 to 500.0, 500.0 to 1000.0, 1000.0 to 2000.0, 2000.0 to Double.MAX_VALUE)
     // 自動直しの判定 margin 帯（自動の閾値 4000 の上を細かく見る。閾値そのものは変えない）。
+    // 2027-01-01 実機: 4000-6000 の戻し率 29.4% / 6000-10000 は 11.8%。
+    // 線を動かす前に 4000-5000 / 5000-6000 のどちらで戻しが集中するか分ける。
     private val AUTO_MARGIN_BUCKETS = listOf(
-        0.0 to 4000.0, 4000.0 to 6000.0, 6000.0 to 10000.0, 10000.0 to 20000.0, 20000.0 to Double.MAX_VALUE,
+        0.0 to 4000.0, 4000.0 to 5000.0, 5000.0 to 6000.0, 6000.0 to 10000.0,
+        10000.0 to 20000.0, 20000.0 to Double.MAX_VALUE,
     )
     private val lock = Any()
 
@@ -72,7 +75,20 @@ object Phase1Diagnostics {
     private var pauseRuns = 0
     private var pauseChanged = 0
     private val s9Ms = ArrayList<Long>()
+    // S9 遅延の尾（2027-01-01 実機 p50=35ms / p95=505ms）の切り分け: 読み長バケット別。
+    private val s9MsByLen = Array(4) { ArrayList<Long>() }
     private val pauseMs = ArrayList<Long>()
+    // 画面文脈の重さ（文字が多い画面で極端に重い、2027-01-01）: 読み取り時間・
+    // ノード数・不変で省略した回数、lexicon 構築時間。数字のみ。
+    private val screenCaptureMs = ArrayList<Long>()
+    private val screenCaptureNodes = ArrayList<Long>()
+    private var screenCaptureSkippedUnchanged = 0
+    private val lexiconBuildMs = ArrayList<Long>()
+    // 影計測（リランカー棚卸し）: 段ごとの1位と確定表記の照合。表記はメモリ内だけ。
+    private var shadowReading: String? = null
+    private var shadowStages: List<Pair<String, String>> = emptyList()
+    private val shadowByStage = HashMap<String, IntArray>() // [n, win, changedFromPrev]
+    private var shadowAbandoned = 0
     // 打鍵ごとの予測/変換所要ms（読み長バケット別、2026-12-29 長文高速化の実測用）。
     // バケット: <=8 / 9-16 / 17-32 / 33+。数字のみ、サンプル上限は MAX_SAMPLES。
     private val keystrokePredictionMs = Array(4) { ArrayList<Long>() }
@@ -87,13 +103,25 @@ object Phase1Diagnostics {
     // pending はメモリ内だけ（表記は照合用に保持し、集計ファイル・summaryには出さない）。
     // 確定で確定（finalize）する。印は文の途中で付くので、続きを打って読みが伸びても
     // 共通接頭の中の印は保ち、無関係な読み・印の中の編集でだけ abandoned にする。
-    enum class TeacherOutcome { ACCEPTED, REVERTED, CLASSICAL_KEPT, OTHER, ABANDONED }
+    // ACCEPTED / CLASSICAL_KEPT は利用者が明示的に選んだ件だけ。印は「古典もS9も
+    // 許容範囲」という提示なので、触らず古典のまま送った件を S9 の敗北と数えると
+    // 受け入れ率が実態より低く出る（2027-01-01 実機 n=545 の読み解きで判明）。
+    // 触らずに終わった件は PASSIVE_* として分け、明示選択率の分母に入れない。
+    // AUTO_KEPT は自動直しが適用されたまま確定した件（弱い受け入れ）。
+    enum class TeacherOutcome {
+        ACCEPTED, REVERTED, CLASSICAL_KEPT, OTHER, ABANDONED,
+        AUTO_KEPT, PASSIVE_CLASSICAL, PASSIVE_S9,
+    }
 
     private class PendingMark(
         val start: Int, val end: Int, var prob: Double,
         var decision: ProtectedSegments.Decision, var margin: Double,
         var spanMarginPresent: Boolean,
         var classicalSurface: String, var s9Surface: String,
+        // 古典の語が印の範囲をまたぐ場合の、重なる語全体の表記（照合用）。
+        // 範囲内の語だけだと classicalSurface が空・部分になり、確定表記と
+        // 照合できず split_neither に落ちていた疑いへの対策。
+        var classicalOverlapSurface: String = "",
     ) {
         var provisional: TeacherOutcome? = null
         var everAccepted = false
@@ -189,7 +217,10 @@ object Phase1Diagnostics {
         protectionChecks = 0; protectionRunsWith = 0; protectionSpans = 0
         protectionSourceCounts.clear(); protectedByCounts.clear()
         pauseRuns = 0; pauseChanged = 0
-        s9Ms.clear(); pauseMs.clear(); acceptance.clear()
+        s9Ms.clear(); s9MsByLen.forEach { it.clear() }; pauseMs.clear(); acceptance.clear()
+        screenCaptureMs.clear(); screenCaptureNodes.clear(); screenCaptureSkippedUnchanged = 0
+        lexiconBuildMs.clear()
+        shadowReading = null; shadowStages = emptyList(); shadowByStage.clear(); shadowAbandoned = 0
         keystrokePredictionMs.forEach { it.clear() }
         keystrokeConversionMs.forEach { it.clear() }
         keystrokeRerankMs.forEach { it.clear() }
@@ -311,9 +342,65 @@ object Phase1Diagnostics {
         }
     }
 
-    fun recordS9Ms(ms: Long) {
+    fun recordS9Ms(ms: Long, readingLength: Int = 0) {
         if (!enabled || ms < 0) return
-        synchronized(lock) { if (s9Ms.size < MAX_SAMPLES) s9Ms += ms }
+        synchronized(lock) {
+            if (s9Ms.size < MAX_SAMPLES) s9Ms += ms
+            val b = keystrokeBucket(readingLength)
+            if (s9MsByLen[b].size < MAX_SAMPLES) s9MsByLen[b] += ms
+        }
+    }
+
+    /** 画面読み取り1回分（時間・ノード数）。不変で省略した回は [skippedUnchanged]。 */
+    fun recordScreenCapture(ms: Long, nodes: Int, skippedUnchanged: Boolean = false) {
+        if (!enabled) return
+        synchronized(lock) {
+            if (skippedUnchanged) screenCaptureSkippedUnchanged++
+            if (ms >= 0 && screenCaptureMs.size < MAX_SAMPLES) screenCaptureMs += ms
+            if (nodes >= 0 && screenCaptureNodes.size < MAX_SAMPLES) {
+                screenCaptureNodes += nodes.toLong()
+            }
+        }
+    }
+
+    fun recordLexiconBuild(ms: Long) {
+        if (!enabled || ms < 0) return
+        synchronized(lock) { if (lexiconBuildMs.size < MAX_SAMPLES) lexiconBuildMs += ms }
+    }
+
+    /** 影計測: 段ごとの1位（表示は変えない）。確定時に [resolveShadowOnCommit] で照合する。 */
+    fun noteShadowStages(reading: String, stages: List<Pair<String, String>>) {
+        if (!enabled || stages.isEmpty()) return
+        synchronized(lock) {
+            shadowReading = reading
+            shadowStages = stages
+        }
+    }
+
+    /** 確定表記 [finalSurface] と段ごとの1位を照合する。読みが合わなければ abandoned。 */
+    fun resolveShadowOnCommit(reading: String?, finalSurface: String) {
+        if (!enabled) return
+        synchronized(lock) {
+            val stages = shadowStages
+            if (stages.isEmpty()) return
+            val pending = shadowReading
+            shadowReading = null
+            shadowStages = emptyList()
+            if (reading == null || pending == null ||
+                !(reading == pending || reading.startsWith(pending))
+            ) {
+                shadowAbandoned++
+                return
+            }
+            var prev: String? = null
+            for ((stage, top) in stages) {
+                val c = shadowByStage.getOrPut(stage) { IntArray(3) }
+                c[0]++
+                if (top == finalSurface) c[1]++
+                if (prev != null && top != prev) c[2]++
+                prev = top
+            }
+        }
     }
 
     fun recordPause(ms: Long, topChanged: Boolean) {
@@ -422,6 +509,7 @@ object Phase1Diagnostics {
                     teacherPending += PendingMark(
                         d.start, d.end, d.prob, d.decision, d.margin,
                         d.spanMargin != null, d.classicalSurface, d.s9Surface,
+                        d.classicalOverlapSurface,
                     )
                     teacherShown++
                 } else if (existing.provisional == null && !existing.everAccepted) {
@@ -432,6 +520,7 @@ object Phase1Diagnostics {
                     existing.spanMarginPresent = d.spanMargin != null
                     existing.classicalSurface = d.classicalSurface
                     existing.s9Surface = d.s9Surface
+                    existing.classicalOverlapSurface = d.classicalOverlapSurface
                 }
             }
         }
@@ -520,12 +609,15 @@ object Phase1Diagnostics {
         }
     }
 
-    /** 下段で古典表記を明示的に選んだ（無視と区別する補助カウンタ）。 */
+    /** 下段で古典表記を明示的に選んだ。触らずに古典のまま終わった件（PASSIVE）と分ける。 */
     fun noteTeacherExplicitClassical(chipStart: Int, chipEnd: Int) {
         if (!enabled) return
         synchronized(lock) {
-            teacherExplicitClassical +=
-                teacherPending.count { it.start >= chipStart && it.end <= chipEnd && !it.everAccepted }
+            for (m in teacherPending) {
+                if (m.start < chipStart || m.end > chipEnd || m.everAccepted) continue
+                teacherExplicitClassical++
+                if (m.provisional == null) m.provisional = TeacherOutcome.CLASSICAL_KEPT
+            }
         }
     }
 
@@ -551,6 +643,7 @@ object Phase1Diagnostics {
         implicitRoute: String? = null,
     ) {
         if (!enabled) { synchronized(lock) { teacherPending.clear(); teacherReading = null }; return }
+        resolveShadowOnCommit(reading, finalChips.joinToString("") { it.third })
         synchronized(lock) {
             val common = if (reading != null && teacherReading != null) {
                 commonPrefixLength(teacherReading!!, reading)
@@ -584,7 +677,7 @@ object Phase1Diagnostics {
                             if (surface != null) {
                                 when (surface) {
                                     m.classicalSurface -> classicalOutcome(m)
-                                    m.s9Surface -> TeacherOutcome.ACCEPTED
+                                    m.s9Surface -> s9Outcome(m)
                                     else -> TeacherOutcome.OTHER.also { m.otherReason = "exact_neither" }
                                 }
                             } else {
@@ -597,15 +690,23 @@ object Phase1Diagnostics {
                                     classicalOutcome(m)
                                 } else {
                                     val joined = overlapping.joinToString("") { it.third }
-                                    val hasClassical = m.classicalSurface.isNotEmpty() &&
-                                        joined.contains(m.classicalSurface)
+                                    val hasClassical = (m.classicalSurface.isNotEmpty() &&
+                                        joined.contains(m.classicalSurface)) ||
+                                        (m.classicalOverlapSurface.isNotEmpty() &&
+                                            joined.contains(m.classicalOverlapSurface))
                                     val hasS9 = m.s9Surface.isNotEmpty() &&
                                         joined.contains(m.s9Surface)
                                     when {
-                                        hasS9 && !hasClassical -> TeacherOutcome.ACCEPTED
+                                        hasS9 && !hasClassical -> s9Outcome(m)
                                         hasClassical && !hasS9 -> classicalOutcome(m)
                                         else -> TeacherOutcome.OTHER.also {
-                                            m.otherReason = if (hasS9) "split_both" else "split_neither"
+                                            m.otherReason = when {
+                                                hasS9 -> "split_both"
+                                                m.classicalSurface.isEmpty() &&
+                                                    m.classicalOverlapSurface.isEmpty() ->
+                                                    "split_neither_no_classical"
+                                                else -> "split_neither"
+                                            }
                                         }
                                     }
                                 }
@@ -756,9 +857,13 @@ object Phase1Diagnostics {
         }
     }
 
-    /** 確定時に古典表記だった: 受け入れ済み（タップ・自動直し）なら戻し。 */
+    /** 確定時に古典表記だった: 受け入れ済み（タップ・自動直し）なら戻し、触っていなければ無情報。 */
     private fun classicalOutcome(m: PendingMark): TeacherOutcome =
-        if (m.everAccepted) TeacherOutcome.REVERTED else TeacherOutcome.CLASSICAL_KEPT
+        if (m.everAccepted) TeacherOutcome.REVERTED else TeacherOutcome.PASSIVE_CLASSICAL
+
+    /** 確定時にS9表記だった: 自動直しのままなら弱い受け入れ、触っていなければ無情報寄り。 */
+    private fun s9Outcome(m: PendingMark): TeacherOutcome =
+        if (m.autoApplied) TeacherOutcome.AUTO_KEPT else TeacherOutcome.PASSIVE_S9
 
     private fun autoBucketLabel(margin: Double): String = when {
         margin.isNaN() -> "na"
@@ -799,10 +904,14 @@ object Phase1Diagnostics {
             val mb = MARGIN_BUCKETS.indexOfFirst { m.margin >= it.first && m.margin < it.second }
                 .takeIf { it >= 0 } ?: 0
             teacherByMargin[mb][o.ordinal]++
-            // 従来の provenance 別受け入れ率にも S9_MARK として流す（abandoned は除く）。
-            if (o != TeacherOutcome.ABANDONED) {
-                val a = acceptance.getOrPut(Provenance.S9_MARK) { IntArray(2) }
-                a[if (o == TeacherOutcome.ACCEPTED) 0 else 1]++
+            // provenance 別受け入れ率には判断材料になる件だけ流す。触らずに終わった
+            // PASSIVE_* と照合不能の OTHER / ABANDONED は「却下」ではないので除く。
+            when (o) {
+                TeacherOutcome.ACCEPTED, TeacherOutcome.AUTO_KEPT ->
+                    acceptance.getOrPut(Provenance.S9_MARK) { IntArray(2) }[0]++
+                TeacherOutcome.REVERTED, TeacherOutcome.CLASSICAL_KEPT ->
+                    acceptance.getOrPut(Provenance.S9_MARK) { IntArray(2) }[1]++
+                else -> Unit
             }
         }
         teacherPending.removeAll(marks.toSet())
@@ -875,6 +984,29 @@ object Phase1Diagnostics {
                 "pause_pool n=${pauseMs.size} p50=${percentile(pauseMs, 0.50)} p95=${percentile(pauseMs, 0.95)}"
         )
         sb.appendLine(
+            "s9_ms_by_len: " + listOf("len<=8", "len9-16", "len17-32", "len33+")
+                .indices.joinToString("; ") { b ->
+                    val v = s9MsByLen[b]
+                    "${listOf("len<=8", "len9-16", "len17-32", "len33+")[b]} n=${v.size} " +
+                        "p50=${percentile(v, 0.50)} p95=${percentile(v, 0.95)}"
+                }
+        )
+        sb.appendLine(
+            "screen_capture: n=${screenCaptureMs.size} ms_p50=${percentile(screenCaptureMs, 0.50)} " +
+                "ms_p95=${percentile(screenCaptureMs, 0.95)} nodes_p50=${percentile(screenCaptureNodes, 0.50)} " +
+                "nodes_p95=${percentile(screenCaptureNodes, 0.95)} " +
+                "skipped_unchanged=$screenCaptureSkippedUnchanged " +
+                "lexicon_build_n=${lexiconBuildMs.size} lexicon_ms_p50=${percentile(lexiconBuildMs, 0.50)} " +
+                "lexicon_ms_p95=${percentile(lexiconBuildMs, 0.95)}"
+        )
+        for ((stage, c) in shadowByStage.entries.sortedBy { it.key }) {
+            sb.appendLine(
+                "shadow_stage[$stage]: n=${c[0]} win=${c[1]} win_rate=${ratio(c[1], c[0])} " +
+                    "changed_from_prev=${c[2]}"
+            )
+        }
+        if (shadowAbandoned > 0) sb.appendLine("shadow_abandoned: $shadowAbandoned")
+        sb.appendLine(
             "pause_pool: runs=$pauseRuns top_changed=$pauseChanged changed_rate=${ratio(pauseChanged, pauseRuns)}"
         )
         // 打鍵ごとの予測/変換所要ms（読み長バケット別）。pred_skip は予測エンジン省略の打鍵数。
@@ -927,15 +1059,20 @@ object Phase1Diagnostics {
                 "visible_p90=${percentile(lowerVisibleSamples, 0.90)} " +
                 "total_avg=${avgLong(lowerTotalSamples)}"
         )
-        // 実機受け入れ教師: rate = accepted / 確定ラベル（abandoned除く）。
+        // 実機受け入れ教師: explicit_rate = 明示的にS9を選んだ / 明示選択+戻し。
+        // 触らずに終わった passive_* はどちらも許容範囲という印の性質上、判断材料にしない。
         fun teacherLine(label: String, counts: IntArray): String {
             val acc = counts[TeacherOutcome.ACCEPTED.ordinal]
-            val resolved = counts.sum() - counts[TeacherOutcome.ABANDONED.ordinal]
+            val rev = counts[TeacherOutcome.REVERTED.ordinal]
+            val kept = counts[TeacherOutcome.CLASSICAL_KEPT.ordinal]
             return "$label: n=${counts.sum()} accepted=$acc " +
-                "reverted=${counts[TeacherOutcome.REVERTED.ordinal]} " +
-                "classical_kept=${counts[TeacherOutcome.CLASSICAL_KEPT.ordinal]} " +
+                "auto_kept=${counts[TeacherOutcome.AUTO_KEPT.ordinal]} " +
+                "reverted=$rev classical_kept=$kept " +
+                "passive_classical=${counts[TeacherOutcome.PASSIVE_CLASSICAL.ordinal]} " +
+                "passive_s9=${counts[TeacherOutcome.PASSIVE_S9.ordinal]} " +
                 "other=${counts[TeacherOutcome.OTHER.ordinal]} " +
-                "abandoned=${counts[TeacherOutcome.ABANDONED.ordinal]} rate=${ratio(acc, resolved)}"
+                "abandoned=${counts[TeacherOutcome.ABANDONED.ordinal]} " +
+                "explicit_rate=${ratio(acc, acc + rev + kept)}"
         }
         sb.appendLine(
             "teacher: shown=$teacherShown pending=${teacherPending.size} " +
@@ -960,11 +1097,12 @@ object Phase1Diagnostics {
                     .sortedBy { it.key }.joinToString(" ") { "${it.key}=${it.value}" }
             )
         }
-        // 自動直し: margin 帯別の戻し率 = reverted / (accepted + reverted)。
+        // 自動直し: margin 帯別の戻し率 = reverted / (そのまま確定 + 明示受け入れ + reverted)。
         for ((key, c) in teacherAuto.entries.sortedBy { it.key }) {
-            val acc = c[TeacherOutcome.ACCEPTED.ordinal]
+            val keptAuto = c[TeacherOutcome.ACCEPTED.ordinal] +
+                c[TeacherOutcome.AUTO_KEPT.ordinal]
             val rev = c[TeacherOutcome.REVERTED.ordinal]
-            sb.appendLine(teacherLine("teacher_auto_$key", c) + " revert_rate=${ratio(rev, acc + rev)}")
+            sb.appendLine(teacherLine("teacher_auto_$key", c) + " revert_rate=${ratio(rev, keptAuto + rev)}")
         }
         if (teacherAutoWithdrawn > 0) sb.appendLine("teacher_auto_withdrawn: $teacherAutoWithdrawn")
         for ((i, b) in P_BUCKETS.withIndex()) {

@@ -110,14 +110,14 @@ class Phase1DiagnosticsTest {
             )
             Phase1Diagnostics.beginTeacher("さしす", listOf(protectedDecision), emptySet())
             val s = Phase1Diagnostics.summary()
-            assertTrue(s.contains("teacher: shown=4 pending=0 explicit_classical=1"))
-            assertTrue(s.contains("teacher_all: n=4 accepted=1 reverted=1 classical_kept=1 other=0 abandoned=1 rate=0.333"))
-            assertTrue(s.contains("teacher_p[0.8-1.0): n=2 accepted=1"))
-            assertTrue(s.contains("teacher_p[0.5-0.6): n=1 accepted=0 reverted=1"))
-            assertTrue(s.contains("teacher_span_margin[present]: n=3 accepted=1"))
-            assertTrue(s.contains("teacher_span_margin[absent]: n=1 accepted=0 reverted=1"))
-            assertTrue(s.contains("teacher_margin[500-1000): n=4"))
-            assertTrue(s.contains("acceptance[S9_MARK]: accepted=1 rejected=2"))
+            assertTrue(s, s.contains("teacher: shown=4 pending=0 explicit_classical=1"))
+            assertTrue(s, s.contains("teacher_all: n=4 accepted=1 auto_kept=0 reverted=1 classical_kept=1 passive_classical=0 passive_s9=0 other=0 abandoned=1 explicit_rate=0.333"))
+            assertTrue(s, s.contains("teacher_p[0.8-1.0): n=2 accepted=1"))
+            assertTrue(s, s.contains("teacher_p[0.5-0.6): n=1 accepted=0 auto_kept=0 reverted=1"))
+            assertTrue(s, s.contains("teacher_span_margin[present]: n=3 accepted=1"))
+            assertTrue(s, s.contains("teacher_span_margin[absent]: n=1 accepted=0 auto_kept=0 reverted=1"))
+            assertTrue(s, s.contains("teacher_margin[500-1000): n=4"))
+            assertTrue(s, s.contains("acceptance[S9_MARK]: accepted=1 rejected=2"))
             assertTrue(!s.contains("古典") && !s.contains("よみ"))
         } finally {
             Phase1Diagnostics.enabled = false
@@ -182,7 +182,7 @@ class Phase1DiagnosticsTest {
             Phase1Diagnostics.beginTeacher("よみ3", listOf(decision()), setOf(0 to 2))
             Phase1Diagnostics.resolveTeacherOther(reading = "べつのよみ")
             val s = Phase1Diagnostics.summary()
-            assertTrue(s.contains("teacher_all: n=3 accepted=1"))
+            assertTrue(s.contains("teacher_all: n=3 accepted=0 auto_kept=0 reverted=0 classical_kept=0 passive_classical=0 passive_s9=1"))
             assertTrue(s.contains("other=0 abandoned=2"))
             assertTrue(s.contains("teacher_implicit: external_end=1"))
             assertTrue(!s.contains("teacher_implicit: enter"))
@@ -266,15 +266,15 @@ class Phase1DiagnosticsTest {
             var s = Phase1Diagnostics.summary()
             assertTrue(s, s.contains("teacher: shown=2 pending=2"))
             assertTrue(s, s.contains("abandoned=0"))
-            // 区切りが合体していても最終表記で切り分ける（直す=古典のまま、
-            // つもり=S9表記で送られたので accepted）。
+            // 区切りが合体していても最終表記で切り分ける。触らずに送った件は
+            // どちらも許容範囲なので passive に分け、明示選択と混ぜない。
             Phase1Diagnostics.resolveTeacherOnCommit(
                 listOf(Triple(0, 6, "直すつもり"), Triple(6, 9, "だった")),
                 reading = "なおすつもりだった", implicitRoute = "external_end",
             )
             s = Phase1Diagnostics.summary()
             assertTrue(s, s.contains(
-                "teacher_all: n=2 accepted=1 reverted=0 classical_kept=1 other=0 abandoned=0"))
+                "teacher_all: n=2 accepted=0 auto_kept=0 reverted=0 classical_kept=0 passive_classical=1 passive_s9=1 other=0 abandoned=0"))
             assertTrue(s, s.contains("teacher_implicit: external_end=2"))
 
             // 付き直しが無くても、確定読みが印の読みの続きなら照合する。
@@ -285,7 +285,7 @@ class Phase1DiagnosticsTest {
                 reading = "なおすよてい", implicitRoute = "enter",
             )
             s = Phase1Diagnostics.summary()
-            assertTrue(s, s.contains("teacher_all: n=3 accepted=2"))
+            assertTrue(s, s.contains("teacher_all: n=3 accepted=0 auto_kept=0 reverted=0 classical_kept=0 passive_classical=1 passive_s9=2"))
             assertTrue(s, s.contains("abandoned=0"))
             assertTrue(s, s.contains("enter=1"))
 
@@ -329,14 +329,14 @@ class Phase1DiagnosticsTest {
             Phase1Diagnostics.noteTeacherPick(0, 3, "直す", null, "直す")
             Phase1Diagnostics.resolveTeacherOnCommit(listOf(Triple(0, 3, "直す")), reading = "なおす")
             var s = Phase1Diagnostics.summary()
-            assertTrue(s, s.contains("teacher_all: n=1 accepted=0 reverted=1 classical_kept=0"))
-            assertTrue(s, s.contains("teacher_auto_replace[4000-6000]: n=1 accepted=0 reverted=1"))
+            assertTrue(s, s.contains("teacher_all: n=1 accepted=0 auto_kept=0 reverted=1 classical_kept=0"))
+            assertTrue(s, s.contains("teacher_auto_replace[5000-6000]: n=1 accepted=0 auto_kept=0 reverted=1"))
             assertTrue(s, s.contains("revert_rate=1.000"))
 
             // 印の無い自動直し（自動だけの pending）: 確定時に古典表記なら REVERTED、従来の表には混ぜない。
             Phase1Diagnostics.noteTeacherAutoApplied("きしゃ", 0, 3, "replace", 12000.0, "汽車", "記者")
             Phase1Diagnostics.resolveTeacherOnCommit(listOf(Triple(0, 3, "汽車")), reading = "きしゃ")
-            // そのまま確定 → ACCEPTED。
+            // そのまま確定 → AUTO_KEPT（弱い受け入れ）。
             Phase1Diagnostics.noteTeacherAutoApplied("きしゃ", 0, 3, "replace", 12000.0, "汽車", "記者")
             Phase1Diagnostics.resolveTeacherOnCommit(listOf(Triple(0, 3, "記者")), reading = "きしゃ")
             // S9 自身の取り下げは戻しに数えない。
@@ -345,7 +345,7 @@ class Phase1DiagnosticsTest {
             Phase1Diagnostics.resolveTeacherOnCommit(listOf(Triple(0, 3, "汽車")), reading = "きしゃ")
             s = Phase1Diagnostics.summary()
             assertTrue(s, s.contains("teacher_all: n=1 "))
-            assertTrue(s, s.contains("teacher_auto_replace[10000-20000]: n=2 accepted=1 reverted=1"))
+            assertTrue(s, s.contains("teacher_auto_replace[10000-20000]: n=2 accepted=0 auto_kept=1 reverted=1"))
             assertTrue(s, s.contains("teacher_auto_withdrawn: 1"))
             assertTrue(s, !s.contains("teacher_auto_pin"))
 
@@ -364,6 +364,29 @@ class Phase1DiagnosticsTest {
             assertTrue(s, s.contains(
                 "teacher_other_by: exact_neither=1 kana_commit=1 pick_other=1 split_neither+ext=1"))
             assertTrue(!s.contains("なおす") && !s.contains("直す") && !s.contains("記者"))
+        } finally {
+            Phase1Diagnostics.enabled = false
+            Phase1Diagnostics.reset()
+        }
+    }
+
+    @Test
+    fun shadowStagesResolveAgainstFinalSurface() {
+        Phase1Diagnostics.enabled = true
+        Phase1Diagnostics.reset()
+        try {
+            Phase1Diagnostics.noteShadowStages(
+                "きしゃ", listOf("lattice" to "汽車", "sumirelm" to "記者", "disc" to "記者"),
+            )
+            Phase1Diagnostics.resolveShadowOnCommit("きしゃ", "記者")
+            Phase1Diagnostics.noteShadowStages("べつ", listOf("lattice" to "別"))
+            Phase1Diagnostics.resolveShadowOnCommit("ちがう", "違う")
+            val s = Phase1Diagnostics.summary()
+            assertTrue(s, s.contains("shadow_stage[lattice]: n=1 win=0 win_rate=0.000 changed_from_prev=0"))
+            assertTrue(s, s.contains("shadow_stage[sumirelm]: n=1 win=1 win_rate=1.000 changed_from_prev=1"))
+            assertTrue(s, s.contains("shadow_stage[disc]: n=1 win=1 win_rate=1.000 changed_from_prev=0"))
+            assertTrue(s, s.contains("shadow_abandoned: 1"))
+            assertTrue(!s.contains("記者"))
         } finally {
             Phase1Diagnostics.enabled = false
             Phase1Diagnostics.reset()

@@ -414,19 +414,25 @@ object StructuredScreenContext {
  * 漢字直後のひらがな並び（学校いった の いった）も表現として拾い、1字漢字も対象にする。
  */
 class ExpressionBank(
-    val capturedAt: Long,
+    var capturedAt: Long,
     private val entries: Map<String, Entry>,
 ) {
     data class Entry(
         val surface: String,
         val source: ExpressionSource,
         val side: ScreenSide,
-        val capturedAt: Long,
+        var capturedAt: Long,
         val order: Int,
         val baseWeight: Double,
     )
 
     val size: Int get() = entries.size
+
+    /** 画面が不変だったとき、期限だけ延ばす（作り直し省略用）。 */
+    fun retime(now: Long) {
+        capturedAt = now
+        for (e in entries.values) e.capturedAt = now
+    }
     fun surfaces(): Set<String> = entries.keys
 
     /** 相手（または入力欄）由来の表現だけ。表記同調の材料は相手側に限る。 */

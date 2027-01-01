@@ -70,6 +70,10 @@ object SumireLmGate {
     @Volatile
     var stageSink: ((List<Pair<String, String>>) -> Unit)? = null
 
+    /** 影計測用: 読みつきの段別1位（診断有効時だけ配線する）。 */
+    @Volatile
+    var stageSinkWithInput: ((String, List<Pair<String, String>>) -> Unit)? = null
+
     /**
      * 評価用（プール内順位付けの分析）: ボーナス・歯止め前の生の h57 点と候補の区間
      * （表記列・読み列）を受け取る。端末では null。記録だけで順位には影響しない。
@@ -361,7 +365,8 @@ object SumireLmGate {
         } else { feats = null; reranker.score(leftContext, inputs, casualScale) }
         scoreSink?.invoke(pool.map { it.string }, scores.copyOf(), inputs.map { it.tokens }, inputs.map { it.readings })
         // 7.1 計測: 段ごとの 1 位（stageSink が無ければ何もしない）
-        val stageTops = if (stageSink != null) ArrayList<Pair<String, String>>() else null
+        val stageTops =
+            if (stageSink != null || stageSinkWithInput != null) ArrayList<Pair<String, String>>() else null
         fun topByScore(): String = pool[pool.indices.maxWithOrNull(compareBy<Int> { scores[it] }.thenByDescending { it }) ?: 0].string
         stageTops?.add("lattice" to pool[0].string)
         // 画面文脈（入力欄の前後・最近の確定・任意のユーザー補助）にある語への小さな加点。上位・僅差の候補だけ（ScreenContextBonus）。
@@ -502,7 +507,10 @@ object SumireLmGate {
             }?.let { order = it; nkReordered = (it != preNkOrder) }
         }
         stageTops?.add("nkscore" to pool[order[0]].string)
-        if (stageTops != null) stageSink?.invoke(stageTops)
+        if (stageTops != null) {
+            stageSink?.invoke(stageTops)
+            stageSinkWithInput?.invoke(input, stageTops)
+        }
         debugSink?.invoke(pool, inputs, feats, scores, order)
         val margin = if (order.size > 1) {
             if (nkReordered) {

@@ -14829,11 +14829,13 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             ) {
                 return@launch
             }
-            val ngramDictionary = withContext(Dispatchers.IO) { zeroQueryNgramDictionary() }
+            // ZQNG 後続語は実機でリスト501回・候補2248件・選択0件（2027-01-01）。
+            // 辞書の読み込みと候補化を止め、学習・表現バンクだけ残す。
+            // 復活させる場合は zeroQueryNgramDictionary() の配線を戻す。
             val planned = ZeroQuerySuccessorPolicy.plan(
                 leftContext = leftContext,
                 learned = learned,
-                ngram = ngramDictionary.takeUnless { it.isEmpty }?.let { dict -> dict::lookup },
+                ngram = null,
                 expressionBank = if (screenContextAllowed()) {
                     ScreenContextStore.expressionBank(screenContextPackage(), System.currentTimeMillis())
                 } else {
@@ -15892,12 +15894,17 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         com.kazumaproject.custom_keyboard.view.KeystrokeEvidenceRecorder.enabled = phase1
         if (phase1) {
             S9Discriminator.shadowEnabled = true
+            // 影計測（リランカー棚卸し）: 段ごとの1位を診断へ。表示・順位は変えない。
+            SumireLmGate.stageSinkWithInput = { reading, stages ->
+                Phase1Diagnostics.noteShadowStages(reading, stages)
+            }
             SumireLmGate.pauseShadowEnabled = true
             if (SumireLmGate.pausePoolSize <= SumireLmGate.poolSize) SumireLmGate.pausePoolSize = 200
             NotationLayer.shadowEnabled = true
         } else {
             // 2026-12-29: 一度オンにすると影計算（停止時 pool200 の再変換など）がオフにしても止まらなかった。
             S9Discriminator.shadowEnabled = false
+            SumireLmGate.stageSinkWithInput = null
             SumireLmGate.pauseShadowEnabled = false
             NotationLayer.shadowEnabled = false
         }
@@ -16038,7 +16045,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             }
             val s9T0 = System.nanoTime()
             val top = S9Engine.mark(applicationContext, feeding.leftContext, input) ?: return@launch
-            Phase1Diagnostics.recordS9Ms((System.nanoTime() - s9T0) / 1_000_000)
+            Phase1Diagnostics.recordS9Ms((System.nanoTime() - s9T0) / 1_000_000, input.length)
             val protection = s9ProtectedSpans(input, path.words, primary)
             // 画面の語を優先（2026-12-29 ユーザー）: 古典の語が画面文脈の語（漢字を含む）そのものなら、S9 の判定では変えない。
             val screenLex = runCatching { screenContextLexicon() }.getOrNull()
