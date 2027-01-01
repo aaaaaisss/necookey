@@ -2803,6 +2803,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         ScreenContextStore.onKeyboardShown(
             if (screenContextAllowed()) (editorInfo ?: currentInputEditorInfo)?.packageName?.toString().orEmpty() else ""
         )
+        // S9 の初回 open を最初の印の待ちに乗せない（短い読みの p95 対策）。
+        com.kazumaproject.markdownhelperkeyboard.s9.S9Engine.prewarm(this)
         // 入力欄の前後を最初のキーより前に読む（2026-11-15: 別のキーボードで 中野 と打ってから切り替えて なかの → 中の。
         // 前後の記録が変換（ラティス）の後だったので、その入力の最初の変換と、速く打ったときの最後の変換に文脈が無かった）
         scheduleCleanEditorCapture()
@@ -14819,29 +14821,10 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             ) {
                 return@launch
             }
-            val learned = if (leftContext.isBlank()) {
-                emptyList()
-            } else {
-                lookupNextWords(leftContext, "", ZeroQuerySuccessorPolicy.DEFAULT_LIMIT * 2)
-            }
-            if (zeroQuerySuccessorRequestId.get() != requestId ||
-                inputString.value.isNotEmpty() || stringInTail.get().isNotEmpty()
-            ) {
-                return@launch
-            }
-            // ZQNG 後続語は実機でリスト501回・候補2248件・選択0件（2027-01-01）。
-            // 辞書の読み込みと候補化を止め、学習・表現バンクだけ残す。
-            // 復活させる場合は zeroQueryNgramDictionary() の配線を戻す。
-            val planned = ZeroQuerySuccessorPolicy.plan(
-                leftContext = leftContext,
-                learned = learned,
-                ngram = null,
-                expressionBank = if (screenContextAllowed()) {
-                    ScreenContextStore.expressionBank(screenContextPackage(), System.currentTimeMillis())
-                } else {
-                    null
-                },
-            )
+            // 後続候補は実機でリスト848回・選択0件（2027-01-01、ZQNG停止後も
+            // 学習・表現バンク由来が選ばれていない）。生成を止め、全文チェックの
+            // 提示だけ残す。復活は lookupNextWords の配線を戻す。
+            val planned = emptyList<ZeroQuerySuccessorPolicy.Suggestion>()
             val ngramSurfaces = planned.filter { it.ngram }.mapTo(HashSet()) { it.surface }
             val candidates = planned.map { suggestion ->
                 Candidate(
@@ -15359,7 +15342,10 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
      */
     private fun showChipAddWordPopup(chipReading: String) {
         val input = inputString.value
-        val state = chipBarState ?: return
+        // 候補欄を展開したままだとポップアップで打てなくなる（実機報告）。
+        // 展開を閉じてから開き、戻す状態も閉じた形にする。
+        val state = (chipBarState ?: return).copy(expanded = -1)
+        chipBarState = state
         val model = chipBarModel ?: return
         if (input.isEmpty() || state.reading != input || stringInTail.get().isNotEmpty() ||
             dictionaryInputEditor != null || chipReading.isEmpty()
@@ -15477,7 +15463,9 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         val restorable = dictionaryInputConnection == null && connection === snap.connection && isInputViewShown &&
             inputString.value.isEmpty() && stringInTail.get().isEmpty()
         if (!restorable) {
-            snap.connection.finishComposingText()
+            // 入力中の文字列が残っているときに確定すると、登録した語が
+            // 既存の入力の後ろに付いてしまう（実機報告）。確定しない。
+            if (inputString.value.isEmpty()) snap.connection.finishComposingText()
             saved?.let { (reading, word) -> ioScope.launch { addChipUserWord(reading, word) } }
             return
         }
@@ -15895,8 +15883,10 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         if (phase1) {
             S9Discriminator.shadowEnabled = true
             // 影計測（リランカー棚卸し）: 段ごとの1位を診断へ。表示・順位は変えない。
-            SumireLmGate.stageSinkWithInput = { reading, stages ->
-                Phase1Diagnostics.noteShadowStages(reading, stages)
+            SumireLmGate.stageSinkWithInput = { reading, stages, latticePool, finalPool, sumirelmPool ->
+                Phase1Diagnostics.noteShadowStages(
+                    reading, stages, latticePool, finalPool, sumirelmPool,
+                )
             }
             SumireLmGate.pauseShadowEnabled = true
             if (SumireLmGate.pausePoolSize <= SumireLmGate.poolSize) SumireLmGate.pausePoolSize = 200

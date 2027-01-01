@@ -362,7 +362,7 @@ class Phase1DiagnosticsTest {
             Phase1Diagnostics.resolveTeacherOther(reading = "なおす")
             s = Phase1Diagnostics.summary()
             assertTrue(s, s.contains(
-                "teacher_other_by: exact_neither=1 kana_commit=1 pick_other=1 split_neither+ext=1"))
+                "teacher_other_by: exact_neither=1 kana_commit=1 pick_other=1 split_neither_third+ext=1"))
             assertTrue(!s.contains("なおす") && !s.contains("直す") && !s.contains("記者"))
         } finally {
             Phase1Diagnostics.enabled = false

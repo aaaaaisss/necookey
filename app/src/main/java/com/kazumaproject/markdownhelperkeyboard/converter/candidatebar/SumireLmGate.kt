@@ -70,9 +70,14 @@ object SumireLmGate {
     @Volatile
     var stageSink: ((List<Pair<String, String>>) -> Unit)? = null
 
-    /** 影計測用: 読みつきの段別1位（診断有効時だけ配線する）。 */
+    /**
+     * 影計測用: 読みつきの段別1位と、プール表記の並び2種
+     * （ラティス順・最終順）。リランカーの目的は1位化ではなく
+     * 候補の中に答えを入れることなので、確定表記のプール内順位を測る。
+     */
     @Volatile
-    var stageSinkWithInput: ((String, List<Pair<String, String>>) -> Unit)? = null
+    var stageSinkWithInput:
+        ((String, List<Pair<String, String>>, List<String>, List<String>, List<String>) -> Unit)? = null
 
     /**
      * 評価用（プール内順位付けの分析）: ボーナス・歯止め前の生の h57 点と候補の区間
@@ -379,6 +384,14 @@ object SumireLmGate {
             bonusApplied = add.any { it > 0.0 }
         }
         stageTops?.add("sumirelm" to topByScore())
+        // h57 段だけの並び（影計測用）。好みとは無関係な段なので、
+        // S9 が候補を並び替えられるなら要否をここで判断する。
+        val sumirelmPool = if (stageSinkWithInput != null) {
+            pool.indices.sortedWith(compareByDescending<Int> { scores[it] }.thenBy { it })
+                .map { pool[it].string }
+        } else {
+            emptyList()
+        }
         // 係り受けの決め手（2026-12-10）: 同じ読みで漢字だけ違う候補どうしだけ、名詞＋格助詞→用言 の PPMI で加点（表が無ければ何もしない）。
         if (dependencyCue) DependencyCue.promote(inputs.map { it.tokens }, inputs.map { it.readings }, scores)
         stageTops?.add("depcue" to topByScore())
@@ -509,7 +522,10 @@ object SumireLmGate {
         stageTops?.add("nkscore" to pool[order[0]].string)
         if (stageTops != null) {
             stageSink?.invoke(stageTops)
-            stageSinkWithInput?.invoke(input, stageTops)
+            stageSinkWithInput?.invoke(
+                input, stageTops, pool.map { it.string }, order.map { pool[it].string },
+                sumirelmPool,
+            )
         }
         debugSink?.invoke(pool, inputs, feats, scores, order)
         val margin = if (order.size > 1) {

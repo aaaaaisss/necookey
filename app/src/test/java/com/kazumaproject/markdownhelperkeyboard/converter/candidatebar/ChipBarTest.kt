@@ -50,7 +50,7 @@ class ChipBarTest {
         assertEquals(listOf("では", "着物"), s.chips.map { it.output })
         assertEquals(listOf(0, 2, 5), s.boundaries)
         assertEquals(-1, s.selected)
-        assertEquals(LowerRow.Predictions(listOf("で履物")), m.lowerRow(s))
+        assertEquals(LowerRow.Predictions(listOf("ではきもの", "デハキモノ", "ﾃﾞﾊｷﾓﾉ")), m.lowerRow(s))
     }
 
     @Test
@@ -148,9 +148,9 @@ class ChipBarTest {
         val row = m.lowerRow(s) as LowerRow.ChipCandidates
         // 今の候補・かなの並びはそのまま、辞書の語は重複・空を除いて後ろへ（辞書の順）
         assertEquals(listOf("着物", "きもの"), row.candidates)
-        assertEquals(listOf("キモノ"), row.kana)
+        assertEquals(listOf("キモノ", "ｷﾓﾉ"), row.kana)
         assertEquals(listOf("肝物", "被物"), row.dictionary)
-        assertEquals(listOf("着物", "きもの", "キモノ", "肝物", "被物"), row.all)
+        assertEquals(listOf("着物", "きもの", "キモノ", "ｷﾓﾉ", "肝物", "被物"), row.all)
         assertEquals(listOf("きもの"), lookups)
         // チップを選んでいなければ引かない
         m.lowerRow(m.initial("ではきもの"))
@@ -165,7 +165,7 @@ class ChipBarTest {
         val row = m.lowerRow(s) as LowerRow.ChipCandidates
         assertEquals(1, row.chipIndex)
         assertEquals(listOf("着物", "きもの"), row.candidates)
-        assertEquals(listOf("キモノ"), row.kana)
+        assertEquals(listOf("キモノ", "ｷﾓﾉ"), row.kana)
         assertTrue(m.lowerRow(m.tap(s, 1)) is LowerRow.Predictions)
     }
 

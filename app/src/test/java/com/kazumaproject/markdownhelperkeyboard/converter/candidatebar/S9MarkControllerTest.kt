@@ -21,12 +21,17 @@ class S9MarkControllerTest {
         assertEquals(listOf(mark to 4500.0), judged)
         // 保護区間に掛かる範囲は判定しない
         assertTrue(S9MarkController.judgedSpans(listOf(mark), listOf(JudgeWord(0, 3, 4500.0)), ours, setOf(0 to 3), "").isEmpty())
-        // 自動は margin 4000 以上・直し先の差 500 以上・戻されていない
-        assertEquals(setOf(0 to 3), S9MarkController.judgeAutoSpans(judged, top) { false })
+        // 自動は margin 6000 以上・直し先の差 500 以上・戻されていない
+        // （4500 は印止まり。2027-01-01 実機の戻し率で線を上げた）
+        assertTrue(S9MarkController.judgeAutoSpans(judged, top) { false }.isEmpty())
+        assertEquals(
+            setOf(0 to 3),
+            S9MarkController.judgeAutoSpans(listOf(mark to 6500.0), top) { false },
+        )
         assertTrue(S9MarkController.judgeAutoSpans(judged, top) { true }.isEmpty())
         val unsure = AiTop(1000.0, theirs, doubleArrayOf(499.0, 100.0, 100.0))
         assertTrue(S9MarkController.judgeAutoSpans(judged, unsure) { false }.isEmpty())
-        assertTrue(S9MarkController.judgeAutoSpans(listOf(mark to 3999.0), top) { false }.isEmpty())
+        assertTrue(S9MarkController.judgeAutoSpans(listOf(mark to 5999.0), top) { false }.isEmpty())
         // 印は 600 以上、引き継ぎ中の直しに重なる範囲には付けない
         assertEquals(listOf(mark), S9MarkController.marks(emptyList(), listOf(mark to 600.0), emptyList()) { false })
         assertTrue(S9MarkController.marks(emptyList(), listOf(mark to 599.0), emptyList()) { false }.isEmpty())

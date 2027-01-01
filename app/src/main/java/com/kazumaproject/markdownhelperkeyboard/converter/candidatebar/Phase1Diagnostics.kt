@@ -89,6 +89,14 @@ object Phase1Diagnostics {
     private var shadowStages: List<Pair<String, String>> = emptyList()
     private val shadowByStage = HashMap<String, IntArray>() // [n, win, changedFromPrev]
     private var shadowAbandoned = 0
+    private var shadowLatticePool: List<String> = emptyList()
+    private var shadowFinalPool: List<String> = emptyList()
+    private var shadowSumirelmPool: List<String> = emptyList()
+    // 確定表記のプール内順位（0=不在, 1, 2-5, 6-10, 11-50, 51+）
+    private val shadowRecallLattice = IntArray(6)
+    private val shadowRecallFinal = IntArray(6)
+    private val shadowRecallSumirelm = IntArray(6)
+    private var shadowRecallN = 0
     // 打鍵ごとの予測/変換所要ms（読み長バケット別、2026-12-29 長文高速化の実測用）。
     // バケット: <=8 / 9-16 / 17-32 / 33+。数字のみ、サンプル上限は MAX_SAMPLES。
     private val keystrokePredictionMs = Array(4) { ArrayList<Long>() }
@@ -221,6 +229,10 @@ object Phase1Diagnostics {
         screenCaptureMs.clear(); screenCaptureNodes.clear(); screenCaptureSkippedUnchanged = 0
         lexiconBuildMs.clear()
         shadowReading = null; shadowStages = emptyList(); shadowByStage.clear(); shadowAbandoned = 0
+        shadowLatticePool = emptyList(); shadowFinalPool = emptyList()
+        shadowSumirelmPool = emptyList()
+        shadowRecallLattice.fill(0); shadowRecallFinal.fill(0)
+        shadowRecallSumirelm.fill(0); shadowRecallN = 0
         keystrokePredictionMs.forEach { it.clear() }
         keystrokeConversionMs.forEach { it.clear() }
         keystrokeRerankMs.forEach { it.clear() }
@@ -369,12 +381,30 @@ object Phase1Diagnostics {
     }
 
     /** 影計測: 段ごとの1位（表示は変えない）。確定時に [resolveShadowOnCommit] で照合する。 */
-    fun noteShadowStages(reading: String, stages: List<Pair<String, String>>) {
+    fun noteShadowStages(
+        reading: String,
+        stages: List<Pair<String, String>>,
+        latticePool: List<String> = emptyList(),
+        finalPool: List<String> = emptyList(),
+        sumirelmPool: List<String> = emptyList(),
+    ) {
         if (!enabled || stages.isEmpty()) return
         synchronized(lock) {
             shadowReading = reading
             shadowStages = stages
+            shadowLatticePool = latticePool
+            shadowFinalPool = finalPool
+            shadowSumirelmPool = sumirelmPool
         }
+    }
+
+    private fun rankBucket(rank: Int): Int = when {
+        rank < 0 -> 0
+        rank == 0 -> 1
+        rank < 5 -> 2
+        rank < 10 -> 3
+        rank < 50 -> 4
+        else -> 5
     }
 
     /** 確定表記 [finalSurface] と段ごとの1位を照合する。読みが合わなければ abandoned。 */
@@ -400,6 +430,18 @@ object Phase1Diagnostics {
                 if (prev != null && top != prev) c[2]++
                 prev = top
             }
+            // リランカーの目的は候補の中に答えを入れること。確定表記の
+            // プール内順位を、ラティス順と最終順で比べる（読みが伸びた
+            // 場合はプールが古い読みのものなので、完全一致のときだけ）。
+            if (reading == pending && shadowFinalPool.isNotEmpty()) {
+                shadowRecallN++
+                shadowRecallLattice[rankBucket(shadowLatticePool.indexOf(finalSurface))]++
+                shadowRecallFinal[rankBucket(shadowFinalPool.indexOf(finalSurface))]++
+                shadowRecallSumirelm[rankBucket(shadowSumirelmPool.indexOf(finalSurface))]++
+            }
+            shadowLatticePool = emptyList()
+            shadowFinalPool = emptyList()
+            shadowSumirelmPool = emptyList()
         }
     }
 
@@ -705,7 +747,15 @@ object Phase1Diagnostics {
                                                 m.classicalSurface.isEmpty() &&
                                                     m.classicalOverlapSurface.isEmpty() ->
                                                     "split_neither_no_classical"
-                                                else -> "split_neither"
+                                                // 最終表記が古典/S9と漢字を共有する（送り仮名・
+                                                // 区切り違い）か、第三の表記に化けたかを分ける。
+                                                joined.any { c ->
+                                                    c in '\u4E00'..'\u9FFF' &&
+                                                        (c in m.classicalOverlapSurface ||
+                                                            c in m.classicalSurface ||
+                                                            c in m.s9Surface)
+                                                } -> "split_neither_partial"
+                                                else -> "split_neither_third"
                                             }
                                         }
                                     }
@@ -1006,6 +1056,19 @@ object Phase1Diagnostics {
             )
         }
         if (shadowAbandoned > 0) sb.appendLine("shadow_abandoned: $shadowAbandoned")
+        if (shadowRecallN > 0) {
+            fun recallLine(name: String, c: IntArray): String {
+                val inPool = shadowRecallN - c[0]
+                val top5 = c[1] + c[2]
+                return "shadow_recall[$name]: n=$shadowRecallN in_pool=$inPool " +
+                    "in_pool_rate=${ratio(inPool, shadowRecallN)} top1=${c[1]} top5=$top5 " +
+                    "top5_rate=${ratio(top5, shadowRecallN)} absent=${c[0]} " +
+                    "r2_5=${c[2]} r6_10=${c[3]} r11_50=${c[4]} r51p=${c[5]}"
+            }
+            sb.appendLine(recallLine("lattice", shadowRecallLattice))
+            sb.appendLine(recallLine("sumirelm", shadowRecallSumirelm))
+            sb.appendLine(recallLine("final", shadowRecallFinal))
+        }
         sb.appendLine(
             "pause_pool: runs=$pauseRuns top_changed=$pauseChanged changed_rate=${ratio(pauseChanged, pauseRuns)}"
         )

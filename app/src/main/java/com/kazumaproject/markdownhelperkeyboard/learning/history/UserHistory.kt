@@ -327,6 +327,13 @@ class UserHistory(
     }
 
     private fun putItem(key: Item, now: Long) {
+        // 半角カナは学習しない（表記好みとして固定しない）。
+        if (key.surface.any { it in '\uFF66'..'\uFF9F' }) return
+        // 句読点・記号だけの区間は学習しない。
+        // 絵文字・顔文字は学習する（isLetterOrDigit で判定すると絵文字まで落ちる）。
+        if (key.surface.isNotEmpty() &&
+            key.surface.all { it in "、。，．,.！？!?・…「」『』（）()ー〜~　 " }
+        ) return
         val old = items[key]
         jSnapshotItem(key, old)
         if (old == null) {

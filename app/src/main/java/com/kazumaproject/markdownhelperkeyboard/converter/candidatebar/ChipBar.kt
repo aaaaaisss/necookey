@@ -141,14 +141,14 @@ sealed interface LowerRow {
 data class ChipBarConfig(
     /** これより長い（読みの UTF-16 長）チップは 1 位経路の自立語の頭で割る。 */
     val maxChipReading: Int = 6,
-    val maxCandidates: Int = 8,
+    val maxCandidates: Int = 16,
     val maxFullAlternatives: Int = 8,
     /**
      * 文全体の経路から取った同じ範囲の表記（[LowerRow.ChipCandidates.context]）の最大数。
      * 下段では今の表記・1番目の別候補・戻すの次に来るため、4件までなら1画面前後で
      * 届く。辞書同読み語（後ろに300件）より文全体経路の表記の方が当たりやすい。
      */
-    val maxContextSurfaces: Int = 4,
+    val maxContextSurfaces: Int = 8,
     /** 候補を選んだら次のチップへ選択を進める（既定は仕様どおり、選んだチップのまま）。 */
     val advanceAfterPick: Boolean = false,
 ) {
@@ -205,7 +205,13 @@ class ChipBarModel(
         val reading = whole.reading
         if (path == null || reading.isEmpty()) return listOf(Chip(0, reading.length, reading))
         val wordStarts = path.words.mapTo(HashSet()) { it.start }
-        val cuts = path.bunsetsuSplits.filter { it in 1 until reading.length && it in wordStarts }
+        // 句読点・記号だけの語は独立したチップにする（学習・予測の単位から外す）。
+        val punctCuts = path.words
+            .filter { w -> w.output.isNotEmpty() && w.output.all { it in "、。！？・…「」『』（）" } }
+            .flatMap { listOf(it.start, it.end) }
+        val cuts = (path.bunsetsuSplits + punctCuts)
+            .filter { it in 1 until reading.length && it in wordStarts }
+            .distinct().sorted()
         val bounds = listOf(0) + cuts + reading.length
         val out = ArrayList<Chip>()
         for ((s, e) in bounds.zipWithNext()) {
@@ -225,8 +231,14 @@ class ChipBarModel(
     fun lowerRow(state: ChipBarState): LowerRow {
         val i = state.selected
         if (i !in state.chips.indices) {
+            // 全文の別候補は出さない（一部分しか違わないのに長すぎる）。
+            // 全文で出すのはかな・カナ・半角カナだけ、常に出す。
             return LowerRow.Predictions(
-                state.whole.paths.drop(1).map { it.output }.filter { it != state.text }.distinct().take(config.maxFullAlternatives),
+                listOf(
+                    state.reading,
+                    toKatakana(state.reading),
+                    toHalfwidthKatakana(state.reading),
+                ).distinct().filter { it != state.text },
             )
         }
         val chip = state.chips[i]
@@ -246,7 +258,9 @@ class ChipBarModel(
         val cap = config.maxCandidates + 1 + if (suggestion != null) 1 else 0
         val candidates = (listOfNotNull(ai) + chip.output + listOfNotNull(suggestion, chip.before, classical) + conv.paths.map { it.output })
             .distinct().take(cap)
-        val kana = listOf(chipReading, toKatakana(chipReading)).distinct().filter { it !in candidates }
+        // かな・カナ・半角カナは常に出す（逃げ道の保証。半角カナは学習しない）。
+        val kana = listOf(chipReading, toKatakana(chipReading), toHalfwidthKatakana(chipReading))
+            .distinct().filter { it !in candidates }
         // 文全体の N-best 経路で、このチップと同じ範囲になった表記（区切りは変えない）
         val context = ArrayList<String>()
         for (path in state.whole.paths) addContext(context, chip, contextSurface(path, 0, chip))
@@ -290,6 +304,8 @@ class ChipBarModel(
     fun aiAccept(state: ChipBarState, index: Int): ChipBarState? {
         val chip = state.chips.getOrNull(index) ?: return null
         val ai = AiMarks.chipSurface(state, chip) ?: return null
+        // 印の表記が今の表記と同じなら受け入れても何も変わらない（実機報告）。
+        if (ai == chip.output) return null
         val chips = state.chips.toMutableList()
         chips[index] = chip.copy(output = ai, origin = Chip.Origin.PICKED, before = chip.output)
         return state.copy(chips = chips, selected = index, expanded = -1)
@@ -653,6 +669,31 @@ class ChipBarModel(
 
         fun toKatakana(s: String): String = buildString(s.length) {
             for (c in s) append(if (c in 'ぁ'..'ゖ') c + 0x60 else c)
+        }
+
+        private val halfwidthMap = mapOf(
+            'ァ' to "ｧ", 'ィ' to "ｨ", 'ゥ' to "ｩ", 'ェ' to "ｪ", 'ォ' to "ｫ",
+            'ャ' to "ｬ", 'ュ' to "ｭ", 'ョ' to "ｮ", 'ッ' to "ｯ", 'ー' to "ｰ",
+            'ア' to "ｱ", 'イ' to "ｲ", 'ウ' to "ｳ", 'エ' to "ｴ", 'オ' to "ｵ",
+            'カ' to "ｶ", 'キ' to "ｷ", 'ク' to "ｸ", 'ケ' to "ｹ", 'コ' to "ｺ",
+            'サ' to "ｻ", 'シ' to "ｼ", 'ス' to "ｽ", 'セ' to "ｾ", 'ソ' to "ｿ",
+            'タ' to "ﾀ", 'チ' to "ﾁ", 'ツ' to "ﾂ", 'テ' to "ﾃ", 'ト' to "ﾄ",
+            'ナ' to "ﾅ", 'ニ' to "ﾆ", 'ヌ' to "ﾇ", 'ネ' to "ﾈ", 'ノ' to "ﾉ",
+            'ハ' to "ﾊ", 'ヒ' to "ﾋ", 'フ' to "ﾌ", 'ヘ' to "ﾍ", 'ホ' to "ﾎ",
+            'マ' to "ﾏ", 'ミ' to "ﾐ", 'ム' to "ﾑ", 'メ' to "ﾒ", 'モ' to "ﾓ",
+            'ヤ' to "ﾔ", 'ユ' to "ﾕ", 'ヨ' to "ﾖ",
+            'ラ' to "ﾗ", 'リ' to "ﾘ", 'ル' to "ﾙ", 'レ' to "ﾚ", 'ロ' to "ﾛ",
+            'ワ' to "ﾜ", 'ヲ' to "ｦ", 'ン' to "ﾝ",
+            'ガ' to "ｶﾞ", 'ギ' to "ｷﾞ", 'グ' to "ｸﾞ", 'ゲ' to "ｹﾞ", 'ゴ' to "ｺﾞ",
+            'ザ' to "ｻﾞ", 'ジ' to "ｼﾞ", 'ズ' to "ｽﾞ", 'ゼ' to "ｾﾞ", 'ゾ' to "ｿﾞ",
+            'ダ' to "ﾀﾞ", 'ヂ' to "ﾁﾞ", 'ヅ' to "ﾂﾞ", 'デ' to "ﾃﾞ", 'ド' to "ﾄﾞ",
+            'バ' to "ﾊﾞ", 'ビ' to "ﾋﾞ", 'ブ' to "ﾌﾞ", 'ベ' to "ﾍﾞ", 'ボ' to "ﾎﾞ",
+            'パ' to "ﾊﾟ", 'ピ' to "ﾋﾟ", 'プ' to "ﾌﾟ", 'ペ' to "ﾍﾟ", 'ポ' to "ﾎﾟ",
+            'ヴ' to "ｳﾞ", 'ヰ' to "ｲ", 'ヱ' to "ｴ", 'ヮ' to "ﾜ",
+        )
+
+        fun toHalfwidthKatakana(s: String): String = buildString(s.length) {
+            for (c in toKatakana(s)) append(halfwidthMap[c] ?: c.toString())
         }
     }
 }

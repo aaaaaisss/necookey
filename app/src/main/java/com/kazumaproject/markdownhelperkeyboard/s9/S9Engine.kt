@@ -85,6 +85,23 @@ object S9Engine {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, AiTop>?): Boolean = size > 32
     }
 
+    /**
+     * キーボード表示時にモデルを開いて短い問い合わせを1回回す。
+     * 実機で読み長<=8 の p95 が 538ms と長文より悪く、尾の正体は
+     * 初回 open（キーボードを閉じるたび release する）と冷えた経路。
+     * 最初の印の待ちに乗せないための先回り。失敗しても何もしない。
+     */
+    fun prewarm(context: Context) {
+        if (state == State.FAILED || state == State.READY) return
+        if (!marksEnabled(context)) return
+        val app = context.applicationContext
+        executor.submit {
+            if (state != State.READY && open(app)) {
+                runCatching { S9Native.nativeMark(handle, "", "あ", PATHS_K) }
+            }
+        }
+    }
+
     fun marksEnabled(context: Context): Boolean = runCatching {
         PreferenceManager.getDefaultSharedPreferences(context).getBoolean(PREF_MARKS, true)
     }.getOrDefault(true)

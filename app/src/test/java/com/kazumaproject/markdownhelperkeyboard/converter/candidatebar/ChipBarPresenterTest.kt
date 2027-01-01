@@ -94,13 +94,14 @@ class ChipBarPresenterTest {
         val s = m.initial("ではきもの")
         val preds = listOf("a", "b", "c", "d").map(::pred)
         val row = ChipBarPresenter.lowerRow(s, m.lowerRow(s), preds)
-        assertEquals(listOf("a", "b", "c", "で履物", "d"), row.map { it.string })
+        assertEquals(listOf("a", "b", "c", "ではきもの", "デハキモノ", "ﾃﾞﾊｷﾓﾉ", "d"), row.map { it.string })
         assertEquals(CANDIDATE_TYPE_CHIP_FULL_ALTERNATIVE, row[3].type)
         assertTrue(ChipBarPresenter.isChipCandidate(row[3]))
         assertFalse(ChipBarPresenter.isChipCandidate(row[0]))
         // 予測に同じ表記があれば全体候補は重ねない
         val dup = ChipBarPresenter.lowerRow(s, m.lowerRow(s), listOf(pred("で履物")))
-        assertEquals(listOf("で履物"), dup.map { it.string })
+        // かな・カナ・半角カナは常に出す（2027-01-02）。予測と同じ全文は重ねない。
+        assertEquals(listOf("で履物", "ではきもの", "デハキモノ", "ﾃﾞﾊｷﾓﾉ"), dup.map { it.string })
         assertEquals(1.toByte(), dup[0].type)
     }
 
@@ -110,7 +111,7 @@ class ChipBarPresenterTest {
         val s = m.tap(m.initial("ではきもの"), 1)
         val row = ChipBarPresenter.lowerRow(s, m.lowerRow(s), listOf(pred("a")))
         // 選択チップの候補だけ（区切りを変える候補は出さない）
-        assertEquals(listOf("着物", "きもの", "キモノ"), row.map { it.string })
+        assertEquals(listOf("着物", "きもの", "キモノ", "ｷﾓﾉ"), row.map { it.string })
         assertTrue(row.all { it.type == CANDIDATE_TYPE_CHIP_CANDIDATE })
         assertTrue(row.all { it.yomi == "きもの" && it.length.toInt() == 3 })
         // もう一度タップで予測に戻る
@@ -149,12 +150,7 @@ class ChipBarPresenterTest {
         val picked = m.pickCandidate(m.tap(s, 1), "きもの")!!
         assertEquals(listOf(false, true), ChipBarPresenter.learningFragments(picked).map { it.explicit })
         assertEquals(listOf(true, true), ChipBarPresenter.learningFragments(picked).map { it.learn })
-        val full = m.pickFullAlternative(s, "で履物")!!
-        assertEquals(
-            // で は 1 位経路の同じ範囲と同じ表記なので明示選択にしない（文は変えたので学習には書く）
-            listOf(ChipLearningFragment("で", "で", false, learn = true), ChipLearningFragment("はきもの", "履物", true)),
-            ChipBarPresenter.learningFragments(full),
-        )
+        // 全文の別候補は下段から外した（2027-01-02）。pickFullAlternative 経由の明示判定は UI から届かないので検査しない。
     }
 
     @Test
@@ -198,7 +194,7 @@ class ChipBarPresenterTest {
         val row = base.copy(context = listOf("キモノ", "着物"))
         val out = ChipBarPresenter.lowerRow(s, row, emptyList(), undo = true)
         // 今の表記・別候補 → 戻す → 文の経路の表記（前の 2 つと重なるものは除く）→ 残り
-        assertEquals(listOf("着物", "きもの", "戻す", "キモノ"), out.map { it.string })
+        assertEquals(listOf("着物", "きもの", "戻す", "キモノ", "ｷﾓﾉ"), out.map { it.string })
         assertEquals(CANDIDATE_TYPE_CHIP_UNDO, out[2].type)
         assertTrue(out.all { ChipBarPresenter.isChipCandidate(it) })
         assertEquals("↶" to "", ChipBarPresenter.markerAffixes(out[2].type))
@@ -211,12 +207,12 @@ class ChipBarPresenterTest {
         val s = m.tap(m.initial("ではきもの"), 1)
         val row = m.lowerRow(s) as LowerRow.ChipCandidates
         val out = ChipBarPresenter.lowerRow(s, row, emptyList(), addWord = true)
-        assertEquals(listOf(ChipBarPresenter.ADD_WORD_LABEL, "着物", "きもの", "キモノ", "肝物"), out.map { it.string })
+        assertEquals(listOf(ChipBarPresenter.ADD_WORD_LABEL, "着物", "きもの", "キモノ", "ｷﾓﾉ", "肝物"), out.map { it.string })
         assertEquals(CANDIDATE_TYPE_CHIP_ADD_WORD, out[0].type)
         assertEquals("きもの", out[0].yomi)
         assertTrue(out.all { ChipBarPresenter.isChipCandidate(it) })
         assertEquals("＋" to "", ChipBarPresenter.markerAffixes(out[0].type))
         // 既定（addWord なし）は従来どおり
-        assertEquals(listOf("着物", "きもの", "キモノ", "肝物"), ChipBarPresenter.lowerRow(s, row, emptyList()).map { it.string })
+        assertEquals(listOf("着物", "きもの", "キモノ", "ｷﾓﾉ", "肝物"), ChipBarPresenter.lowerRow(s, row, emptyList()).map { it.string })
     }
 }

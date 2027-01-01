@@ -201,6 +201,8 @@ class ScreenContextAccessibilityService : AccessibilityService() {
             val node = frame.node
             nodes++
             if (nodes > MAX_NODES) break
+            // 本文が上限まで集まったら残りの走査は捨てる（IPC の無駄）。
+            if (rawChars >= MAX_RAW_CHARS && nodeList.isNotEmpty()) break
             val cls = node.className?.toString().orEmpty()
             val bounds = android.graphics.Rect()
             node.getBoundsInScreen(bounds)
