@@ -215,6 +215,163 @@ object Phase1Diagnostics {
     private var fullTextAccepted = 0
     private var fullTextRejected = 0
 
+    // ---- 予測の当たり率（2027-01-02）----
+    // 末尾予測・チップ層・旧履歴・ユーザー辞書などの予測が、表示された／選ばれた／
+    // 当たっていたが選ばれなかった／打鍵継続で消えた、を由来ごとに数える。
+    // 分母は「表示リストに載った候補件数」（同じ読み・同じ候補集合の再表示は数えない。
+    // 読みが変わるたびに前のリストは superseded として閉じる）。
+    // 表記は照合用にメモリ内だけに置き、集計には数字だけ出す。
+    enum class PredSource { TAIL_DICT, CHIP_LAYER, OLD_HISTORY, USER_DICT, ENGINE, NEXT_WORD, OTHER }
+
+    data class PredItem(val source: PredSource, val surface: String, val commitText: String)
+
+    // [shown, picked, hitNotPicked, superseded, abandoned]
+    private val predBySource = HashMap<PredSource, IntArray>()
+    private var predLists = 0
+    private var predPendingReading: String? = null
+    private var predPendingItems: List<PredItem> = emptyList()
+    private var predPendingPicked: PredItem? = null
+
+    private fun predCounts(source: PredSource): IntArray =
+        predBySource.getOrPut(source) { IntArray(5) }
+
+    /** 予測リストが表示された。同じ読み・同じ集合の再表示（リランカー差し替え等）は数えない。 */
+    fun notePredictionShown(reading: String, items: List<PredItem>) {
+        if (!enabled || reading.isEmpty() || items.isEmpty()) return
+        synchronized(lock) {
+            if (reading == predPendingReading && items == predPendingItems) return
+            closePredictionLocked(abandoned = false)
+            predPendingReading = reading
+            predPendingItems = items
+            predPendingPicked = null
+            predLists++
+            for (item in items) predCounts(item.source)[0]++
+        }
+    }
+
+    /** 表示中の予測候補がタップで選ばれた（表記か確定文字列が一致したもの）。 */
+    fun notePredictionPicked(surface: String, commitText: String) {
+        if (!enabled) return
+        synchronized(lock) {
+            val item = predPendingItems.firstOrNull {
+                it.commitText == commitText || it.surface == surface
+            } ?: return
+            if (predPendingPicked == item) return
+            predPendingPicked = item
+            predCounts(item.source)[1]++
+        }
+    }
+
+    private fun closePredictionLocked(abandoned: Boolean, finalSurface: String? = null) {
+        val items = predPendingItems
+        if (items.isEmpty()) return
+        for (item in items) {
+            if (item == predPendingPicked) continue
+            val c = predCounts(item.source)
+            when {
+                // 当たっていたが選ばれなかった: 確定表記が予測の確定文字列そのもの、
+                // または予測表記を含む（末尾予測の文節が確定に残った）。
+                finalSurface != null && item.surface.isNotEmpty() &&
+                    (finalSurface == item.commitText || finalSurface.contains(item.surface)) -> c[2]++
+                abandoned -> c[4]++
+                else -> c[3]++
+            }
+        }
+        predPendingReading = null
+        predPendingItems = emptyList()
+        predPendingPicked = null
+    }
+
+    // ---- 区切り学習の効き（2027-01-02）----
+    // 境界学習が適用された件数、確定まで区切りが維持された件数、再び境界を
+    // 直された件数（一般化が外れた証拠）。結合（区切りを外す）と分割（足す）を分ける。
+    // 分母は「適用された読みの件数」（同じ読み・同じ区切り変更の再適用は数えない）。
+    private var boundaryApplied = 0
+    private var boundaryJoinApplied = 0
+    private var boundarySplitApplied = 0
+    private var boundaryKept = 0
+    private var boundaryReedited = 0
+    private var boundaryAbandoned = 0
+    private var boundaryPendingReading: String? = null
+    private var boundaryPendingAdd: Set<Int> = emptySet()
+    private var boundaryPendingRemove: Set<Int> = emptySet()
+    private var boundaryPendingReedited = false
+
+    /** 境界学習が [reading] の区切りを変えた（[addCuts]=足した区切り、[removeCuts]=外した区切り）。 */
+    fun noteBoundaryApplied(reading: String, addCuts: Set<Int>, removeCuts: Set<Int>) {
+        if (!enabled || reading.isEmpty() || (addCuts.isEmpty() && removeCuts.isEmpty())) return
+        synchronized(lock) {
+            if (reading == boundaryPendingReading &&
+                addCuts == boundaryPendingAdd && removeCuts == boundaryPendingRemove
+            ) return
+            if (boundaryPendingReading != null && boundaryPendingReading != reading) {
+                boundaryAbandoned++
+            }
+            boundaryPendingReading = reading
+            boundaryPendingAdd = addCuts
+            boundaryPendingRemove = removeCuts
+            boundaryPendingReedited = false
+            boundaryApplied++
+            if (removeCuts.isNotEmpty()) boundaryJoinApplied++
+            if (addCuts.isNotEmpty()) boundarySplitApplied++
+        }
+    }
+
+    private fun resolveBoundaryOnCommitLocked(reading: String?, finalBoundaries: Set<Int>?) {
+        val pending = boundaryPendingReading ?: return
+        boundaryPendingReading = null
+        if (reading == null || finalBoundaries == null ||
+            !(reading == pending || reading.startsWith(pending))) {
+            boundaryAbandoned++
+            return
+        }
+        if (boundaryPendingReedited) return // 再編集は noteCorrectionAction 側で数え済み
+        val addKept = boundaryPendingAdd.all { it in finalBoundaries }
+        val removeKept = boundaryPendingRemove.none { it in finalBoundaries }
+        if (addKept && removeKept) boundaryKept++ else boundaryAbandoned++
+    }
+
+    // ---- チップ手数（2027-01-02）----
+    // 候補を選んだときの位置分布と、そこまでのタップ数（修正セッションのタップ数。
+    // セッションが無ければ 1 = そのタップだけ）。S9 表記（印・suggestions・先頭表示）
+    // かどうかで分ける。位置は 0 / 1 / 2-5 / 6-10 / 11+。
+    // [n, pos0, pos1, pos2_5, pos6_10, pos11p, tapsSum]
+    private val chipEffortAll = IntArray(7)
+    private val chipEffortS9 = IntArray(7)
+    private val chipEffortMarkTap = IntArray(7)
+
+    private fun effortBucket(counts: IntArray, position: Int, taps: Int) {
+        counts[0]++
+        counts[when {
+            position <= 0 -> 1
+            position == 1 -> 2
+            position <= 5 -> 3
+            position <= 10 -> 4
+            else -> 5
+        }]++
+        counts[6] += taps.coerceAtLeast(1)
+    }
+
+    /** 下段・上段の候補タップ。[position] は表示リスト内の位置、[isS9] は S9 表記か。 */
+    fun noteChipEffortPick(position: Int, isS9: Boolean) {
+        if (!enabled || position < 0) return
+        synchronized(lock) {
+            val taps = (pendingCorrection?.taps ?: 0) + 1
+            effortBucket(chipEffortAll, position, taps)
+            if (isS9) effortBucket(chipEffortS9, position, taps)
+        }
+    }
+
+    /** 印チップのタップで S9 表記を受け入れた（位置はチップ番号）。 */
+    fun noteChipEffortMarkTap(chipIndex: Int) {
+        if (!enabled || chipIndex < 0) return
+        synchronized(lock) {
+            val taps = (pendingCorrection?.taps ?: 0) + 1
+            effortBucket(chipEffortMarkTap, chipIndex, taps)
+            effortBucket(chipEffortS9, chipIndex, taps)
+        }
+    }
+
     fun reset() = synchronized(lock) {
         screenSamples = 0; screenWithPartner = 0; screenWithPartnerStrong = 0
         screenWithSelf = 0; screenChatEvidence = 0; screenEditor = 0
@@ -258,6 +415,13 @@ object Phase1Diagnostics {
         lowerVisibleSamples.clear(); lowerTotalSamples.clear()
         fullTextRuns = 0; fullTextShown = 0; fullTextAccepted = 0; fullTextRejected = 0
         zqLists = 0; zqItems = 0; zqNgramLists = 0; zqNgramItems = 0; zqNgramPicked = 0; zqOtherPicked = 0
+        predBySource.clear(); predLists = 0
+        predPendingReading = null; predPendingItems = emptyList(); predPendingPicked = null
+        boundaryApplied = 0; boundaryJoinApplied = 0; boundarySplitApplied = 0
+        boundaryKept = 0; boundaryReedited = 0; boundaryAbandoned = 0
+        boundaryPendingReading = null; boundaryPendingAdd = emptySet()
+        boundaryPendingRemove = emptySet(); boundaryPendingReedited = false
+        chipEffortAll.fill(0); chipEffortS9.fill(0); chipEffortMarkTap.fill(0)
         pauseBoundary.reset()
     }
 
@@ -690,6 +854,16 @@ object Phase1Diagnostics {
         if (!enabled) { synchronized(lock) { teacherPending.clear(); teacherReading = null }; return }
         resolveShadowOnCommit(reading, finalChips.joinToString("") { it.third })
         synchronized(lock) {
+            closePredictionLocked(
+                abandoned = false,
+                finalSurface = finalChips.joinToString("") { it.third },
+            )
+            resolveBoundaryOnCommitLocked(
+                reading,
+                finalChips.map { it.second }.filter { it > 0 }.toSet(),
+            )
+        }
+        synchronized(lock) {
             val common = if (reading != null && teacherReading != null) {
                 commonPrefixLength(teacherReading!!, reading)
             } else {
@@ -780,6 +954,10 @@ object Phase1Diagnostics {
     fun resolveTeacherOther(reading: String? = null) {
         if (!enabled) { synchronized(lock) { teacherPending.clear(); teacherReading = null }; return }
         synchronized(lock) {
+            closePredictionLocked(abandoned = true)
+            resolveBoundaryOnCommitLocked(reading, null)
+        }
+        synchronized(lock) {
             val common = if (reading != null && teacherReading != null) {
                 commonPrefixLength(teacherReading!!, reading)
             } else {
@@ -808,6 +986,15 @@ object Phase1Diagnostics {
                 !reading.startsWith(pending.reading) && !pending.reading.startsWith(reading)
             ) {
                 finishCorrectionLocked(edited = null, route = "abandoned", nowMs = pending.lastMs)
+            }
+            if (action == CorrectionAction.BOUNDARY &&
+                boundaryPendingReading != null && !boundaryPendingReedited &&
+                (reading == boundaryPendingReading ||
+                    reading.startsWith(boundaryPendingReading!!) ||
+                    boundaryPendingReading!!.startsWith(reading))
+            ) {
+                boundaryPendingReedited = true
+                boundaryReedited++
             }
             val cur = pendingCorrection ?: PendingCorrection(reading, nowMs).also {
                 pendingCorrection = it
@@ -1253,6 +1440,29 @@ object Phase1Diagnostics {
                 "content_n=$successorShadowContentN content_hit=$successorShadowContentHit " +
                 "content_rate=${ratio(successorShadowContentHit, successorShadowContentN)}"
         )
+        for (src in PredSource.values()) {
+            val c = predBySource[src] ?: continue
+            if (c[0] == 0) continue
+            sb.appendLine(
+                "prediction[${src.name.lowercase()}]: lists=$predLists shown=${c[0]} " +
+                    "picked=${c[1]} pick_rate=${ratio(c[1], c[0])} " +
+                    "hit_not_picked=${c[2]} superseded=${c[3]} abandoned=${c[4]}"
+            )
+        }
+        sb.appendLine(
+            "boundary_learn: applied=$boundaryApplied join=$boundaryJoinApplied " +
+                "split=$boundarySplitApplied kept=$boundaryKept " +
+                "kept_rate=${ratio(boundaryKept, boundaryApplied)} " +
+                "reedited=$boundaryReedited abandoned=$boundaryAbandoned " +
+                "pending=${if (boundaryPendingReading == null) 0 else 1}"
+        )
+        fun effortLine(label: String, c: IntArray): String =
+            "$label: n=${c[0]} pos0=${c[1]} pos1=${c[2]} pos2_5=${c[3]} " +
+                "pos6_10=${c[4]} pos11p=${c[5]} " +
+                "taps_avg=${if (c[0] == 0) "n/a" else "%.2f".format(c[6].toDouble() / c[0])}"
+        sb.appendLine(effortLine("chip_effort[all]", chipEffortAll))
+        sb.appendLine(effortLine("chip_effort[s9]", chipEffortS9))
+        sb.appendLine(effortLine("chip_effort[mark_tap]", chipEffortMarkTap))
         sb.appendLine(
             "full_text_check: runs=$fullTextRuns shown=$fullTextShown " +
                 "accepted=$fullTextAccepted rejected=$fullTextRejected " +

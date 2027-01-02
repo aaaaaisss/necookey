@@ -410,4 +410,65 @@ class Phase1DiagnosticsTest {
             Phase1Diagnostics.reset()
         }
     }
+
+    @Test
+    fun predictionBoundaryAndChipEffortAreNumbersOnly() {
+        Phase1Diagnostics.enabled = true
+        Phase1Diagnostics.reset()
+        try {
+            // 予測: 表示→打鍵継続で superseded、表示→選択、表示→当たっていたが未選択
+            Phase1Diagnostics.notePredictionShown(
+                "こないだすー",
+                listOf(
+                    Phase1Diagnostics.PredItem(
+                        Phase1Diagnostics.PredSource.TAIL_DICT, "スーパー", "こないだスーパー"),
+                    Phase1Diagnostics.PredItem(
+                        Phase1Diagnostics.PredSource.CHIP_LAYER, "寿司", "こないだ寿司"),
+                ),
+            )
+            // 同じ読み・同じ集合の再表示は数えない
+            Phase1Diagnostics.notePredictionShown(
+                "こないだすー",
+                listOf(
+                    Phase1Diagnostics.PredItem(
+                        Phase1Diagnostics.PredSource.TAIL_DICT, "スーパー", "こないだスーパー"),
+                    Phase1Diagnostics.PredItem(
+                        Phase1Diagnostics.PredSource.CHIP_LAYER, "寿司", "こないだ寿司"),
+                ),
+            )
+            Phase1Diagnostics.notePredictionShown(
+                "こないだすーぱ",
+                listOf(
+                    Phase1Diagnostics.PredItem(
+                        Phase1Diagnostics.PredSource.TAIL_DICT, "スーパー", "こないだスーパー"),
+                ),
+            )
+            Phase1Diagnostics.notePredictionPicked("スーパー", "こないだスーパー")
+            // 区切り学習: 結合が適用され、確定まで維持された
+            Phase1Diagnostics.noteBoundaryApplied("s9は", addCuts = setOf(2), removeCuts = setOf(1))
+            Phase1Diagnostics.noteChipEffortPick(position = 1, isS9 = true)
+            Phase1Diagnostics.noteChipEffortMarkTap(chipIndex = 0)
+            Phase1Diagnostics.resolveTeacherOnCommit(
+                listOf(Triple(0, 2, "s9"), Triple(2, 3, "は")),
+                reading = "s9は",
+            )
+            val s = Phase1Diagnostics.summary()
+            assertTrue(s, s.contains(
+                "prediction[tail_dict]: lists=2 shown=2 picked=1 pick_rate=0.500 " +
+                    "hit_not_picked=0 superseded=1 abandoned=0"))
+            assertTrue(s, s.contains(
+                "prediction[chip_layer]: lists=2 shown=1 picked=0 pick_rate=0.000 " +
+                    "hit_not_picked=0 superseded=1 abandoned=0"))
+            assertTrue(s, s.contains(
+                "boundary_learn: applied=1 join=1 split=1 kept=1 kept_rate=1.000 " +
+                    "reedited=0 abandoned=0 pending=0"))
+            assertTrue(s, s.contains("chip_effort[all]: n=1 pos0=0 pos1=1"))
+            assertTrue(s, s.contains("chip_effort[s9]: n=2 pos0=1 pos1=1"))
+            assertTrue(s, s.contains("chip_effort[mark_tap]: n=1 pos0=1"))
+            assertTrue(!s.contains("スーパー"))
+        } finally {
+            Phase1Diagnostics.enabled = false
+            Phase1Diagnostics.reset()
+        }
+    }
 }

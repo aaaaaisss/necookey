@@ -1689,6 +1689,9 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
     /** 今の予測に混ぜた後続語（表記 → 後続語）。[setCandidatesNecookeyTwoRow] で更新。 */
     private var necookeyShownNextWords: Map<String, NextWordEntity> = emptyMap()
 
+    /** 末尾予測の由来（確定文字列 → 由来、診断の数え分け用。メモリ内だけ、保存しない）。 */
+    private var tailPredictionSources: Map<String, Phase1Diagnostics.PredSource> = emptyMap()
+
     /** 学習セッション開始時（最初の確定時）に出ていた上位。 */
     private var learningSessionShown: ShownForLearningFeedback? = null
     /** Output of the last bunsetsu learned; the context of the next commit's first bunsetsu. */
@@ -11331,7 +11334,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 }
                 // 変換中に出したままの古い予測行はタップさせない。
                 if (necookeyPredictionRowInput != insertString) return@setOnItemClickListener
-                if (handleChipBarLowerRowClick(candidate)) return@setOnItemClickListener
+                if (handleChipBarLowerRowClick(candidate, position)) return@setOnItemClickListener
                 setCandidateClick(
                     candidate = candidate,
                     insertString = insertString,
@@ -12432,6 +12435,14 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             }
             return
         }
+        Phase1Diagnostics.notePredictionPicked(candidate.string, candidate.commitText)
+        Phase1Diagnostics.noteChipEffortPick(
+            position,
+            isS9 = chipBarState?.let { st ->
+                st.aiMarks.any { it.surface == candidate.string } ||
+                    st.aiSuggestions.any { it.surface == candidate.string }
+            } == true,
+        )
         recordListCorrection(candidate, insertString)
         if (insertString.isNotEmpty() && candidate.length.toInt() == insertString.length &&
             stringInTail.get().isEmpty()
@@ -14529,7 +14540,21 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         )
         // 覚えたチップの区切り（結合・分割、2026-12-31）を語分割と文節区切りに当てる（表記は変えない）。
         if (isLearnDictionaryMode == true) {
+            val beforeSplits = chipSegmentation.splitPatternByCandidateString
             chipSegmentation = LearnedChipSplit.applyBoundaries(insertString, conversion, chipSegmentation, UserHistoryStage::refineBoundaries)
+            // 区切り学習の効き（診断、数字のみ）: 区切りが変わった候補について足した・外した位置を数える。
+            if (Phase1Diagnostics.enabled &&
+                chipSegmentation.splitPatternByCandidateString != beforeSplits
+            ) {
+                val add = HashSet<Int>()
+                val remove = HashSet<Int>()
+                for ((surface, splits) in chipSegmentation.splitPatternByCandidateString) {
+                    val before = beforeSplits[surface].orEmpty().toSet()
+                    add += splits.toSet() - before
+                    remove += before - splits.toSet()
+                }
+                Phase1Diagnostics.noteBoundaryApplied(insertString, add, remove)
+            }
         }
         if (!shouldApplyCandidateResult(insertString, token)) return
         // 確定履歴の後段（learning/history、つなぎ目 1）: 学習が先頭を決めたら、それを出して並べ替えは回さない。
@@ -14791,7 +14816,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             .ifEmpty { top.conversionSegments }
         if (segs.isEmpty() || segs.last().inputEnd != insertString.length) return emptyList()
         val now = System.currentTimeMillis()
-        data class Scored(val start: Int, val reading: String, val surface: String, val score: Double, val type: Byte)
+        data class Scored(val start: Int, val reading: String, val surface: String, val score: Double, val type: Byte, val source: Phase1Diagnostics.PredSource)
         val items = ArrayList<Scored>()
         fun prevOf(start: Int): Pair<String, String>? =
             segs.lastOrNull { it.inputEnd <= start }?.let { seg ->
@@ -14799,7 +14824,11 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             }
         if (isLearnDictionaryMode == true) {
             for ((start, cp) in UserHistoryStage.tailChipPredictions(insertString, ::prevOf, limit = 6)) {
-                items += Scored(start, cp.reading, cp.surface, cp.score, CANDIDATE_TYPE_LEARNED_DICTIONARY)
+                items += Scored(
+                        start, cp.reading, cp.surface, cp.score, CANDIDATE_TYPE_LEARNED_DICTIONARY,
+                        if (cp.fromChipLayer) Phase1Diagnostics.PredSource.CHIP_LAYER
+                        else Phase1Diagnostics.PredSource.OLD_HISTORY,
+                    )
             }
         }
         // ユーザー辞書: 語の境目に合う接尾辞だけ引く（問い合わせ回数を抑える）。
@@ -14828,6 +14857,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                         start, word.reading, word.word,
                         score = 1.5 + TailPrediction.SUFFIX_WEIGHT * suffix.length,
                         type = CANDIDATE_TYPE_USER_DICTIONARY,
+                        source = Phase1Diagnostics.PredSource.USER_DICT,
                     )
                 }
             }
@@ -14838,7 +14868,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             limit = 6,
             screenFeature = expressionBank?.let { bank -> { surface: String -> bank.feature(surface, now) } },
         )) {
-            items += Scored(item.start, item.reading, item.surface, item.score, 1.toByte())
+            items += Scored(item.start, item.reading, item.surface, item.score, 1.toByte(), Phase1Diagnostics.PredSource.TAIL_DICT)
         }
         val best = LinkedHashMap<String, Candidate>()
         for (item in items.sortedByDescending { it.score }) {
@@ -14857,6 +14887,11 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 commitText = prefixSurface + item.surface,
             )
             if (best.size >= TAIL_PREDICTION_SLOTS) break
+        }
+        tailPredictionSources = best.values.associate { c ->
+            c.commitText to (items.firstOrNull {
+                it.surface == c.string && c.commitText.endsWith(it.surface)
+            }?.source ?: Phase1Diagnostics.PredSource.OTHER)
         }
         return best.values.toList()
     }
@@ -15070,6 +15105,22 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 UserHistoryStage.segsOf(insertString, segs, p.string)?.let { insertString to it }
                     ?: (insertString to listOf(UserHistory.Seg(0, insertString.length, p.string)))
             }
+            // 予測の当たり率（診断、数字のみ）: 表示リストと由来を記録する。
+            if (Phase1Diagnostics.enabled) Phase1Diagnostics.notePredictionShown(
+                insertString,
+                bar.predictions.map { c ->
+                    Phase1Diagnostics.PredItem(
+                        source = tailPredictionSources[c.commitText] ?: when (c.type) {
+                            CANDIDATE_TYPE_LEARNED_DICTIONARY -> Phase1Diagnostics.PredSource.OLD_HISTORY
+                            CANDIDATE_TYPE_USER_DICTIONARY -> Phase1Diagnostics.PredSource.USER_DICT
+                            CANDIDATE_TYPE_NEXT_WORD -> Phase1Diagnostics.PredSource.NEXT_WORD
+                            else -> Phase1Diagnostics.PredSource.ENGINE
+                        },
+                        surface = c.string,
+                        commitText = c.commitText,
+                    )
+                },
+            )
             necookeyShownForFeedback = ShownForLearningFeedback(
                 input = insertString,
                 primary = bar.primary?.string,
@@ -15622,6 +15673,15 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         override fun onChipTap(index: Int) {
             // 表記変更の打ち直しをキー修正教師にしない。
             getActiveKeyboardSurface()?.customLayout?.notifyInterveningOperation()
+            // チップ手数（診断、数字のみ）: 印チップのタップで S9 表記を受け入れる形か。
+            chipBarState?.let { st ->
+                val chip = st.chips.getOrNull(index)
+                if (chip != null && st.selected != index && st.expanded < 0 &&
+                    AiMarks.chipSurface(st, chip) != null
+                ) {
+                    Phase1Diagnostics.noteChipEffortMarkTap(index)
+                }
+            }
             runChipBarOp(
                 correctionAction = Phase1Diagnostics.CorrectionAction.CHIP_SELECT,
             ) { m, s ->
@@ -16761,11 +16821,22 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
     }
 
     /** 下段のチップ候補・全体候補のタップ（確定しない）。それ以外は false（通常の候補として確定）。 */
-    private fun handleChipBarLowerRowClick(candidate: Candidate): Boolean {
+    private fun handleChipBarLowerRowClick(candidate: Candidate, position: Int = -1): Boolean {
         when (candidate.type) {
             // 全文チェックの提示は変換中には出さない。万一残っていたら吸収だけする。
             CANDIDATE_TYPE_FULL_TEXT_CHECK -> Unit
             CANDIDATE_TYPE_CHIP_CANDIDATE -> {
+                // チップ手数（診断、数字のみ）: 選んだ候補の位置と S9 表記かどうか。
+                if (position >= 0) {
+                    val st = chipBarState
+                    val chip = st?.chips?.getOrNull(st.selected)
+                    Phase1Diagnostics.noteChipEffortPick(
+                        position,
+                        isS9 = st != null && chip != null &&
+                            (AiMarks.chipSurface(st, chip) == candidate.string ||
+                                AiMarks.suggestionSurface(st, chip) == candidate.string),
+                    )
+                }
                 // 実機受け入れ教師（影）: 印チップで古典表記を明示選択した回数（無視と区別）。
                 if (Phase1Diagnostics.enabled) {
                     val s = chipBarState
