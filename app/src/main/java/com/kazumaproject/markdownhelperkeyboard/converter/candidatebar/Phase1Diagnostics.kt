@@ -223,29 +223,42 @@ object Phase1Diagnostics {
     // 表記は照合用にメモリ内だけに置き、集計には数字だけ出す。
     enum class PredSource { TAIL_DICT, CHIP_LAYER, OLD_HISTORY, USER_DICT, ENGINE, NEXT_WORD, OTHER }
 
-    data class PredItem(val source: PredSource, val surface: String, val commitText: String)
+    /** [visible] = 下段の1画面目（先頭 [PREDICTION_VISIBLE_SLOTS] 件）に入っていたか。 */
+    data class PredItem(
+        val source: PredSource, val surface: String, val commitText: String,
+        val visible: Boolean = true,
+    )
 
-    // [shown, picked, hitNotPicked, superseded, abandoned]
+    // [shown, picked, hitNotPicked, superseded, abandoned, pickedBeyondVisible, lists]
+    // shown の分母は1画面目に見えた候補だけ。スクロール先の候補は照合用に保持するが
+    // shown には数えず、選ばれたら picked_beyond_visible に分ける。
     private val predBySource = HashMap<PredSource, IntArray>()
     private var predLists = 0
+
+    /** 下段1画面の目安件数（実機 correction_lower_visible: p50=4, p90=5）。 */
+    const val PREDICTION_VISIBLE_SLOTS = 5
     private var predPendingReading: String? = null
     private var predPendingItems: List<PredItem> = emptyList()
     private var predPendingPicked: PredItem? = null
 
     private fun predCounts(source: PredSource): IntArray =
-        predBySource.getOrPut(source) { IntArray(5) }
+        predBySource.getOrPut(source) { IntArray(7) }
 
     /** 予測リストが表示された。同じ読み・同じ集合の再表示（リランカー差し替え等）は数えない。 */
     fun notePredictionShown(reading: String, items: List<PredItem>) {
-        if (!enabled || reading.isEmpty() || items.isEmpty()) return
+        if (!enabled || reading.isEmpty()) return
         synchronized(lock) {
             if (reading == predPendingReading && items == predPendingItems) return
             closePredictionLocked(abandoned = false)
+            // 下段がチップ候補等に替わって予測が表示されていない場合は、
+            // 前のリストを閉じるだけ（表示されていない予測を数え続けない）。
+            if (items.isEmpty()) return
             predPendingReading = reading
             predPendingItems = items
             predPendingPicked = null
             predLists++
-            for (item in items) predCounts(item.source)[0]++
+            for (src in items.map { it.source }.distinct()) predCounts(src)[6]++
+            for (item in items) if (item.visible) predCounts(item.source)[0]++
         }
     }
 
@@ -258,7 +271,7 @@ object Phase1Diagnostics {
             } ?: return
             if (predPendingPicked == item) return
             predPendingPicked = item
-            predCounts(item.source)[1]++
+            if (item.visible) predCounts(item.source)[1]++ else predCounts(item.source)[5]++
         }
     }
 
@@ -266,7 +279,7 @@ object Phase1Diagnostics {
         val items = predPendingItems
         if (items.isEmpty()) return
         for (item in items) {
-            if (item == predPendingPicked) continue
+            if (item == predPendingPicked || !item.visible) continue
             val c = predCounts(item.source)
             when {
                 // 当たっていたが選ばれなかった: 確定表記が予測の確定文字列そのもの、
@@ -301,9 +314,14 @@ object Phase1Diagnostics {
     fun noteBoundaryApplied(reading: String, addCuts: Set<Int>, removeCuts: Set<Int>) {
         if (!enabled || reading.isEmpty() || (addCuts.isEmpty() && removeCuts.isEmpty())) return
         synchronized(lock) {
-            if (reading == boundaryPendingReading &&
-                addCuts == boundaryPendingAdd && removeCuts == boundaryPendingRemove
-            ) return
+            if (addCuts == boundaryPendingAdd && removeCuts == boundaryPendingRemove &&
+                boundaryPendingReading != null &&
+                (reading == boundaryPendingReading || reading.startsWith(boundaryPendingReading!!))
+            ) {
+                // 読みが伸びて同じ区切りが再適用されただけ。適用・放棄を二重に数えない。
+                boundaryPendingReading = reading
+                return
+            }
             if (boundaryPendingReading != null && boundaryPendingReading != reading) {
                 boundaryAbandoned++
             }
@@ -1431,7 +1449,21 @@ object Phase1Diagnostics {
                 "ngram_picked=$zqNgramPicked other_picked=$zqOtherPicked " +
                 "ngram_pick_rate=${ratio(zqNgramPicked, zqNgramLists)}"
         )
-        sb.appendLine("judge_auto: " + judgeOutcome.entries.joinToString(" ") { "${it.key}=${it.value}" })
+        // 結果内訳はゼロでも常に出す（runs だけだと「線超えゼロ」と「配線なし」が区別できない）。
+        sb.appendLine(
+            "judge_auto: " + listOf(
+                JUDGE_RUN, JUDGE_OVER_LINE, JUDGE_TARGET_UNSURE, JUDGE_REJECTED,
+                JUDGE_APPLIED, JUDGE_REPLACE_NULL, JUDGE_STALE_PINNED,
+                JUDGE_STALE_TAIL_PINNED, JUDGE_STALE_DROPPED, JUDGE_PIN_NULL,
+                JUDGE_COMMIT_INFLIGHT,
+            ).joinToString(" ") { "$it=${judgeOutcome[it] ?: 0}" } +
+                judgeOutcome.keys.filter { it !in setOf(
+                    JUDGE_RUN, JUDGE_OVER_LINE, JUDGE_TARGET_UNSURE, JUDGE_REJECTED,
+                    JUDGE_APPLIED, JUDGE_REPLACE_NULL, JUDGE_STALE_PINNED,
+                    JUDGE_STALE_TAIL_PINNED, JUDGE_STALE_DROPPED, JUDGE_PIN_NULL,
+                    JUDGE_COMMIT_INFLIGHT,
+                ) }.sorted().joinToString("") { " $it=${judgeOutcome[it]}" }
+        )
         sb.appendLine(
             "successor_shadow: n=$successorShadowN hit=$successorShadowHit " +
                 "hit_rate=${ratio(successorShadowHit, successorShadowN)} " +
@@ -1442,10 +1474,11 @@ object Phase1Diagnostics {
         )
         for (src in PredSource.values()) {
             val c = predBySource[src] ?: continue
-            if (c[0] == 0) continue
+            if (c[6] == 0) continue
             sb.appendLine(
-                "prediction[${src.name.lowercase()}]: lists=$predLists shown=${c[0]} " +
+                "prediction[${src.name.lowercase()}]: lists=${c[6]} shown=${c[0]} " +
                     "picked=${c[1]} pick_rate=${ratio(c[1], c[0])} " +
+                    "picked_beyond_visible=${c[5]} " +
                     "hit_not_picked=${c[2]} superseded=${c[3]} abandoned=${c[4]}"
             )
         }

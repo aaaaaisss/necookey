@@ -444,21 +444,41 @@ class Phase1DiagnosticsTest {
                 ),
             )
             Phase1Diagnostics.notePredictionPicked("スーパー", "こないだスーパー")
+            // スクロール先（1画面目に入っていない）予測は shown に数えず、
+            // 選ばれたら picked_beyond_visible に分ける
+            Phase1Diagnostics.notePredictionShown(
+                "あい",
+                listOf(
+                    Phase1Diagnostics.PredItem(
+                        Phase1Diagnostics.PredSource.ENGINE, "愛", "愛", visible = false),
+                ),
+            )
+            Phase1Diagnostics.notePredictionPicked("愛", "愛")
+            // 下段が替わって予測が表示されなくなったら前のリストを閉じるだけ
+            Phase1Diagnostics.notePredictionShown("あい", emptyList())
             // 区切り学習: 結合が適用され、確定まで維持された
             Phase1Diagnostics.noteBoundaryApplied("s9は", addCuts = setOf(2), removeCuts = setOf(1))
+            // 読みが伸びて同じ区切りが再適用されても二重に数えない
+            Phase1Diagnostics.noteBoundaryApplied("s9はね", addCuts = setOf(2), removeCuts = setOf(1))
             Phase1Diagnostics.noteChipEffortPick(position = 1, isS9 = true)
             Phase1Diagnostics.noteChipEffortMarkTap(chipIndex = 0)
             Phase1Diagnostics.resolveTeacherOnCommit(
-                listOf(Triple(0, 2, "s9"), Triple(2, 3, "は")),
-                reading = "s9は",
+                listOf(Triple(0, 2, "s9"), Triple(2, 3, "は"), Triple(3, 4, "ね")),
+                reading = "s9はね",
             )
             val s = Phase1Diagnostics.summary()
             assertTrue(s, s.contains(
                 "prediction[tail_dict]: lists=2 shown=2 picked=1 pick_rate=0.500 " +
-                    "hit_not_picked=0 superseded=1 abandoned=0"))
+                    "picked_beyond_visible=0 hit_not_picked=0 superseded=1 abandoned=0"))
             assertTrue(s, s.contains(
-                "prediction[chip_layer]: lists=2 shown=1 picked=0 pick_rate=0.000 " +
-                    "hit_not_picked=0 superseded=1 abandoned=0"))
+                "prediction[chip_layer]: lists=1 shown=1 picked=0 pick_rate=0.000 " +
+                    "picked_beyond_visible=0 hit_not_picked=0 superseded=1 abandoned=0"))
+            assertTrue(s, s.contains(
+                "prediction[engine]: lists=1 shown=0 picked=0 pick_rate=n/a " +
+                    "picked_beyond_visible=1"))
+            // judge_auto は結果内訳がゼロでも常に出る
+            assertTrue(s, s.contains(
+                "judge_auto: runs=0 over_line=0 target_unsure=0 rejected=0 applied=0"))
             assertTrue(s, s.contains(
                 "boundary_learn: applied=1 join=1 split=1 kept=1 kept_rate=1.000 " +
                     "reedited=0 abandoned=0 pending=0"))
