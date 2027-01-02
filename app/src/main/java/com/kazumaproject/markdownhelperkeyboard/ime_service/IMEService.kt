@@ -15371,6 +15371,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                         "pin_null_user_chip"
                     else -> "pin_null_boundary"
                 }
+                if (s9PinNullCounted.size > 512) s9PinNullCounted.clear()
                 if (s9PinNullCounted.add("${pin.prefix}:${pin.start}:${pin.end}:$reason")) {
                     Phase1Diagnostics.noteJudgeOutcome(Phase1Diagnostics.JUDGE_PIN_NULL)
                     Phase1Diagnostics.noteJudgeOutcome(reason)
@@ -16522,6 +16523,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                     }
                     return@withLock
                 }
+                // 新しい判定結果が出たら救済印は捨てる（残すと S9 が考え直した印が消えずに残る）。
+                s9CarriedMarks = null
                 var next = cur.copy(aiMarks = marks, aiSuggestions = suggestions)
                 var adopted = 0
                 if (negatedPins.isNotEmpty()) {
