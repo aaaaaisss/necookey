@@ -277,9 +277,10 @@ class UserHistoryTest {
         // 後から分割し直せば、新しい方（分割）を当てる。
         h.learn("s9", listOf(Seg(0, 2, "s9")), shown, t0 + 1000)
         assertEquals(shown, h.refineBoundaries("s9", listOf(Seg(0, 2, "s9")))?.segs)
-        // 表記も変えた確定は区切りの好みにしない。
+        // 表記も変えた確定（結合して S9）も、区切りの意図は明示されているので覚える
+        // （2027-01-02。表示表記 s9 のキーでも当たる）。
         val h4 = UserHistory()
         h4.learn("s9", shown, listOf(Seg(0, 2, "S9")), t0)
-        assertNull(h4.refineBoundaries("s9", shown))
+        assertEquals(listOf(Seg(0, 2, "s9")), h4.refineBoundaries("s9", shown)?.segs)
     }
 }

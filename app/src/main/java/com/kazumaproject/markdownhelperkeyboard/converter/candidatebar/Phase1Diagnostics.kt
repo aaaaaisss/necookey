@@ -228,6 +228,9 @@ object Phase1Diagnostics {
         s9Ms.clear(); s9MsByLen.forEach { it.clear() }; pauseMs.clear(); acceptance.clear()
         screenCaptureMs.clear(); screenCaptureNodes.clear(); screenCaptureSkippedUnchanged = 0
         lexiconBuildMs.clear()
+        successorShadowN = 0; successorShadowHit = 0; successorShadowParticleN = 0; successorShadowParticleHit = 0
+        successorShadowContentN = 0; successorShadowContentHit = 0
+        judgeOutcome.clear()
         shadowReading = null; shadowStages = emptyList(); shadowByStage.clear(); shadowAbandoned = 0
         shadowLatticePool = emptyList(); shadowFinalPool = emptyList()
         shadowSumirelmPool = emptyList()
@@ -870,7 +873,54 @@ object Phase1Diagnostics {
         }
     }
 
-    /** 全文チェックの提示を受け入れた（タップで置換した）。 */
+
+    // 自動直しの行方（2027-01-02）: 線を越えた範囲がどこで落ちたかを数える（数字のみ）。
+    // 実機で線 4000 超えの正解 21 件が直っていなかった原因の切り分け用。
+    private val judgeOutcome = java.util.TreeMap<String, Int>()
+
+    /** 自動直しの行方を 1 件数える。[key] は JUDGE_* のどれか。 */
+    fun noteJudgeOutcome(key: String, n: Int = 1) {
+        if (!enabled || n <= 0) return
+        synchronized(lock) { judgeOutcome[key] = (judgeOutcome[key] ?: 0) + n }
+    }
+
+    const val JUDGE_RUN = "runs"
+    const val JUDGE_OVER_LINE = "over_line"
+    const val JUDGE_TARGET_UNSURE = "target_unsure"
+    const val JUDGE_REJECTED = "rejected"
+    const val JUDGE_APPLIED = "applied"
+    const val JUDGE_REPLACE_NULL = "replace_null"
+    const val JUDGE_STALE_PINNED = "stale_pinned"
+    const val JUDGE_STALE_TAIL_PINNED = "stale_tail_pinned"
+    const val JUDGE_STALE_DROPPED = "stale_dropped"
+    const val JUDGE_PIN_NULL = "pin_apply_null"
+    const val JUDGE_COMMIT_INFLIGHT = "commit_inflight"
+
+    // 後続語の影計測（2027-01-02）: 表示はせず、次に打ったチップが遷移候補にあった率だけ数える。
+    private var successorShadowN = 0
+    private var successorShadowHit = 0
+    private var successorShadowParticleN = 0
+    private var successorShadowParticleHit = 0
+    private var successorShadowContentN = 0
+    private var successorShadowContentHit = 0
+
+    /**
+     * 後続語の影計測を 1 確定分記録する（数字のみ）。
+     * 助詞枠と内容語枠を分けて数える（助詞が内容語を押し出していないか見るため）。
+     */
+    fun recordSuccessorShadow(
+        total: Int, hit: Int,
+        particleTotal: Int, particleHit: Int,
+        contentTotal: Int, contentHit: Int,
+    ) {
+        if (!enabled || total <= 0) return
+        synchronized(lock) {
+            successorShadowN += total; successorShadowHit += hit
+            successorShadowParticleN += particleTotal; successorShadowParticleHit += particleHit
+            successorShadowContentN += contentTotal; successorShadowContentHit += contentHit
+        }
+    }
+
     /** 後続候補の行を出した（[total] 件、うち ZQNG 由来 [ngram] 件）。 */
     fun recordZeroQueryShown(total: Int, ngram: Int) {
         if (!enabled || total <= 0) return
@@ -886,6 +936,7 @@ object Phase1Diagnostics {
         synchronized(lock) { if (ngram) zqNgramPicked++ else zqOtherPicked++ }
     }
 
+    /** 全文チェックの提示を受け入れた（タップで置換した）。 */
     fun recordFullTextAccepted() {
         if (!enabled) return
         synchronized(lock) { fullTextAccepted++ }
@@ -1192,6 +1243,15 @@ object Phase1Diagnostics {
             "zq_successor: lists=$zqLists items=$zqItems ngram_lists=$zqNgramLists ngram_items=$zqNgramItems " +
                 "ngram_picked=$zqNgramPicked other_picked=$zqOtherPicked " +
                 "ngram_pick_rate=${ratio(zqNgramPicked, zqNgramLists)}"
+        )
+        sb.appendLine("judge_auto: " + judgeOutcome.entries.joinToString(" ") { "${it.key}=${it.value}" })
+        sb.appendLine(
+            "successor_shadow: n=$successorShadowN hit=$successorShadowHit " +
+                "hit_rate=${ratio(successorShadowHit, successorShadowN)} " +
+                "particle_n=$successorShadowParticleN particle_hit=$successorShadowParticleHit " +
+                "particle_rate=${ratio(successorShadowParticleHit, successorShadowParticleN)} " +
+                "content_n=$successorShadowContentN content_hit=$successorShadowContentHit " +
+                "content_rate=${ratio(successorShadowContentHit, successorShadowContentN)}"
         )
         sb.appendLine(
             "full_text_check: runs=$fullTextRuns shown=$fullTextShown " +

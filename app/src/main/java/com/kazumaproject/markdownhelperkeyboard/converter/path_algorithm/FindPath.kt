@@ -2932,6 +2932,8 @@ class FindPath(
                         inputStart = currentPosition,
                         inputEnd = nextPosition,
                         output = node.tango,
+                        leftId = node.l.toInt(),
+                        rightId = node.r.toInt(),
                     ),
                 )
                 currentPosition = nextPosition

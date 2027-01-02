@@ -172,6 +172,31 @@ object UserHistoryStage {
         }
     }
 
+    /**
+     * 文の途中の予測（チップ層＋旧履歴）。[prevOf] は接頭辞の開始位置 → 直前チップ。
+     * 返り値は（開始位置, 候補）。オフなら空。
+     */
+    fun tailChipPredictions(
+        reading: String,
+        prevOf: (Int) -> Pair<String, String>?,
+        limit: Int = 6,
+    ): List<Pair<Int, UserHistory.ChipPrediction>> {
+        if (!enabled) return emptyList()
+        return synchronized(shared) { shared.tailChipPredictions(reading, prevOf, limit, clock()) }
+    }
+
+    /**
+     * 後続語の影計測（表示しない）。確定チップ列を学習する前に呼ぶ。
+     * オフなら null。
+     */
+    fun successorShadow(
+        reading: String,
+        committed: List<UserHistory.Seg>,
+    ): UserHistory.SuccessorShadow? {
+        if (!enabled) return null
+        return synchronized(shared) { shared.successorShadow(committed, reading, clock()) }
+    }
+
     const val CLEAR_MARKER = "user_history.clear"
 
     /** 設定画面の「学習をすべて削除」: ファイルを消し、IME に消すよう印を置く（IME は別プロセスのことがあるため）。 */

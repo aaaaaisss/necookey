@@ -11,5 +11,8 @@ data class CandidateConversionSegment(
     val inputStart: Int,
     val inputEnd: Int,
     val output: String,
+    /** 品詞ID（左文脈ID）。経路から作った区間だけ持つ。チップの区切り判定に使う。 */
+    val leftId: Int? = null,
+    val rightId: Int? = null,
 )
 

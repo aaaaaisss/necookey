@@ -6,6 +6,7 @@ import com.kazumaproject.markdownhelperkeyboard.learning.history.UserHistory
 import com.kazumaproject.markdownhelperkeyboard.learning.history.UserHistory.Seg
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** 2026-12-31: チップを結合して確定した「s9」が次回も 1 チップで出る（区切りの学習）。 */
@@ -55,5 +56,22 @@ class LearnedChipBoundaryTest {
         // 何も覚えていなければそのまま（同じ物を返す）。
         val empty = UserHistory()
         assertSame(base, LearnedChipSplit.applyBoundaries(reading, listOf(c), base) { r, s -> empty.refineBoundaries(r, s) })
+    }
+
+    @Test
+    fun longBunsetsuSplitsAtHiraganaIndependentWordByPos() {
+        // 7字以上の文節を割るとき、品詞IDがあればひらがなの自立語の頭でも割れる。
+        val words = listOf(
+            ChipWord(0, 4, "ありがとう", leftId = 12),
+            ChipWord(4, 6, "ござい", leftId = 600),
+            ChipWord(6, 8, "ます", leftId = 100),
+        )
+        val groups = ChipBarModel.contentGroups(words)
+        assertEquals(2, groups.size)
+        assertEquals(listOf("ありがとう"), groups[0].map { it.output })
+        // 品詞IDが無ければ従来どおり表記の見た目（ひらがなは割れない）。
+        val noPos = words.map { it.copy(leftId = null) }
+        assertEquals(1, ChipBarModel.contentGroups(noPos).size)
+        assertTrue(ChipBarModel.isIndependentLeftId(1841))
     }
 }

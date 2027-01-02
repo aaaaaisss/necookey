@@ -219,6 +219,8 @@ import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.Phase1Dia
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.FullTextCheck
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.CANDIDATE_TYPE_FULL_TEXT_CHECK
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.PredictionRanker
+import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.TailPrediction
+import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.ExpressionBank
 import com.kazumaproject.markdownhelperkeyboard.converter.candidatebar.ZeroQuerySuccessorPolicy
 import com.kazumaproject.markdownhelperkeyboard.zeroquery.PackedZeroQueryNgramDictionary
 import com.kazumaproject.markdownhelperkeyboard.zeroquery.ZERO_QUERY_NGRAM_ASSET_PATH
@@ -1523,6 +1525,8 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
 
         /** 予測の上から何個を「上位に出した」とみなすか（使われなければ弱める）。 */
         private const val LEARNING_FEEDBACK_PREDICTION_SLOTS = 2
+        /** 文の途中の予測を予測行の先頭に置く最大件数。 */
+        private const val TAIL_PREDICTION_SLOTS = 4
         private const val LONG_DELAY_TIME = 64L
         private const val DEFAULT_DELAY_MS = 1000L
         /**
@@ -14559,6 +14563,11 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
 
 
         if (!shouldApplyCandidateResult(insertString, token)) return
+        val expressionBank = if (screenContextAllowed()) {
+            ScreenContextStore.expressionBank(screenContextPackage(), System.currentTimeMillis())
+        } else {
+            null
+        }
         // 予測の並びは辞書の前方一致順ではなく、後続語（左文脈）・履歴・ユーザー辞書・
         // 相手表記を主信号にする（PredictionRanker）。辞書順は弱い事前分布としてだけ残す。
         val merged = PredictionRanker.rank(
@@ -14566,11 +14575,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             textOf = { it.string },
             nextWords = nextWords,
             toCandidate = ::nextWordCandidate,
-            expressionBank = if (screenContextAllowed()) {
-                ScreenContextStore.expressionBank(screenContextPackage(), System.currentTimeMillis())
-            } else {
-                null
-            },
+            expressionBank = expressionBank,
             now = System.currentTimeMillis(),
             input = insertString,
             sourceOf = { candidate ->
@@ -14583,7 +14588,13 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             readingLengthOf = { it.length.toInt() },
         )
         necookeyShownNextWords = merged.backedBy
-        val barPredictions = merged.candidates
+        // 文の途中の予測（2027-01-02）: 末尾の接頭辞で引いた文節完成を予測行の先頭に置く。
+        // 表示は予測した文節だけ、確定文字列は手前の表記＋予測表記（候補の commitText）。
+        val tailPredictions = tailPredictionCandidates(
+            insertString, conversion, chipSegmentation, expressionBank,
+        )
+        if (!shouldApplyCandidateResult(insertString, token)) return
+        val barPredictions = tailPredictions + merged.candidates
         // 左文脈で前に選んだ同音（本家 #1437 の考え方、NextWordHomophonePolicy）: 後続語の表で読みが入力全体と同じ表記を先頭に。
         // 使ったときは並べ替え（SUMIRE-LM）を走らせない（利用者の文脈を LM の好みで戻さない）。確定履歴の後段（historyPick）より優先（文脈つきの方が狭い）。
         val contextHomophone = NextWordHomophonePolicy.pick(
@@ -14759,6 +14770,96 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         score = 0,
         yomi = entry.reading,
     )
+
+    /**
+     * 文の途中の予測候補（2027-01-02）。読みの末尾 1〜8 字を接頭辞として、チップ層・旧履歴
+     * （UserHistoryStage.tailChipPredictions）、ユーザー辞書、システム辞書（TailPrediction）から
+     * 文節の完成形を引く。出すのは辞書語と学習語だけ。表示は予測した文節だけにし、
+     * commitText に「手前の表記＋予測表記」、yomi に「手前の読み＋予測読み」を入れるので、
+     * タップ確定は従来の予測と同じ経路で全文が確定する。
+     * 手前の表記が一意に決まる（接頭辞の開始が 1 位経路の語の境目に合う）ものだけ出す。
+     */
+    private suspend fun tailPredictionCandidates(
+        insertString: String,
+        conversion: List<Candidate>,
+        chipSegmentation: ChipSegmentation,
+        expressionBank: ExpressionBank?,
+    ): List<Candidate> {
+        if (insertString.length < 5) return emptyList()
+        val top = conversion.firstOrNull { it.length.toInt() == insertString.length } ?: return emptyList()
+        val segs = chipSegmentation.segmentsByString[top.string].orEmpty()
+            .ifEmpty { top.conversionSegments }
+        if (segs.isEmpty() || segs.last().inputEnd != insertString.length) return emptyList()
+        val now = System.currentTimeMillis()
+        data class Scored(val start: Int, val reading: String, val surface: String, val score: Double, val type: Byte)
+        val items = ArrayList<Scored>()
+        fun prevOf(start: Int): Pair<String, String>? =
+            segs.lastOrNull { it.inputEnd <= start }?.let { seg ->
+                insertString.substring(seg.inputStart, seg.inputEnd) to seg.output
+            }
+        if (isLearnDictionaryMode == true) {
+            for ((start, cp) in UserHistoryStage.tailChipPredictions(insertString, ::prevOf, limit = 6)) {
+                items += Scored(start, cp.reading, cp.surface, cp.score, CANDIDATE_TYPE_LEARNED_DICTIONARY)
+            }
+        }
+        // ユーザー辞書: 語の境目に合う接尾辞だけ引く（問い合わせ回数を抑える）。
+        if (isUserDictionaryEnable == true) {
+            val starts = segs.map { it.inputStart }.filter { start ->
+                start >= 1 && insertString.length - start in 2..TailPrediction.MAX_SUFFIX
+            }
+            for (start in starts) {
+                val suffix = insertString.substring(start)
+                val words = try {
+                    withContext(Dispatchers.IO) {
+                        userDictionaryRepository.searchByReadingPrefixSuspend(
+                            prefix = suffix,
+                            limit = userDictionaryPredictionCandidateLimit,
+                        )
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Timber.w(e, "tail prediction: user dictionary lookup failed")
+                    emptyList()
+                }
+                for (word in words) {
+                    if (word.reading.length <= suffix.length) continue
+                    items += Scored(
+                        start, word.reading, word.word,
+                        score = 1.5 + TailPrediction.SUFFIX_WEIGHT * suffix.length,
+                        type = CANDIDATE_TYPE_USER_DICTIONARY,
+                    )
+                }
+            }
+        }
+        for (item in TailPrediction.dictionaryItems(
+            reading = insertString,
+            segs = segs,
+            limit = 6,
+            screenFeature = expressionBank?.let { bank -> { surface: String -> bank.feature(surface, now) } },
+        )) {
+            items += Scored(item.start, item.reading, item.surface, item.score, 1.toByte())
+        }
+        val best = LinkedHashMap<String, Candidate>()
+        for (item in items.sortedByDescending { it.score }) {
+            if (item.surface in best) continue
+            val prefixSegs = segs.filter { it.inputEnd <= item.start }
+            if (prefixSegs.isEmpty() || prefixSegs.last().inputEnd != item.start) continue
+            val fullReading = insertString.substring(0, item.start) + item.reading
+            if (fullReading.length > 255 || fullReading.length <= insertString.length) continue
+            val prefixSurface = prefixSegs.joinToString("") { it.output }
+            best[item.surface] = Candidate(
+                string = item.surface,
+                type = item.type,
+                length = fullReading.length.toUByte(),
+                score = 0,
+                yomi = fullReading,
+                commitText = prefixSurface + item.surface,
+            )
+            if (best.size >= TAIL_PREDICTION_SLOTS) break
+        }
+        return best.values.toList()
+    }
 
     /** Learned following words for [leftContext] whose reading starts with the current input. */
     private suspend fun lookupNextWords(
@@ -15173,7 +15274,11 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         for (pin in live) {
             val replaced = runCatching {
                 model.aiReplaceSpan(next, AiMark(pin.start, pin.end, pin.surface))
-            }.getOrNull() ?: continue
+            }.getOrNull()
+            if (replaced == null) {
+                Phase1Diagnostics.noteJudgeOutcome(Phase1Diagnostics.JUDGE_PIN_NULL)
+                continue
+            }
             next = replaced.copy(selected = state.selected.takeIf { it < replaced.chips.size } ?: -1, expanded = state.expanded)
         }
         return next
@@ -16106,6 +16211,17 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             fun rejected(d: AiMark): Boolean = S9MarkController.isRejected(input, d, s9Rejected)
             // 直し先の一択判定（2026-12-30）は [S9MarkController.targetSure]。
             val judgeAutoSpans = S9MarkController.judgeAutoSpans(judgedSpans, top, ::rejected)
+            if (Phase1Diagnostics.enabled) {
+                Phase1Diagnostics.noteJudgeOutcome(Phase1Diagnostics.JUDGE_RUN)
+                for ((d, jm) in judgedSpans) {
+                    if (jm < AiMarks.JUDGE_AUTO_MARGIN) continue
+                    Phase1Diagnostics.noteJudgeOutcome(Phase1Diagnostics.JUDGE_OVER_LINE)
+                    when {
+                        !S9MarkController.targetSure(d, top) -> Phase1Diagnostics.noteJudgeOutcome(Phase1Diagnostics.JUDGE_TARGET_UNSURE)
+                        rejected(d) -> Phase1Diagnostics.noteJudgeOutcome(Phase1Diagnostics.JUDGE_REJECTED)
+                    }
+                }
+            }
             // 既に直して引き継いでいる範囲（[s9Pins]）には印を重ねない
             val livePins = S9MarkController.livePins(s9Pins, input)
             val marks = S9MarkController.marks(gateMarks, judgedSpans, livePins, ::rejected)
@@ -16142,8 +16258,13 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                     if (inputString.value.startsWith(input) && judgeAutoSpans.isNotEmpty()) {
                         for ((d, jm) in judgedSpans) {
                             if ((d.start to d.end) !in judgeAutoSpans) continue
-                            // 古い読みの末尾に触れる範囲は、伸びた読みで語そのものが変わりうるので引き継がない。
-                            if (d.end >= input.length) continue
+                            // 古い読みの末尾に触れる範囲も引き継ぐ（2027-01-02）。末尾を捨てていたため、打ち続けると
+                            // 最後の判定が確定に間に合わず線を越えた直しが落ちていた（実機 21 件）。伸びた読みで語が
+                            // 変わったら、当てる側（aiReplaceSpan）が語の切れ目の不一致で当てず、次の判定が
+                            // 古典の表記に戻せば negatedPins が取り下げる。
+                            Phase1Diagnostics.noteJudgeOutcome(
+                                if (d.end >= input.length) Phase1Diagnostics.JUDGE_STALE_TAIL_PINNED else Phase1Diagnostics.JUDGE_STALE_PINNED,
+                            )
                             s9Pins = S9MarkController.withPin(s9Pins, d, input)
                             if (Phase1Diagnostics.enabled) {
                                 Phase1Diagnostics.noteTeacherAutoApplied(
@@ -16153,6 +16274,9 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                                 )
                             }
                         }
+                    }
+                    if (!inputString.value.startsWith(input)) {
+                        Phase1Diagnostics.noteJudgeOutcome(Phase1Diagnostics.JUDGE_STALE_DROPPED, judgeAutoSpans.size)
                     }
                     return@withLock
                 }
@@ -16206,7 +16330,12 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 if (model0 != null && judgeAutoSpans.isNotEmpty()) {
                     for ((d, jm) in judgedSpans) {
                         if ((d.start to d.end) !in judgeAutoSpans) continue
-                        val replaced = runCatching { model0.aiReplaceSpan(next, d) }.getOrNull() ?: continue
+                        val replaced = runCatching { model0.aiReplaceSpan(next, d) }.getOrNull()
+                        if (replaced == null) {
+                            Phase1Diagnostics.noteJudgeOutcome(Phase1Diagnostics.JUDGE_REPLACE_NULL)
+                            continue
+                        }
+                        Phase1Diagnostics.noteJudgeOutcome(Phase1Diagnostics.JUDGE_APPLIED)
                         next = replaced.copy(selected = cur.selected.takeIf { it < replaced.chips.size } ?: -1, expanded = cur.expanded)
                         adopted++
                         if (Phase1Diagnostics.enabled) {
@@ -16739,6 +16868,10 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         if (requireTouched && !ChipBarPresenter.isTouched(state)) return false
         val text = model.commit(state)
         if (text.isEmpty()) return false
+        // 判定が走っている最中の確定（その判定の直しは間に合わない）を数える。
+        if (s9MarkJob?.isActive == true || s9PendingInput != null) {
+            Phase1Diagnostics.noteJudgeOutcome(Phase1Diagnostics.JUDGE_COMMIT_INFLIGHT)
+        }
         // 実機受け入れ教師（影）: 最終ラベルを確定して集計ファイルへ（数字のみ）。
         Phase1Diagnostics.resolveTeacherOnCommit(
             state.chips.map { Triple(it.start, it.end, it.output) },
@@ -17179,6 +17312,19 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             return
         }
         if (USER_HISTORY_CLEAR_CHECK_PER_COMMIT) UserHistoryStage.consumeClearRequest(filesDir)
+        // 後続語の影計測（表示しない）: 学習する前に、次に打ったチップが遷移候補にあったか数える。
+        if (Phase1Diagnostics.enabled) {
+            UserHistoryStage.successorShadow(
+                state.reading,
+                state.chips.map { UserHistory.Seg(it.start, it.end, it.output) },
+            )?.let { shadow ->
+                Phase1Diagnostics.recordSuccessorShadow(
+                    shadow.total, shadow.hit,
+                    shadow.particleTotal, shadow.particleHit,
+                    shadow.contentTotal, shadow.contentHit,
+                )
+            }
+        }
         val learned = UserHistoryStage.learn(
             state.reading,
             initial.map { UserHistory.Seg(it.start, it.end, it.output) },
@@ -17198,6 +17344,15 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         if (pos != reading.length) return
         val shown = historyShown?.takeIf { it.first == reading }?.second ?: committed
         if (USER_HISTORY_CLEAR_CHECK_PER_COMMIT) UserHistoryStage.consumeClearRequest(filesDir)
+        if (Phase1Diagnostics.enabled) {
+            UserHistoryStage.successorShadow(reading, committed)?.let { shadow ->
+                Phase1Diagnostics.recordSuccessorShadow(
+                    shadow.total, shadow.hit,
+                    shadow.particleTotal, shadow.particleHit,
+                    shadow.contentTotal, shadow.contentHit,
+                )
+            }
+        }
         if (UserHistoryStage.learn(reading, shown, committed)) saveUserHistory()
     }
 

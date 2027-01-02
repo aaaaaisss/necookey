@@ -74,7 +74,29 @@ class UserHistory(
      * 項目（[items]）は数字を含む表記を覚えないが、区切りは表記を変えないので英字・数字混じりも覚える。保存は "B" 行。
      */
     private val boundaryPrefs = LinkedHashMap<Pair<String, String>, Pair<List<Seg>, Long>>()
+    /**
+     * チップ単位の学習（2027-01-02 設計変更）: 確定したチップ列そのもの（読み, 表記）と
+     * 隣り合うチップの遷移（直前チップ → 次チップ）を新しい層で覚える。予測・後続の単位を
+     * チップに揃えるためで、旧い断片予測（[predictions]）は捨てずに減衰させて併用する。
+     * 保存は "C" 行（チップ）と "T" 行（遷移）。古い版は未知の行を読み飛ばす。
+     */
+    private val chipCounts = LinkedHashMap<Pair<String, String>, Stat>()
+    /** 読み → 表記の集合（前方一致で引くための索引。[chipCounts] の書き換えは必ず [chipPut]/[chipRemove] 経由）。 */
+    private val chipIndex = java.util.TreeMap<String, MutableSet<String>>()
+    /** 遷移: (直前読み, 直前表記, 読み, 表記)。文頭は直前が ("", "")。 */
+    private val chipTransitions = LinkedHashMap<List<String>, Stat>()
     private var predSeq = 0L
+
+    private fun chipPut(key: Pair<String, String>, st: Stat) {
+        if (chipCounts.put(key, st) == null) chipIndex.getOrPut(key.first) { HashSet() } += key.second
+    }
+
+    private fun chipRemove(key: Pair<String, String>) {
+        if (chipCounts.remove(key) == null) return
+        val set = chipIndex[key.first] ?: return
+        set.remove(key.second)
+        if (set.isEmpty()) chipIndex.remove(key.first)
+    }
 
     private fun predSet(key: Pair<String, String>, st: PredStat) {
         if (predictions.put(key, st) == null) predIndex.getOrPut(key.first) { HashMap() }[key.second] = predSeq++
@@ -229,6 +251,7 @@ class UserHistory(
         try {
             learnInternal(reading, shown, committed, now)
             learnBoundaries(reading, shown, committed, now)
+            learnChips(reading, shown, committed, now)
             for (seg in explicit) {
                 if (seg.start < 0 || seg.end > reading.length || seg.start >= seg.end) continue
                 noteExplicitPick(reading.substring(seg.start, seg.end), seg.surface, now)
@@ -326,14 +349,13 @@ class UserHistory(
         }
     }
 
+    /** 半角カナ・句読点/括弧だけの表記は学習しない（絵文字・顔文字は学習する）。 */
+    private fun unlearnableSurface(surface: String): Boolean =
+        surface.any { it in '\uFF66'..'\uFF9F' } ||
+            (surface.isNotEmpty() && surface.all { it in "、。，．,.！？!?・…「」『』（）()ー〜~　 " })
+
     private fun putItem(key: Item, now: Long) {
-        // 半角カナは学習しない（表記好みとして固定しない）。
-        if (key.surface.any { it in '\uFF66'..'\uFF9F' }) return
-        // 句読点・記号だけの区間は学習しない。
-        // 絵文字・顔文字は学習する（isLetterOrDigit で判定すると絵文字まで落ちる）。
-        if (key.surface.isNotEmpty() &&
-            key.surface.all { it in "、。，．,.！？!?・…「」『』（）()ー〜~　 " }
-        ) return
+        if (unlearnableSurface(key.surface)) return
         val old = items[key]
         jSnapshotItem(key, old)
         if (old == null) {
@@ -430,6 +452,10 @@ class UserHistory(
         accepted[reading]?.remove(surface)
         explicitPicks.remove(reading to surface)
         boundaryPrefs.remove(reading to surface)
+        chipRemove(reading to surface)
+        chipTransitions.keys.removeAll {
+            (it[0] == reading && it[1] == surface) || (it[2] == reading && it[3] == surface)
+        }
         longPhraseRepeats.keys.removeAll { (r, s) -> r.startsWith(reading) && s.startsWith(surface) }
         if (reading.isEmpty() || surface.isEmpty()) {
             return if (predictions.containsKey(reading to surface)) {
@@ -464,8 +490,10 @@ class UserHistory(
     }
 
     /**
-     * 表記を変えずに区切りだけ直した範囲を覚える: 確定の 1 区間が最初の区間の並びをちょうど覆い表記が同じ（結合）、
-     * または最初の 1 区間を確定の区間の並びが覆い表記が同じ（分割）。
+     * 区切りだけ直した範囲を覚える: 確定の 1 区間が最初の区間の並びをちょうど覆う（結合）、
+     * または最初の 1 区間を確定の区間の並びが覆う（分割）。
+     * 表記も一緒に変わった場合（結合して s|9 → S9）も、区切りの意図は明示されているので覚える。
+     * そのときは確定表記と表示表記の両方をキーにする（次回どちらの表記で割れて出ても当たる）。
      */
     private fun learnBoundaries(reading: String, shown: List<Seg>, committed: List<Seg>, now: Long) {
         fun inner(segs: List<Seg>, a: Int, b: Int) = segs.filter { it.start > a && it.start < b }
@@ -486,12 +514,19 @@ class UserHistory(
         for (c in committed) {
             if (inner(shown, c.start, c.end).isEmpty()) continue
             val parts = tiles(shown, c.start, c.end) ?: continue
-            if (parts.joinToString("") { it.surface } == c.surface) put(c.start, c.end, c.surface, listOf(c))
+            put(c.start, c.end, c.surface, listOf(c))
+            val shownSurface = parts.joinToString("") { it.surface }
+            if (shownSurface != c.surface) {
+                put(c.start, c.end, shownSurface, listOf(Seg(c.start, c.end, shownSurface)))
+            }
         }
         for (s in shown) {
             if (inner(committed, s.start, s.end).isEmpty()) continue
             val parts = tiles(committed, s.start, s.end) ?: continue
-            if (parts.joinToString("") { it.surface } == s.surface) put(s.start, s.end, s.surface, parts)
+            val committedSurface = parts.joinToString("") { it.surface }
+            put(s.start, s.end, committedSurface, parts)
+            // 分割で表記も変わったときは、表示表記の割り方（表記の切り分け）が分からないので
+            // 確定表記のキーだけ覚える。次回その表記で 1 区間になっていれば当たる。
         }
     }
 
@@ -500,40 +535,331 @@ class UserHistory(
 
     /**
      * 覚えた区切りの好みを区間の並び [segs] に当てる。連続する区間（最大 [BOUNDARY_MAX_WINDOW] 個）の読み・表記が
-     * 覚えた範囲と一致すれば、その範囲の区切りを覚えた形にする（長い範囲を優先）。一致が無ければ null。
+     * 覚えた範囲と一致すれば、その範囲の区切りを覚えた形にする（長い範囲を優先）。
+     *
+     * 一般化（2027-01-02）: 覚えた範囲が 1 区間の中に埋まっている場合（「s9は」が 1 区間で出た、
+     * 「はs9」が 1 区間で出た）も当てる。読みと表記の両方がその位置で一致するときだけ区間を
+     * 割り、覚えた範囲の両端にチップの区切りを足して 1 チップとして切り出す。一致が無ければ null。
      */
     fun refineBoundaries(reading: String, segs: List<Seg>): BoundaryRefinement? {
         if (boundaryPrefs.isEmpty() || segs.isEmpty() || !covers(reading, segs)) return null
-        val out = ArrayList<Seg>(segs.size)
+        val work = segs.toMutableList()
         val add = HashSet<Int>()
         val remove = HashSet<Int>()
         var matched = false
         var i = 0
-        while (i < segs.size) {
+        while (i < work.size) {
+            // 1) 区間の並びにちょうど当たる場合（従来）。
             var hit = false
-            for (j in minOf(segs.size, i + BOUNDARY_MAX_WINDOW) - 1 downTo i) {
-                val a = segs[i].start
-                val b = segs[j].end
+            for (j in minOf(work.size, i + BOUNDARY_MAX_WINDOW) - 1 downTo i) {
+                val a = work[i].start
+                val b = work[j].end
                 if (b - a > MAX_ITEM_READING) continue
-                val surface = buildString { for (k in i..j) append(segs[k].surface) }
+                val surface = buildString { for (k in i..j) append(work[k].surface) }
                 val pref = boundaryPrefs[reading.substring(a, b) to surface]?.first ?: continue
                 val learned = pref.map { Seg(it.start + a, it.end + a, it.surface) }
-                val cur = (i + 1..j).mapTo(HashSet()) { segs[it].start }
+                val cur = (i + 1..j).mapTo(HashSet()) { work[it].start }
                 val want = learned.drop(1).mapTo(HashSet()) { it.start }
-                out += learned
+                work.subList(i, j + 1).clear()
+                work.addAll(i, learned)
                 remove += cur - want
                 add += want
                 matched = true
                 hit = true
-                i = j + 1
+                i += learned.size
                 break
             }
-            if (!hit) {
-                out += segs[i]
+            if (hit) continue
+            // 2) 1 区間の中に埋まっている場合。区間 [seg] の中で、読みと表記の両方が
+            //    覚えた範囲と一致する位置を探す（長い読みを優先）。
+            val seg = work[i]
+            val sub = findEmbeddedBoundary(reading, seg)
+            if (sub == null) {
                 i++
+                continue
+            }
+            val (a, b, learned, surfStart, surfEnd) = sub
+            val replacement = ArrayList<Seg>()
+            if (a > seg.start) replacement += Seg(seg.start, a, seg.surface.substring(0, surfStart))
+            replacement += learned
+            if (b < seg.end) replacement += Seg(b, seg.end, seg.surface.substring(surfEnd))
+            work.removeAt(i)
+            work.addAll(i, replacement)
+            // 覚えた範囲を 1 チップとして切り出す（両端に区切り、内側は覚えた形）。
+            add += a
+            add += b
+            add += learned.drop(1).map { it.start }
+            matched = true
+            i += replacement.size
+        }
+        return if (matched) BoundaryRefinement(work, add, remove) else null
+    }
+
+    /**
+     * 区間 [seg] の中に埋まった覚えた範囲を探す。当たれば（開始, 終了, 覚えた区間列）。
+     * 表記の切り分けが一意に決まる場合だけ: 覚えた表記が区間表記の部分文字列として現れ、
+     * その前後の表記の長さが読みの前後の長さと矛盾しない（かな・英数など表記=読みに近い場合と、
+     * 区間の頭・尻に付いている場合）。曖昧な場合は当てない。
+     */
+    private data class EmbeddedBoundary(
+        val start: Int, val end: Int, val learned: List<Seg>, val surfStart: Int, val surfEnd: Int,
+    )
+
+    private fun findEmbeddedBoundary(reading: String, seg: Seg): EmbeddedBoundary? {
+        val segReading = reading.substring(seg.start, seg.end)
+        // 打鍵ごとの仕事を bounded にする。長すぎる区間の中の埋め込みは当てない。
+        if (segReading.length !in 3..32 || seg.surface.length > 32) return null
+        // 長い読みから。範囲は区間の中に完全に入り、区間全体ではない。
+        for (len in minOf(MAX_ITEM_READING, segReading.length - 1) downTo MIN_ITEM_READING) {
+            for (off in 0..segReading.length - len) {
+                if (off == 0 && len == segReading.length) continue
+                val subReading = segReading.substring(off, off + len)
+                // 表記候補: 区間表記の部分文字列のうち、読みの前後と長さが合うもの。
+                // 前の表記長は off 以下（漢字化で縮む）か、表記=読みの恒等の場合に off。
+                for (surfStart in 0..seg.surface.length) {
+                    // 前の読み off 字に対して表記が surfStart 字: 0 < surfStart <= off か off==0 で 0。
+                    if (off == 0 && surfStart != 0) break
+                    if (off > 0 && (surfStart == 0 || surfStart > off)) continue
+                    for (surfEnd in surfStart + 1..seg.surface.length) {
+                        val afterReading = segReading.length - (off + len)
+                        val afterSurface = seg.surface.length - surfEnd
+                        if (afterReading == 0 && afterSurface != 0) continue
+                        if (afterReading > 0 && (afterSurface == 0 || afterSurface > afterReading)) continue
+                        val subSurface = seg.surface.substring(surfStart, surfEnd)
+                        val pref = boundaryPrefs[subReading to subSurface]?.first ?: continue
+                        val a = seg.start + off
+                        val learned = pref.map { Seg(it.start + a, it.end + a, it.surface) }
+                        // 既にその形（1 区間が覚えた範囲そのもの）なら当てない。
+                        if (learned.size == 1 && off == 0 && len == segReading.length) continue
+                        return EmbeddedBoundary(a, a + len, learned, surfStart, surfEnd)
+                    }
+                }
             }
         }
-        return if (matched) BoundaryRefinement(out, add, remove) else null
+        return null
+    }
+
+
+    // ------------------------------------------------------------------ chip layer (2027-01-02)
+
+    /** チップとして覚えてよいか（半角カナ・句読点のみは除く。読みは上限まで）。 */
+    private fun learnableChip(reading: String, surface: String): Boolean =
+        reading.isNotEmpty() && reading.length <= MAX_ITEM_READING &&
+            surface.isNotEmpty() && !unlearnableSurface(surface)
+
+    /**
+     * 確定したチップ列を新しい層に記録する。チップそのものと、隣り合う遷移
+     * （文頭 → 先頭チップを含む）。半角カナ・句読点のみのチップは記録せず、
+     * その前後の遷移もつながない（句読点を挟んだ遷移を覚えない）。
+     */
+    private fun learnChips(reading: String, shown: List<Seg>, committed: List<Seg>, now: Long) {
+        // 直されたチップ（同じ範囲で表記が変わった）はチップ層からも落とす。
+        // 残すと、直したはずの表記が予測に残り続ける。
+        for (sh in shown) {
+            val fixed = committed.firstOrNull { it.start == sh.start && it.end == sh.end } ?: continue
+            if (fixed.surface == sh.surface) continue
+            val r = reading.substring(sh.start, sh.end)
+            val key = r to sh.surface
+            chipCounts[key]?.let { old ->
+                val copy = Stat(old.time, old.count)
+                journal?.add { chipPut(key, copy) }
+                chipRemove(key)
+            }
+            val doomed = chipTransitions.entries.filter {
+                (it.key[0] == r && it.key[1] == sh.surface) ||
+                    (it.key[2] == r && it.key[3] == sh.surface)
+            }
+            for ((tKey, tOld) in doomed) {
+                val copy = Stat(tOld.time, tOld.count)
+                journal?.add { chipTransitions[tKey] = copy }
+                chipTransitions.remove(tKey)
+            }
+        }
+        var prev: Pair<String, String>? = "" to ""
+        for (seg in committed) {
+            val r = reading.substring(seg.start, seg.end)
+            if (!learnableChip(r, seg.surface)) {
+                prev = null
+                continue
+            }
+            val key = r to seg.surface
+            val old = chipCounts[key]
+            val copy = old?.let { Stat(it.time, it.count) }
+            journal?.add {
+                chipRemove(key)
+                if (copy != null) chipPut(key, copy)
+            }
+            chipRemove(key)
+            chipPut(key, Stat(now, minOf((old?.count ?: 0) + 1, MAX_COUNT)))
+            while (chipCounts.size > itemCapacity) chipRemove(chipCounts.keys.first())
+            prev?.let { (pr, ps) ->
+                val tKey = listOf(pr, ps, r, seg.surface)
+                val tOld = chipTransitions[tKey]
+                val tCopy = tOld?.let { Stat(it.time, it.count) }
+                journal?.add {
+                    chipTransitions.remove(tKey)
+                    if (tCopy != null) chipTransitions[tKey] = tCopy
+                }
+                chipTransitions.remove(tKey)
+                chipTransitions[tKey] = Stat(now, minOf((tOld?.count ?: 0) + 1, MAX_COUNT))
+                while (chipTransitions.size > itemCapacity) {
+                    chipTransitions.remove(chipTransitions.keys.first())
+                }
+            }
+            prev = key
+        }
+    }
+
+    /** 助詞チップか（後続の別枠判定。表記が助詞そのものの場合だけ）。 */
+    fun isParticleChip(reading: String, surface: String): Boolean =
+        surface in PARTICLE_SURFACES && reading in PARTICLE_SURFACES
+
+    /** チップ層の予測 1 件。 */
+    data class ChipPrediction(
+        val reading: String,
+        val surface: String,
+        val score: Double,
+        /** true = チップ層、false = 旧い断片予測（減衰済み）。 */
+        val fromChipLayer: Boolean,
+    )
+
+    /**
+     * 読み [prefix] で始まるチップの補完候補（チップ層を優先し、旧い断片予測は減衰させて混ぜる）。
+     * [prev] は直前チップ（読み to 表記）。遷移の証拠があれば加点する。
+     * 助詞で終わる途中形などの断片は出さない（[PredictionQuality]）。
+     */
+    fun chipPredictions(
+        prefix: String,
+        prev: Pair<String, String>? = null,
+        limit: Int = 6,
+        now: Long,
+    ): List<ChipPrediction> {
+        if (prefix.isEmpty() || limit <= 0) return emptyList()
+        val best = LinkedHashMap<String, ChipPrediction>()
+        fun offer(cp: ChipPrediction) {
+            val old = best[cp.surface]
+            if (old == null || cp.score > old.score) best[cp.surface] = cp
+        }
+        var scanned = 0
+        for ((r, surfaces) in chipIndex.tailMap(prefix, true)) {
+            if (!r.startsWith(prefix)) break
+            // 1 字の接頭辞で全件走査しない（打鍵ごとの仕事を bounded にする）。
+            if (++scanned > CHIP_PREDICTION_MAX_SCAN) break
+            if (r.length <= prefix.length) continue
+            for (surface in surfaces) {
+                if (PredictionQuality.fragmentPenalty(surface) >= PredictionQuality.FRAGMENT_THRESHOLD) continue
+                val st = chipCounts[r to surface] ?: continue
+                // 出して使われなかった回数（predictionIgnored）はチップ層にも効かせる（2027-01-02）。
+                val unused = predictions[r to surface]?.unused ?: 0
+                var score = predictionScore(PredStat(st.time, st.count, unused), now) + CHIP_LAYER_BONUS
+                if (prev != null) {
+                    chipTransitions[listOf(prev.first, prev.second, r, surface)]?.let { t ->
+                        score += TRANSITION_BONUS + 0.3 * ln(1.0 + t.count)
+                    }
+                }
+                offer(ChipPrediction(r, surface, score, fromChipLayer = true))
+            }
+        }
+        // 旧い断片予測は捨てずに減衰させて併用する（新層が同じ表記を持てば新層が勝つ）。
+        for ((r, surface) in predictListOld(prefix, limit * 2, now)) {
+            val st = predictions[r to surface] ?: continue
+            val score = predictionScore(st, now) -
+                PREDICTION_FRAGMENT_WEIGHT * PredictionQuality.fragmentPenalty(surface) -
+                OLD_PREDICTION_DECAY
+            offer(ChipPrediction(r, surface, score, fromChipLayer = false))
+        }
+        return best.values.sortedByDescending { it.score }.take(limit)
+    }
+
+    /**
+     * 文の途中の予測（2027-01-02）: 読みの末尾 1〜[TAIL_MAX_SUFFIX] 字をそれぞれ前方一致の
+     * 接頭辞として引き、補完候補を返す。末尾チップの区切りが不安定でも、どこかの長さで当たる。
+     * 返り値は（接頭辞の開始位置, 候補）。開始位置が小さい（＝長い接頭辞）ほど証拠は強いので加点する。
+     * 出すのはチップ層・旧履歴の学習語だけ（辞書語は呼び出し側が同じ形で足す）。
+     */
+    fun tailChipPredictions(
+        reading: String,
+        prevOf: (Int) -> Pair<String, String>?,
+        limit: Int = 6,
+        now: Long,
+    ): List<Pair<Int, ChipPrediction>> {
+        if (reading.length < 3 || limit <= 0) return emptyList()
+        val best = LinkedHashMap<String, Pair<Int, ChipPrediction>>()
+        val maxSuffix = minOf(TAIL_MAX_SUFFIX, reading.length - 1)
+        for (suffixLen in maxSuffix downTo 1) {
+            val start = reading.length - suffixLen
+            if (start < 1) continue
+            val suffix = reading.substring(start)
+            for (cp in chipPredictions(suffix, prevOf(start), limit, now)) {
+                // 補完で読みが伸びる分だけ（同じ読みの言い換えは予測ではない）。
+                if (cp.reading.length <= suffixLen) continue
+                val scored = cp.copy(score = cp.score + TAIL_SUFFIX_WEIGHT * suffixLen)
+                val old = best[cp.surface]
+                if (old == null || scored.score > old.second.score) best[cp.surface] = start to scored
+            }
+        }
+        return best.values.sortedByDescending { it.second.score }.take(limit)
+    }
+
+    /** 後続語の影計測 1 回分（数字のみ）。 */
+    data class SuccessorShadow(
+        val total: Int, val hit: Int,
+        val particleTotal: Int, val particleHit: Int,
+        val contentTotal: Int, val contentHit: Int,
+    )
+
+    /**
+     * 後続語の影計測（表示はしない）: 確定チップ列の各遷移について、直前チップからの
+     * 遷移候補（助詞枠 [SUCCESSOR_PARTICLE_SLOTS] 件・内容語枠 [SUCCESSOR_CONTENT_SLOTS] 件、
+     * 頻度と直近で順位付け）に実際に打った次のチップがあったかを数える。
+     * 学習する前に呼ぶこと（自分の確定で当たったことにしない）。
+     */
+    fun successorShadow(committed: List<Seg>, reading: String, now: Long): SuccessorShadow {
+        var total = 0; var hit = 0
+        var pTotal = 0; var pHit = 0
+        var cTotal = 0; var cHit = 0
+        var prev: Pair<String, String>? = "" to ""
+        for (seg in committed) {
+            val r = reading.substring(seg.start, seg.end)
+            if (!learnableChip(r, seg.surface)) {
+                prev = null
+                continue
+            }
+            val p = prev
+            if (p != null && p.first.isNotEmpty()) {
+                val candidates = successorCandidates(p, now)
+                val isParticle = isParticleChip(r, seg.surface)
+                val found = candidates.any { it.first == r && it.second == seg.surface }
+                total++; if (found) hit++
+                if (isParticle) { pTotal++; if (found) pHit++ } else { cTotal++; if (found) cHit++ }
+            }
+            prev = r to seg.surface
+        }
+        return SuccessorShadow(total, hit, pTotal, pHit, cTotal, cHit)
+    }
+
+    /**
+     * 直前チップ [prev] からの遷移候補。助詞と内容語を別枠で取り、助詞が内容語の枠を食わない。
+     * 影計測と将来の後続表示で共用する。
+     */
+    fun successorCandidates(
+        prev: Pair<String, String>,
+        now: Long,
+        particleSlots: Int = SUCCESSOR_PARTICLE_SLOTS,
+        contentSlots: Int = SUCCESSOR_CONTENT_SLOTS,
+    ): List<Pair<String, String>> {
+        val scored = ArrayList<Triple<Pair<String, String>, Double, Boolean>>()
+        for ((key, st) in chipTransitions) {
+            if (key[0] != prev.first || key[1] != prev.second) continue
+            val next = key[2] to key[3]
+            val score = predictionScore(PredStat(st.time, st.count, 0), now)
+            scored += Triple(next, score, isParticleChip(next.first, next.second))
+        }
+        val particles = scored.filter { it.third }
+            .sortedByDescending { it.second }.take(particleSlots)
+        val contents = scored.filter { !it.third }
+            .sortedByDescending { it.second }.take(contentSlots)
+        return (particles + contents).map { it.first }
     }
 
     /** 明示選択の印を付ける（[explicitPicks]）。取り消し（[revertLast]）できるよう journal に積む。 */
@@ -565,6 +891,7 @@ class UserHistory(
     fun clear() {
         items.clear(); byReading.clear(); accepted.clear(); whole.clear(); symbolPicks.clear(); predictions.clear(); predIndex.clear()
         explicitPicks.clear(); longPhraseRepeats.clear(); boundaryPrefs.clear()
+        chipCounts.clear(); chipIndex.clear(); chipTransitions.clear()
         lastJournal = emptyList()
     }
 
@@ -737,6 +1064,14 @@ class UserHistory(
      */
     fun predictList(prefix: String, limit: Int = 6, now: Long): List<Pair<String, String>> {
         if (prefix.length < PREDICTION_LIST_MIN_PREFIX || limit <= 0) return emptyList()
+        // 新しいチップ層を優先する（断片らしいチップは除く）。旧い断片予測は減衰させて後ろに残す。
+        val merged = chipPredictions(prefix, prev = null, limit = limit, now = now)
+        if (merged.isEmpty()) return predictListOld(prefix, limit, now)
+        return merged.map { it.reading to it.surface }
+    }
+
+    private fun predictListOld(prefix: String, limit: Int = 6, now: Long): List<Pair<String, String>> {
+        if (prefix.length < PREDICTION_LIST_MIN_PREFIX || limit <= 0) return emptyList()
         val scored = ArrayList<Triple<Pair<String, String>, Double, Long>>()
         for ((r, surfaces) in predIndex.tailMap(prefix, true)) {
             if (!r.startsWith(prefix)) break
@@ -794,6 +1129,8 @@ class UserHistory(
         for ((k, v) in predictions) appendLine(listOf("P", k.first, k.second, v.time, v.count, v.unused).joinToString("\t"))
         for ((k, t) in explicitPicks) appendLine(listOf("E", k.first, k.second, t).joinToString("\t"))
         for ((k, n) in longPhraseRepeats) appendLine(listOf("L", k.first, k.second, n).joinToString("\t"))
+        for ((k, v) in chipCounts) appendLine(listOf("C", k.first, k.second, v.time, v.count).joinToString("\t"))
+        for ((k, v) in chipTransitions) appendLine(listOf("T", k[0], k[1], k[2], k[3], v.time, v.count).joinToString("\t"))
         for ((k, v) in boundaryPrefs) appendLine(
             listOf("B", k.first, k.second, v.second, v.first.joinToString("\u001F") { "${it.start}:${it.end}:${it.surface}" }).joinToString("\t")
         )
@@ -830,6 +1167,10 @@ class UserHistory(
                     "L" -> if (c.size >= 4) longPhraseRepeats[c[1] to c[2]] = c[3].toInt()
                     "E" -> if (c.size >= 4) explicitPicks[c[1] to c[2]] = c[3].toLong()
                     "P" -> if (c.size >= 6) predSet(c[1] to c[2], PredStat(c[3].toLong(), c[4].toInt(), c[5].toInt()))
+                    // チップ層（2027-01-02）。古い版は未知の行として読み飛ばす。
+                    "C" -> if (c.size >= 5) chipPut(c[1] to c[2], Stat(c[3].toLong(), c[4].toInt()))
+                    "T" -> if (c.size >= 7) chipTransitions[listOf(c[1], c[2], c[3], c[4])] =
+                        Stat(c[5].toLong(), c[6].toInt())
                 }
             } catch (e: NumberFormatException) {
                 // 壊れた行は捨てる
@@ -887,6 +1228,24 @@ class UserHistory(
         const val PREDICTION_FIXED_PHRASE_MIN_REPEATS = 3
         /** [refineBoundaries] で一度に見る連続区間の数の上限。 */
         const val BOUNDARY_MAX_WINDOW = 6
+        /** チップ層の加点（旧い断片予測より優先する）。 */
+        const val CHIP_LAYER_BONUS = 0.8
+        /** 旧い断片予測の減衰（捨てずに弱める）。 */
+        const val OLD_PREDICTION_DECAY = 0.7
+        /** 直前チップからの遷移の証拠の加点。 */
+        const val TRANSITION_BONUS = 1.2
+        /** 末尾予測で見る接尾辞の最大長。 */
+        const val TAIL_MAX_SUFFIX = 8
+        const val CHIP_PREDICTION_MAX_SCAN = 2_000
+        /** 末尾予測で接尾辞が長いほど付ける加点（1字あたり）。 */
+        const val TAIL_SUFFIX_WEIGHT = 0.15
+        /** 後続候補の助詞枠・内容語枠（助詞が内容語を押し出さない）。 */
+        const val SUCCESSOR_PARTICLE_SLOTS = 3
+        const val SUCCESSOR_CONTENT_SLOTS = 5
+        val PARTICLE_SURFACES = setOf(
+            "は", "が", "を", "に", "へ", "と", "も", "で", "や", "か", "ね", "よ", "わ", "の",
+            "から", "まで", "より", "だけ", "しか", "ほど", "など", "って", "けど", "ので", "のに",
+        )
         /** 決まり文句として数える全文の読みの上限（それより長い文は数えない）。 */
         const val PREDICTION_FIXED_PHRASE_MAX_READING = 40
         /** 繰り返していない予測で出す読みの長さの上限。 */

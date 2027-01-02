@@ -13,7 +13,13 @@ import com.kazumaproject.markdownhelperkeyboard.converter.candidate.CandidateCon
  */
 
 /** 1 語（ラティスのノード）。オフセットは変換した読みの UTF-16 位置。 */
-data class ChipWord(val start: Int, val end: Int, val output: String)
+data class ChipWord(
+    val start: Int,
+    val end: Int,
+    val output: String,
+    /** 品詞ID（左文脈ID）。分かる場合だけ。長い文節を割るときの自立語判定に使う。 */
+    val leftId: Int? = null,
+)
 
 /** 読み全体を覆う 1 本の経路。[bunsetsuSplits] は文節の内部区切り（Sumire の split pattern）。 */
 data class ChipPath(
@@ -63,7 +69,7 @@ data class ChipConversion(
                 val ok = segs.isNotEmpty() && segs.first().inputStart == 0 && segs.last().inputEnd == reading.length &&
                     segs.zipWithNext().all { (a, b) -> a.inputEnd == b.inputStart && a.inputStart < a.inputEnd } &&
                     segs.joinToString("") { it.output } == c.string
-                val words = if (ok) segs.map { ChipWord(it.inputStart, it.inputEnd, it.output) }
+                val words = if (ok) segs.map { ChipWord(it.inputStart, it.inputEnd, it.output, it.leftId) }
                 else listOf(ChipWord(0, reading.length, c.string))
                 val splits = (splitPatternByCandidateString[c.string] ?: if (i == 0) primarySplits else emptyList())
                     .filter { it in 1 until reading.length }.distinct().sorted()
@@ -652,14 +658,39 @@ class ChipBarModel(
         internal fun isCodePointBoundary(s: String, at: Int): Boolean =
             at <= 0 || at >= s.length || !(s[at - 1].isHighSurrogate() && s[at].isLowSurrogate())
 
-        /** 自立語の頭（漢字・カタカナ・英数で始まる語）で区切ったグループ。付属語は前に付く。 */
+        /**
+         * 自立語の頭で区切ったグループ。付属語は前に付く。
+         * 品詞IDが分かる語は品詞で判定する（ひらがなの自立語も割れる。2027-01-02）。
+         * 分からない語は表記の見た目（漢字・カタカナ・英数で始まるか）で判定する。
+         * 接頭詞の次の語は接頭詞と同じグループ（FindPath.isChipBoundary と同じ扱い）。
+         */
         internal fun contentGroups(words: List<ChipWord>): List<List<ChipWord>> {
             val groups = ArrayList<MutableList<ChipWord>>()
+            var prev: ChipWord? = null
             for (w in words) {
-                if (groups.isEmpty() || isContentStart(w.output)) groups += mutableListOf(w) else groups.last() += w
+                val afterPrefix = prev?.leftId?.let { it in 2596..2642 } == true
+                if (groups.isEmpty() || (!afterPrefix && isContentStart(w))) {
+                    groups += mutableListOf(w)
+                } else {
+                    groups.last() += w
+                }
+                prev = w
             }
             return groups
         }
+
+        /** 自立語の品詞IDか（FindPath.isIndependentWord と同じ範囲。サ変名詞 1841 も自立語）。 */
+        internal fun isIndependentLeftId(id: Int): Boolean = when (id) {
+            1841 -> true
+            in 12..28, in 2590..2670 -> true
+            in 577..856 -> true
+            in 2390..2471 -> true
+            in 1842..2195 -> id !in 1937..2040
+            else -> false
+        }
+
+        private fun isContentStart(w: ChipWord): Boolean =
+            w.leftId?.let { isIndependentLeftId(it) } ?: isContentStart(w.output)
 
         private fun isContentStart(s: String): Boolean {
             val c = s.firstOrNull() ?: return false
