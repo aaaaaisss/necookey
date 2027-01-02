@@ -106,7 +106,7 @@ object ChipBarPresenter {
                     selected = i == state.selected,
                     letters = if (i == state.expanded) letters(state.reading, chip) else emptyList(),
                     reading = state.reading.substring(chip.start, chip.end),
-                    marked = AiMarks.chipSurface(state, chip) != null,
+                    marked = AiMarks.hasOverlappingMark(state, chip),
                     aiFixed = chip.before != null,
                 )
             },

@@ -57,4 +57,17 @@ class S9MarkControllerTest {
         assertEquals(listOf(pin), keep.live)
         assertTrue(keep.newlyRejected.isEmpty())
     }
+
+    @Test
+    fun rejectedSpansDoNotReappearInSuggestions() {
+        val top = AiTop(1000.0, theirs, doubleArrayOf(800.0, 100.0, 100.0))
+        val shown = S9MarkController.suggestions(
+            emptyList(), emptyList(), input, ours, top, emptyList(), emptySet(),
+        ) { false }
+        assertEquals(listOf(mark), shown)
+        val hidden = S9MarkController.suggestions(
+            emptyList(), emptyList(), input, ours, top, emptyList(), emptySet(),
+        ) { it.start == 0 && it.end == 3 }
+        assertTrue(hidden.isEmpty())
+    }
 }

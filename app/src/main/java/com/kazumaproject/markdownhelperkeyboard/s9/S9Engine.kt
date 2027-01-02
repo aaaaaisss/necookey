@@ -145,7 +145,8 @@ object S9Engine {
     suspend fun mark(context: Context, leftContext: String, reading: String): AiTop? {
         if (state == State.FAILED || !acceptsReading(reading)) return null
         val ctx = leftContext.takeLast(80)
-        val key = "$ctx\u0000$reading"
+        // ユーザー辞書の版もキーに入れる（辞書追加直後に古い1位を返さない、2027-01-02監査G9）
+        val key = "$userWordsRevision\u0000$ctx\u0000$reading"
         synchronized(cacheLock) { cache[key]?.let { return it } }
         val app = context.applicationContext
         val gen = generation.incrementAndGet()
@@ -199,6 +200,7 @@ object S9Engine {
     fun setUserWords(words: List<Pair<String, String>>, revision: Long) {
         if (state != State.READY) return
         userWordsRevision = revision
+        synchronized(cacheLock) { cache.clear() }
         val tsv = buildString {
             for ((r, w) in words) {
                 if (r.isEmpty() || w.isEmpty() || '\t' in r || '\n' in r || '\t' in w || '\n' in w) continue
@@ -329,6 +331,9 @@ object S9Engine {
     /** モデルを手放す（キーボードを閉じたとき。次の問い合わせでまた開く）。 */
     fun release() {
         generation.incrementAndGet()
+        // 再open後にユーザー辞書を再送させる（版が残ると再送されず judge がたどれない、2027-01-02監査J3）
+        userWordsRevision = -1L
+        synchronized(cacheLock) { cache.clear() }
         executor.execute {
             val h = handle
             handle = 0L

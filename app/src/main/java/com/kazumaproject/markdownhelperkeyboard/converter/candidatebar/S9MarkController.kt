@@ -97,10 +97,12 @@ object S9MarkController {
         top: AiTop,
         livePins: List<Pin>,
         protectedSpans: Set<Pair<Int, Int>>,
+        isRejected: (AiMark) -> Boolean = { false },
     ): List<AiMark> =
-        (AiMarks.suggestionsFrom(decisions, marks) +
+        (AiMarks.suggestionsFrom(decisions, marks).filter { !isRejected(it) } +
             AiMarks.allDifferingSpans(input, words, top).filter { d ->
-                marks.none { it.start < d.end && it.end > d.start } &&
+                !isRejected(d) &&
+                    marks.none { it.start < d.end && it.end > d.start } &&
                     livePins.none { it.start < d.end && it.end > d.start } &&
                     words.none { w -> w.start < d.end && w.end > d.start && (w.start to w.end) in protectedSpans }
             })

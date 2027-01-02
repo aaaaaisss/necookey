@@ -11,7 +11,7 @@ package com.kazumaproject.markdownhelperkeyboard.converter.candidatebar
  * 相手文の後ろに UI・自分の文・古典 draft・読みかなは置かない（draft 錨付けと
  * 読みかな混入は影評価で悪化・崩壊を確認済み）。
  *
- * 既定オフ（設定 [PREF_PARTNER_CONTEXT]）。オフの間は従来どおり入力欄左文脈だけ。
+ * 既定オン（設定 [PREF_PARTNER_CONTEXT]、pref_main.xml と読み出し側の既定値が正。2027-01-02監査C1でコメントを実態に合わせた）。オフの間は従来どおり入力欄左文脈だけ。
  * ゲート分割（[PREF_CONTEXT_GATE]、既定オフ）も別スイッチで、オンのときだけ
  * 印の margin 下限を文脈の強さで分ける（強い文脈 th1000、文脈なし th2000級。
  * 下段繰り上げ [AiMarks.suggestionsFrom] は従来どおり判別器 p≥0.3 で不変）。

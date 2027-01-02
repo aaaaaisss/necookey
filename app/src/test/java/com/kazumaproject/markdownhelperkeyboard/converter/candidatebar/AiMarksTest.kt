@@ -132,6 +132,8 @@ class AiMarksTest {
         val s = state().copy(aiMarks = listOf(AiMark(0, 5, "機械をつ")))
         assertNull(AiMarks.chipSurface(s, s.chips[0]))
         assertNull(AiMarks.chipSurface(s, s.chips[1]))
+        // 下段表記は出ないが、ドットは関係チップ全部に付く（監査S3）
+        assertEquals(listOf(true, true), ChipBarPresenter.strip(s).items.map { it.marked })
     }
 
     @Test

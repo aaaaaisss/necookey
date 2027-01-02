@@ -15313,6 +15313,13 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
 
     private var s9Pins: List<S9MarkController.Pin> = emptyList()
 
+    /** stale時に救済した印（読み接頭辞 to 印）。次の公開で先頭部分に重ねる（2027-01-02監査J12）。 */
+    private var s9CarriedMarks: Pair<String, List<AiMark>>? = null
+    /** pin_apply_null の再数え防止（同じpin・同じ理由は1回だけ）。 */
+    private val s9PinNullCounted = HashSet<String>()
+    /** チップ編集後の再判定を同じ読み・表記で繰り返さないためのキー（監査G5）。 */
+    private var s9TouchedScheduleKey: String? = null
+
     /** 利用者が戻した S9 の直し（読み to 表記）。このセッションの間は自動で直さない（印も付けない）。 */
     private val s9Rejected = LinkedHashSet<Pair<String, String>>()
 
@@ -15356,7 +15363,18 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 model.aiReplaceSpan(next, AiMark(pin.start, pin.end, pin.surface))
             }.getOrNull()
             if (replaced == null) {
-                Phase1Diagnostics.noteJudgeOutcome(Phase1Diagnostics.JUDGE_PIN_NULL)
+                // 理由別・再数えなし（監査N3/計測6）。既に当て済みは無害なので分ける。
+                val hitChips = next.chips.filter { it.end > pin.start && it.start < pin.end }
+                val reason = when {
+                    hitChips.joinToString("") { it.output } == pin.surface -> "pin_null_already"
+                    hitChips.any { it.origin == Chip.Origin.PICKED || it.origin == Chip.Origin.RESIZED } ->
+                        "pin_null_user_chip"
+                    else -> "pin_null_boundary"
+                }
+                if (s9PinNullCounted.add("${pin.prefix}:${pin.start}:${pin.end}:$reason")) {
+                    Phase1Diagnostics.noteJudgeOutcome(Phase1Diagnostics.JUDGE_PIN_NULL)
+                    Phase1Diagnostics.noteJudgeOutcome(reason)
+                }
                 continue
             }
             next = replaced.copy(selected = state.selected.takeIf { it < replaced.chips.size } ?: -1, expanded = state.expanded)
@@ -15396,7 +15414,23 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             val carried = previous?.let { model.carryOver(it, fresh, reconvert = false) }
             val unpinned = carried ?: fresh
             // S9 の直しを打鍵ごとに引き継ぐ（新しい古典のチップ列に同じ直しを当てる）
-            val state = stabilizeVariants(current, insertString, applyS9Pins(insertString, unpinned, model))
+            var state = stabilizeVariants(current, insertString, applyS9Pins(insertString, unpinned, model))
+            // stale救済した印を先頭部分に重ねる（末尾に触れる印は救済対象外。次の判定で上書きされる）
+            s9CarriedMarks?.let { (prefix, carried) ->
+                if (insertString.startsWith(prefix) && insertString.length > prefix.length) {
+                    val live = carried.filter { d ->
+                        d.end < prefix.length &&
+                            state.aiMarks.none { it.start == d.start && it.end == d.end } &&
+                            !S9MarkController.isRejected(insertString, d, s9Rejected)
+                    }
+                    if (live.isNotEmpty()) {
+                        state = state.copy(aiMarks = state.aiMarks + live)
+                        Phase1Diagnostics.noteJudgeOutcome("stale_marks_rescued", live.size)
+                    }
+                } else if (!insertString.startsWith(prefix)) {
+                    s9CarriedMarks = null
+                }
+            }
             chipBarModel = model
             chipBarState = state
             chipBarLowerRow = model.lowerRow(state)
@@ -15410,7 +15444,17 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         }
         val state = chipBarState ?: return bar.predictions
         val row = chipBarLowerRow ?: return bar.predictions
-        if (!keep) scheduleS9Marks(insertString, bar.primary)
+        if (!keep) {
+            scheduleS9Marks(insertString, bar.primary)
+        } else {
+            // チップ編集後も表示表記に対して再判定する（監査G5）。同じ読み・表記では1回だけ。
+            val key = insertString + "\u0000" + state.text
+            if (key != s9TouchedScheduleKey) {
+                s9TouchedScheduleKey = key
+                Phase1Diagnostics.noteJudgeOutcome("gate_touched_reschedule")
+                scheduleS9Marks(insertString, bar.primary)
+            }
+        }
         return ChipBarPresenter.lowerRow(
             state, row, bar.predictions, undo = chipBarUndoAvailable(state), addWord = chipAddWordAvailable(),
         )
@@ -16158,7 +16202,14 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
         refreshAdaptiveKeyShape()
         // 停止時pool拡大・表記同調の影評価も同じ「止まった」タイミングで回す（既定オフ）。
         if (!s9On && !SumireLmGate.pauseShadowEnabled && !NotationLayer.shadowEnabled) return
-        if (S9Engine.kanaCount(input) < AiMarks.MIN_READING_KANA || !S9Engine.acceptsReading(input)) return
+        if (S9Engine.kanaCount(input) < AiMarks.MIN_READING_KANA) {
+            Phase1Diagnostics.noteJudgeOutcome("gate_short_kana"); return
+        }
+        if (!S9Engine.acceptsReading(input)) {
+            Phase1Diagnostics.noteJudgeOutcome(
+                if (input.length > 60) "gate_too_long" else "gate_not_kana",
+            ); return
+        }
         // 学習・ユーザー辞書が1位の文は印を付けない。ただし影評価中は走らせて
         // 保護の発火を診断で見えるようにする（表示の印は保護範囲で除外する）。
         // ここで早期returnしていたため protected が構造的に0だった（2026-12-28）。
@@ -16230,6 +16281,29 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             val s9T0 = System.nanoTime()
             val top = S9Engine.mark(applicationContext, feeding.leftContext, input) ?: return@launch
             Phase1Diagnostics.recordS9Ms((System.nanoTime() - s9T0) / 1_000_000, input.length)
+            // 監査計測（2027-01-02）: 分母はS9完走1件。数字のみ。
+            Phase1Diagnostics.noteJudgeOutcome(
+                if (top.spanMargins == null) "span_margins_missing" else "span_margins_present",
+            )
+            if (top.margin < feeding.minMargin &&
+                top.spanMargins?.any { it >= feeding.minMargin } == true
+            ) {
+                Phase1Diagnostics.noteJudgeOutcome("whole_gate_blocks_span")
+            }
+            run {
+                val minMargin = segmentRecords.mapNotNull { it.marginVsRival }.minOrNull()
+                val band = when {
+                    minMargin == null -> "rival_margin_none"
+                    minMargin < 0 -> "rival_margin_neg"
+                    minMargin < 500 -> "rival_margin_lt500"
+                    minMargin < 2000 -> "rival_margin_500_2000"
+                    else -> "rival_margin_ge2000"
+                }
+                Phase1Diagnostics.noteJudgeOutcome(band)
+                if (AiMarks.allDifferingSpans(input, path.words, top).isNotEmpty()) {
+                    Phase1Diagnostics.noteJudgeOutcome(band + "_differ")
+                }
+            }
             val protection = s9ProtectedSpans(input, path.words, primary)
             // 画面の語を優先（2026-12-29 ユーザー）: 古典の語が画面文脈の語（漢字を含む）そのものなら、S9 の判定では変えない。
             val screenLex = runCatching { screenContextLexicon() }.getOrNull()
@@ -16289,9 +16363,79 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                 }
             }
             // 食い違いが無ければ判定（2回目の native 呼び出し）は不要。
-            val differingSpans = AiMarks.allDifferingSpans(input, path.words, top)
+            val rawDifferingSpans = AiMarks.allDifferingSpans(input, path.words, top)
+            // 監査計測1〜4: 範囲長・文全体化・保護除外・チップまたぎ（分母=食い違い範囲1件）
+            for (d in rawDifferingSpans) {
+                val len = d.end - d.start
+                Phase1Diagnostics.noteJudgeOutcome(
+                    when {
+                        len <= 4 -> "differ_len_le4"
+                        len <= 8 -> "differ_len_5_8"
+                        len <= 16 -> "differ_len_9_16"
+                        else -> "differ_len_17p"
+                    },
+                )
+                if (d.start == 0 && d.end == input.length) {
+                    Phase1Diagnostics.noteJudgeOutcome("differ_whole_sentence")
+                }
+                if (path.words.any { w ->
+                        w.start < d.end && w.end > d.start && (w.start to w.end) in protectedSpans
+                    }
+                ) {
+                    Phase1Diagnostics.noteJudgeOutcome("differ_protected_excluded")
+                }
+                val hitChips = state.chips.count { it.end > d.start && it.start < d.end }
+                if (hitChips > 1) Phase1Diagnostics.noteJudgeOutcome("differ_straddles_chips")
+            }
+            // 保護の粒度（監査P1）: 保護語を含む範囲は、保護語の境目で割って残りを判定対象にする。
+            // S9語が境目をまたぐ部分は表記を切り出せないので捨てる（安全側）。
+            val differingSpans = rawDifferingSpans.flatMap { d ->
+                val cuts = sortedSetOf(d.start, d.end)
+                for (w in path.words) {
+                    if ((w.start to w.end) in protectedSpans && w.start < d.end && w.end > d.start) {
+                        cuts += w.start.coerceIn(d.start, d.end)
+                        cuts += w.end.coerceIn(d.start, d.end)
+                    }
+                }
+                if (cuts.size <= 2) {
+                    listOf(d)
+                } else {
+                    val parts = cuts.zipWithNext().mapNotNull { (a, b) ->
+                        if (a >= b) return@mapNotNull null
+                        if (path.words.any { w ->
+                                (w.start to w.end) in protectedSpans && w.start < b && w.end > a
+                            }
+                        ) {
+                            return@mapNotNull null
+                        }
+                        val inside = top.words.filter { it.start >= a && it.end <= b }
+                        if (inside.isEmpty() || inside.first().start != a || inside.last().end != b) {
+                            return@mapNotNull null
+                        }
+                        val surface = inside.joinToString("") { it.output }
+                        val ours = path.words.filter { it.start >= a && it.end <= b }
+                            .joinToString("") { it.output }
+                        if (surface.isEmpty() || surface == ours) null else AiMark(a, b, surface)
+                    }
+                    if (parts.isNotEmpty()) {
+                        Phase1Diagnostics.noteJudgeOutcome("differ_protected_split_rescued", parts.size)
+                    }
+                    parts
+                }
+            }
             val judged = if (judgeOn && differingSpans.isNotEmpty()) {
-                S9Engine.judge(applicationContext, feeding.leftContext, input, path.output)
+                Phase1Diagnostics.noteJudgeOutcome("judge_calls")
+                S9Engine.judge(applicationContext, feeding.leftContext, input, path.output).also { result ->
+                    if (result == null) {
+                        Phase1Diagnostics.noteJudgeOutcome("judge_null")
+                        val sources = protection.spans.values.flatten().toSet()
+                        if ("learned_dictionary" in sources || "history" in sources ||
+                            "confirmed" in sources
+                        ) {
+                            Phase1Diagnostics.noteJudgeOutcome("judge_null_learned_history")
+                        }
+                    }
+                }
             } else {
                 null
             }
@@ -16321,7 +16465,7 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
             }
             // 2026-12-30: 判別器の確率が低くても、S9 の 1 位の表記はチップ候補の 2 番目へ（同音の正解はたいてい S9 の上位）。
             // 保護区間・印・既に引き継いでいる直しの範囲は除く。1 位・確定は変えない。
-            val suggestions = S9MarkController.suggestions(decisions, marks, input, path.words, top, livePins, protectedSpans)
+            val suggestions = S9MarkController.suggestions(decisions, marks, input, path.words, top, livePins, protectedSpans, ::rejected)
             // S9判別器の影統合（2026-12-27、既定オフ）: 記録の母集団は従来どおり
             // 印ゲートを通った食い違い（保護除外前）だけに絞る（診断の分母を変えない）。
             if (S9Discriminator.shadowEnabled) {
@@ -16364,8 +16508,17 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                             }
                         }
                     }
-                    if (!inputString.value.startsWith(input)) {
+                    if (inputString.value.startsWith(input)) {
+                        // 印も救済する（監査J12）。末尾に触れる印は文脈が変わるので捨てて数える。
+                        val rescuable = marks.filter { it.end < input.length }
+                        if (rescuable.isNotEmpty()) s9CarriedMarks = input to rescuable
+                        Phase1Diagnostics.noteJudgeOutcome(
+                            "stale_marks_dropped", marks.size - rescuable.size,
+                        )
+                        Phase1Diagnostics.noteJudgeOutcome("stale_suggestions_dropped", suggestions.size)
+                    } else {
                         Phase1Diagnostics.noteJudgeOutcome(Phase1Diagnostics.JUDGE_STALE_DROPPED, judgeAutoSpans.size)
+                        Phase1Diagnostics.noteJudgeOutcome("stale_marks_dropped", marks.size)
                     }
                     return@withLock
                 }
@@ -16422,6 +16575,18 @@ class IMEService : InputMethodService(), LifecycleOwner, InputConnection,
                         val replaced = runCatching { model0.aiReplaceSpan(next, d) }.getOrNull()
                         if (replaced == null) {
                             Phase1Diagnostics.noteJudgeOutcome(Phase1Diagnostics.JUDGE_REPLACE_NULL)
+                            val hitChips = next.chips.filter { it.end > d.start && it.start < d.end }
+                            Phase1Diagnostics.noteJudgeOutcome(
+                                when {
+                                    hitChips.joinToString("") { it.output } == d.surface ->
+                                        "replace_null_already"
+                                    hitChips.any {
+                                        it.origin == Chip.Origin.PICKED ||
+                                            it.origin == Chip.Origin.RESIZED
+                                    } -> "replace_null_user_chip"
+                                    else -> "replace_null_boundary"
+                                },
+                            )
                             continue
                         }
                         Phase1Diagnostics.noteJudgeOutcome(Phase1Diagnostics.JUDGE_APPLIED)

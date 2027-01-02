@@ -158,6 +158,15 @@ object AiMarks {
         surfaceFor(state, chip, state.aiMarks)
 
     /**
+     * チップに重なる印があるか（ドット表示用、2027-01-02監査S3）。
+     * [chipSurface] はチップまたぎ印で null になるため、区切り崩れの印が存在自体見えなかった。
+     * ドットは関係チップ全部に付け、下段表記は従来どおり範囲が収まるチップだけに出す。
+     */
+    fun hasOverlappingMark(state: ChipBarState, chip: Chip): Boolean =
+        chip.origin != Chip.Origin.PICKED &&
+            state.aiMarks.any { it.end > chip.start && it.start < chip.end }
+
+    /**
      * チップ [chip] の下段 2 番目に置く S9 の表記（[ChipBarState.aiSuggestions] 版の [chipSurface]）。
      * 候補を選んだチップ（PICKED）では出さない。区切りを直したチップ（RESIZED）では、
      * 区切り崩れ対策として、チップの範囲が食い違い範囲とちょうど合う場合と、
